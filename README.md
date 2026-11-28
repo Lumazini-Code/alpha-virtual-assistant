@@ -565,6 +565,10 @@ curl -s localhost:9001/browser/status   # Chrome do host
 | `AVA_CODEMODE_TIMEOUT_MS` | orchestrator | `180000` | Timeout de uma execução Code Mode (3 min) |
 | `AVA_CODEMODE_MAX_TOOL_CALLS` | orchestrator | `0` | Máximo de chamadas de tool dentro de um `execute`; `0` = sem limite |
 | `AVA_EXECUTE_MAX_STEPS` | orchestrator | `0` | Teto opcional de passos do loop ReAct; `0` = sem limite (o turno termina quando o modelo responde sem tools) |
+| `AVA_ANTI_LOOP` | orchestrator | `1` | Guarda-corpo anti-loop estrito: só atua quando tools + argumentos + resultados são idênticos; `0` desliga (não impõe teto de passos) |
+| `AVA_ANTI_LOOP_NUDGE_AT` | orchestrator | `3` | Passos idênticos seguidos para injetar um aviso pedindo resposta ou abordagem diferente |
+| `AVA_ANTI_LOOP_HARD_LIMIT` | orchestrator | `5` | Passos idênticos seguidos para encerrar com `_force_finish`; polling com saída que muda não conta |
+| `AVA_ANTI_LOOP_SILENT_AT` | orchestrator | `12` | Passos seguidos só com tool calls, sem texto nem raciocínio, para pedir uma nota de progresso (não encerra) |
 | `AVA_CODEMODE_MAX_OUTPUT_CHARS` | orchestrator | `200000` | Teto de saída de uma execução Code Mode |
 | `AVA_SKILL_CATALOG` | orchestrator | `1` | Injeta o catálogo completo de skills e usa a tool `skill` |
 | `AVA_SKILL_ALLOW` / `AVA_SKILL_DENY` | orchestrator | — | Filtro glob de skills no catálogo e no carregamento |

@@ -944,16 +944,29 @@ function frame(m,{event:e,raw},ch){
   const d=pj(raw),o=d&&typeof d==='object'?d:null;
   const plan=dyn=>m.plan||(m.plan={dyn,steps:[]});
   const tl=()=>m.timeline||(m.timeline=[]);
-  const lastTool=()=>[...tl()].reverse().find(x=>x.kind==='tool');
+  if(m.nestedSeq==null)m.nestedSeq=0;
+  // Prefere a bolha do passo real: as tools aninhadas do Code Mode têm
+  // numeração própria e não podem capturar o step_done do `execute`.
+  const lastTool=()=>[...tl()].reverse().find(x=>x.kind==='tool'&&!x.nested)||[...tl()].reverse().find(x=>x.kind==='tool');
   if(e==='meta'&&o?.session_id){
     if(ch){ch.sid=o.session_id;saveChats();if(ch.id===S.active){loadJobs(ch);loadUsage(ch)}}
   }
   else if(e==='plan'&&o)m.plan={dyn:false,steps:(o.steps||[]).map(s=>({n:+(s.step??s.id)||0,ex:String(s.executor??s.name??''),act:String(s.action??''),st:'pending'}))};
-  else if(e==='tool_call'&&o){const p=plan(true),n=+o.step||0;const a=toolArgs(o.tool,o.arguments);let s=p.steps.find(x=>x.n===n);if(!s)p.steps.push(s={n,ex:o.tool,args:a,st:'running'});else s.args=a;const t={kind:'tool',id:o.tool_call_id,n,ex:o.tool,args:a,st:'running'};tl().push(t)}
+  else if(e==='tool_call'&&o){const p=plan(true),n=+o.step||0;const a=toolArgs(o.tool,o.arguments);let s=p.steps.find(x=>x.n===n);if(!s)p.steps.push(s={n,ex:o.tool,args:a,st:'running'});else s.args=a;const t={kind:'tool',id:o.tool_call_id,n,ex:o.tool,args:a,st:'running',diff:o.diff||null};tl().push(t)}
   else if(e==='step_start'&&o){const p=plan(true);let s=p.steps.find(x=>x.n===+o.step);if(!s)p.steps.push(s={n:+o.step,ex:o.executor});if(o.action)s.args=o.action;s.st='running';const t=lastTool();if(t&&t.n===+o.step&&o.action)t.args=o.action}
   else if(e==='tool_result'&&o){const list=tl();const t=list.find(x=>x.kind==='tool'&&x.id&&o.tool_call_id&&x.id===o.tool_call_id)||lastTool();if(t){t.st=o.success?'done':'error';if(o.latency_ms!=null)t.ms=o.latency_ms;t.res=o.success?o.result:o.error;t.er=o.error||''}}
   else if(e==='step_done'&&o){const p=m.plan;if(p){const s=p.steps.find(x=>x.n===+o.step);if(s){s.st=o.success?'done':'error';s.ms=o.latency_ms;s.er=o.error||''}}const t=lastTool();if(t&&t.n===+o.step){t.st=o.success?'done':'error';t.ms=o.latency_ms;t.er=o.error||''}const pv=previewFromResult(o.result);if(pv)void addPreview(pv,ch)}
-  else if(e==='nested_tool'&&o){const t={kind:'tool',id:'n'+(o.step||0),n:+(o.step||0),ex:o.tool||'tool',args:toolArgs(o.tool,o.arguments),st:'running',diff:o.diff||null,nested:true};tl().push(t)}
+  else if(e==='nested_tool'&&o){
+    // O Code Mode embrulha toda chamada MCP num unico 'execute'. A bolha do
+    // execute nao acrescenta nada quando as tools reais aparecem logo abaixo,
+    // entao ela vira um container silencioso (so reaparece se o proprio
+    // execute falhar).
+    const host=[...tl()].reverse().find(x=>x.kind==='tool'&&!x.nested&&x.st==='running'&&/execute$/.test(String(x.ex||'')));
+    if(host)host.wrap=true;
+    // A numeração aninhada reinicia a cada `execute`; o id precisa ser único
+    // no turno para o nested_tool_done casar com a bolha certa.
+    const t={kind:'tool',id:'n'+(++m.nestedSeq),n:+(o.step||0),ex:o.tool||'tool',args:toolArgs(o.tool,o.arguments),st:'running',diff:o.diff||null,nested:true};
+    tl().push(t)}
   else if(e==='nested_tool_done'&&o){const list=tl();const t=[...list].reverse().find(x=>x.kind==='tool'&&x.nested&&x.ex===o.tool&&x.st==='running');if(t){t.st=o.success?'done':'error';if(o.summary)t.res=o.summary}}
   else if(e==='preview'&&o){void addPreview(o,ch)}
   else if(e==='reasoning'){m.reason=(m.reason||'')+raw;const list=tl(),last=list.at(-1);if(last&&last.kind==='reason')last.text+=raw;else list.push({kind:'reason',text:raw})}
@@ -1050,7 +1063,9 @@ function diffHtml(d){
    `nested_tool` traz o nome verdadeiro. Mostra só o nome curto (sem o
    prefixo do servidor) e o servidor como contexto discreto. */
 function toolLabel(ex){
-  const s=String(ex||'');
+  // O Code Mode manda o nome pontuado (servidor.tool); a chamada direta usa
+  // servidor__tool. Normaliza os dois para separar nome curto e servidor.
+  const s=String(ex||'').replace('.','__');
   const i=s.indexOf('__');
   if(i<0)return {name:s,server:''};
   return {name:s.slice(i+2),server:s.slice(0,i)};
@@ -1059,7 +1074,7 @@ function toolLabel(ex){
    comando, não como um blob JSON truncado em 90 chars. */
 function toolArgs(ex,args){
   if(!args||typeof args!=='object')return '';
-  const n=String(ex||'').split('__').pop();
+  const n=String(ex||'').replace('.','__').split('__').pop();
   const s=v=>v==null?'':String(v);
   if(n==='host_shell')return s(args.command);
   if(n==='host_read_file'||n==='host_write_file'||n==='host_edit')return s(args.path);
@@ -1077,6 +1092,9 @@ function toolArgs(ex,args){
   }).join(' ');
 }
 function toolHtml(s){
+  // Container do Code Mode: as tools reais (nested) já aparecem na timeline.
+  // Só mostra a bolha do execute quando ele mesmo falhou.
+  if(s.wrap&&s.st!=='error')return '';
   const raw=s.res;const res=raw!=null?(typeof raw==='string'?raw:JSON.stringify(raw)).replace(/\s+/g,' ').slice(0,240):'';
   const lb=toolLabel(s.ex);
   const srv=lb.server?`<span class="srv">${esc(lb.server)}</span>`:'';

@@ -89,6 +89,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import hashlib
 import asyncio
 import base64
 import random
@@ -4410,13 +4411,19 @@ def _tool_spec_definition(spec: ToolSpec) -> dict[str, Any]:
 # ── Diff das tools de escrita/edição (UI estilo git) ─────────────────────────
 # O diff é calculado ANTES da execução: depois do write o conteúdo anterior
 # não existe mais. Só as tools de host que tocam arquivos entram aqui.
-_HOST_WRITE_TOOLS = {
-    "alpha-mcp__host_write_file",
-    "alpha-mcp__host_edit",
-    "host_write_file",
-    "host_edit",
-}
 _DIFF_MAX_LINES = 400
+
+
+def _host_write_tool(name: str) -> Optional[str]:
+    """Nome curto da tool de escrita/edição, ou None se não for uma delas.
+
+    O mesmo tool chega com três grafias: `servidor__tool` (schema OpenAI),
+    `servidor.tool` (alias pontuado usado dentro do Code Mode) e `tool`
+    (chamada nativa). Comparar só com o conjunto literal deixava o diff
+    desligado justamente no caminho do Code Mode, que é o padrão.
+    """
+    short = str(name or "").replace(".", "__").split("__")[-1]
+    return short if short in {"host_write_file", "host_edit"} else None
 
 
 def _redact_tool_args(payload: dict[str, Any]) -> dict[str, Any]:
@@ -4515,14 +4522,15 @@ async def _host_edit_diff(name: str, payload: dict[str, Any],
     `host_edit` aplica a substituição em memória para mostrar o resultado.
     Falha em qualquer etapa devolve None — a UI só não mostra diff.
     """
-    if name not in _HOST_WRITE_TOOLS:
+    short = _host_write_tool(name)
+    if short is None:
         return None
     path = str(payload.get("path") or "").strip()
     if not path:
         return None
     try:
         old = await _host_read_text(path, payload.get("cwd") or cwd)
-        if name.endswith("host_write_file"):
+        if short == "host_write_file":
             new = str(payload.get("content") or "")
         else:
             old_str = str(payload.get("old_string") or "")
@@ -6310,15 +6318,29 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
     output_tracker = OutputLimitTracker()
     turn = 0
 
-    # ── Guarda-corpo anti-repetição: REMOVIDO ────────────────────────────
-    # O anti-loop de MESMA tool (REPEAT_NUDGE_AT=3 → nudge sintético;
-    # REPEAT_HARD_LIMIT=5 → _force_finish) foi removido a pedido: atrapalhava
-    # mais do que ajudava — cortava trabalho legítimo que chama a mesma tool
-    # muitas vezes seguidas (leitura sequencial de páginas, extração em
-    # lote), e o nudge poluía o histórico como mensagem role="tool" falsa.
-    # A contenção de loop fica por conta do prompt base (<execution_loop>:
-    # no máximo 1 retry com abordagem diferente, sintetizar o que já tem)
-    # e do teto de turnos (max_steps → _force_finish), abaixo.
+    # ── Guarda-corpo anti-loop (estrito) ─────────────────────────────────
+    # Só conta como repetição quando o PASSO INTEIRO é idêntico ao anterior:
+    # mesmas tools, mesmos argumentos e mesmos resultados. Assim, trabalho
+    # legítimo que chama a mesma tool várias vezes (paginação, leitura em
+    # lote, polling com saída que muda) segue normalmente. Não há teto de
+    # passos: o turno só termina quando o modelo entrega a resposta final.
+    # O aviso é user sintético, injetado no histórico do MODELO por um step
+    # (não persistido): role="tool" duplicado é descartado pelo sanitizador.
+    def _anti_loop_int(name: str, default: int, minimum: int) -> int:
+        try:
+            return max(minimum, int(os.getenv(name, str(default))))
+        except (TypeError, ValueError):
+            return default
+
+    anti_loop_enabled = os.getenv("AVA_ANTI_LOOP", "1").strip() != "0"
+    repeat_nudge_at = _anti_loop_int("AVA_ANTI_LOOP_NUDGE_AT", 3, 2)
+    repeat_hard_limit = _anti_loop_int("AVA_ANTI_LOOP_HARD_LIMIT", 5, repeat_nudge_at + 1)
+    silent_nudge_at = _anti_loop_int("AVA_ANTI_LOOP_SILENT_AT", 12, 2)
+    repeat_signature: Optional[str] = None
+    repeat_streak = 0
+    silent_streak = 0
+    silent_notice_sent = False
+    pending_notice: Optional[str] = None
 
     # MCP tools bem-sucedidas nesta execução, NA ORDEM — vai pro /tools/usage
     # no fim do loop (arestas de co-uso + exemplos aprendidos na ToolsDB).
@@ -6743,8 +6765,11 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                 "used_mcp_names": used_mcp_names,
             }
 
+        applied_outcomes: list[dict[str, Any]] = []
+
         def _apply_outcome(out: dict[str, Any]) -> None:
             """Anexa o resultado ao histórico/step_results NA ORDEM ORIGINAL."""
+            applied_outcomes.append(out)
             step_results.append(out["sr"])
             tool_message = {
                 "role": "tool", "tool_call_id": out["rec"]["call_id"],
@@ -6760,15 +6785,32 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             if out["used_skill"] and out["used_skill"] not in used_agent_skills:
                 used_agent_skills.append(out["used_skill"])
 
+        async def _tool_call_event(rec: dict[str, Any]) -> dict[str, Any]:
+            """Payload do evento `tool_call` com argumentos e diff.
+
+            O diff das tools de escrita/edição precisa ser calculado AQUI,
+            antes da execução: depois do write o conteúdo anterior não existe
+            mais. Vale para a chamada direta (sem Code Mode), que antes não
+            mandava nem os argumentos.
+            """
+            data: dict[str, Any] = {
+                "step": turn, "tool": rec["tool_name"] or "(unknown)",
+                "tool_call_id": rec["call_id"],
+            }
+            args = rec.get("args")
+            if isinstance(args, dict):
+                data["arguments"] = _redact_tool_args(args)
+                diff = await _host_edit_diff(rec["tool_name"], args, req.cwd)
+                if diff:
+                    data["diff"] = diff
+            return data
+
         if serial_auto_finish:
             # Caminho legado: tools que encerram o turno não competem com
             # outras. Emite tool_call/executa/step_done uma a uma.
             for rec in prepared:
                 if on_event:
-                    await on_event("tool_call", {
-                        "step": turn, "tool": rec["tool_name"] or "(unknown)",
-                        "tool_call_id": rec["call_id"],
-                    })
+                    await on_event("tool_call", await _tool_call_event(rec))
                     _reason_sep["flush"] = True
                 out = await _run_one(rec)
                 _apply_outcome(out)
@@ -6788,10 +6830,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             # a UI casar a bolha certa.
             if on_event:
                 for rec in prepared:
-                    await on_event("tool_call", {
-                        "step": turn, "tool": rec["tool_name"] or "(unknown)",
-                        "tool_call_id": rec["call_id"],
-                    })
+                    await on_event("tool_call", await _tool_call_event(rec))
                 _reason_sep["flush"] = True
 
             outcomes: list[Optional[dict[str, Any]]] = [None] * len(prepared)
@@ -6856,12 +6895,97 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                     }
                 _apply_outcome(out)
 
+        # ── Anti-loop: assinatura EXATA do passo (tools + args + resultados) ──
+        # Incluir o resultado distingue repetição travada de polling legítimo:
+        # se a saída mudou, há progresso e a sequência zera. O hash evita
+        # carregar blobs de imagem no estado do turno.
+        if anti_loop_enabled and not finished and applied_outcomes:
+            signature_parts = [
+                f"{rec['tool_name']}|{json.dumps(rec['args'], sort_keys=True, ensure_ascii=False, default=str)}"
+                for rec in prepared
+            ]
+            signature_parts.extend(
+                json.dumps(out["tool_content"], sort_keys=True, ensure_ascii=False, default=str)[:4000]
+                for out in applied_outcomes
+            )
+            signature = hashlib.sha256("\n".join(signature_parts).encode("utf-8", "replace")).hexdigest()
+            if signature == repeat_signature:
+                repeat_streak += 1
+            else:
+                repeat_signature = signature
+                repeat_streak = 1
+            log.debug(
+                f"[{eid[:8]}] anti-loop: streak={repeat_streak} assinatura={signature[:12]}"
+            )
+
+            if repeat_streak >= repeat_hard_limit:
+                _metric_inc("anti_loop_hard_stops")
+                _metric_inc("force_finish_calls")
+                log.warning(
+                    f"[{eid[:8]}] {repeat_streak} passos idênticos seguidos — "
+                    "forçando encerramento do loop (guarda-corpo anti-loop)."
+                )
+                final_response = await _force_finish(
+                    history, eid, lang_hint=req.lang, reason="anti_loop",
+                    session_id=sid, model=turn_model,
+                )
+                _session_append(sid, {"role": "assistant", "content": final_response})
+                if on_event:
+                    await on_event("delta", final_response)
+                step_results.append(StepResult(
+                    step=turn, executor="orchestrator",
+                    action="anti-loop hard stop", success=True, result=final_response,
+                ))
+                break
+
+            if repeat_streak == repeat_nudge_at:
+                _metric_inc("anti_loop_nudges")
+                log.warning(
+                    f"[{eid[:8]}] '{prepared[0]['tool_name']}' repetido {repeat_streak}x "
+                    "com os mesmos argumentos e resultado — injetando aviso anti-loop."
+                )
+                pending_notice = (
+                    "SYSTEM NOTICE (anti-loop): your last tool steps were identical, including "
+                    "their results. Calling them again will not change anything. Re-read what "
+                    "you already have: either answer now in plain text with NO tool call, or "
+                    "make a genuinely different call. If the requested change already exists, "
+                    "say so plainly instead of re-checking it."
+                )
+
+            # Aviso mais leve para o sintoma "tool call sem nenhum pensamento":
+            # não encerra o turno, só pede uma nota de progresso ou a resposta.
+            step_text = message_text(message.get("content")).strip()
+            if tool_calls and not step_text and not reasoning_text:
+                silent_streak += 1
+            else:
+                silent_streak = 0
+                silent_notice_sent = False
+            if (silent_streak >= silent_nudge_at and not silent_notice_sent
+                    and not pending_notice):
+                _metric_inc("anti_loop_nudges")
+                silent_notice_sent = True
+                log.warning(
+                    f"[{eid[:8]}] {silent_streak} passos consecutivos só com tool calls, "
+                    "sem texto nem raciocínio — pedindo nota de progresso."
+                )
+                pending_notice = (
+                    "SYSTEM NOTICE: you have made many tool calls in a row with no text and no "
+                    "reasoning. Keep working if the task is genuinely long, but put a short "
+                    "progress note in the content of your next tool-call message, or finish "
+                    "with a plain-text answer as soon as the goal is met."
+                )
+
         if finished:
             break
         if SESSION_RUNNER_ENABLED and _session_store() is not None:
             reloaded = _session_history(sid, keep_trailing_tools=True, mode=context_mode) or []
             if reloaded:
                 history = [{"role": "system", "content": system_prompt}, *reloaded]
+        # Aviso do anti-loop vive só no histórico do MODELO: não é persistido
+        # (evita mensagem de usuário falsa no store) nem duplica tool_call_id.
+        if pending_notice:
+            history.append({"role": "user", "content": pending_notice})
+            pending_notice = None
         turn += 1
 
     # ── Loop de aprendizado do grafo de tools ──

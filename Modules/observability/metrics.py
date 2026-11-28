@@ -40,6 +40,8 @@ class Metrics:
             "memory_save_failures": 0,
             "memory_extraction_failures": 0,
             "force_finish_calls": 0,
+            "anti_loop_nudges": 0,
+            "anti_loop_hard_stops": 0,
             "triage_probe_calls_total": 0,
             "triage_logged_total": 0,
             "triage_alignment": {},
