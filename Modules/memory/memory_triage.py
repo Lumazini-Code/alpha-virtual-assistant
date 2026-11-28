@@ -23,6 +23,7 @@ recomputar (`cross_encoder_score`, snapshot do candidato).
 import difflib
 import hashlib
 import json
+import os
 import re
 import time
 from typing import Optional
@@ -344,6 +345,17 @@ def build_samples(ctx: dict) -> list[dict]:
     """
     segments = ctx.get("segments") or []
     candidates = ctx.get("candidates") or []
+    # Ids recuperados no turno (recall do /read). O flag por candidato vem do
+    # próprio dict; este set cobre os candidatos que chegaram por outra via
+    # (embedding/grafo) e por isso não carregam o campo.
+    used_ids = {int(x) for x in (ctx.get("used_ids") or []) if isinstance(x, int)}
+    # Rank = posição do candidato na lista enviada ao extrator (1-based).
+    # Sem isso a feature `rank` da cabeça B fica sempre NULL.
+    cand_rank = {
+        int(c.get("id")): i
+        for i, c in enumerate(candidates, start=1)
+        if isinstance(c, dict) and isinstance(c.get("id"), int)
+    }
     now = float(ctx.get("created_at") or time.time())
     variant = ctx.get("teacher_variant") or "base"
     propensity = float(ctx.get("propensity") or 1.0)
@@ -422,8 +434,11 @@ def build_samples(ctx: dict) -> list[dict]:
                 "candidate_created_at": (cand or {}).get("created_at"),
                 "cosine": (cand or {}).get("score"),
                 "cross_encoder_score": fact.get("cross_encoder_score"),
-                "used_in_answer": int(bool((cand or {}).get("used_in_answer"))),
-                "rank": fact.get("rank"),
+                "used_in_answer": int(
+                    bool((cand or {}).get("used_in_answer"))
+                    or ((cand or {}).get("id") in used_ids)
+                ),
+                "rank": fact.get("rank") or cand_rank.get((cand or {}).get("id")),
                 "teacher_emitted": 1,
                 "suppression_reason": "",
                 "proposed_label": fact.get("proposed_label") or "",
@@ -473,7 +488,11 @@ def build_samples(ctx: dict) -> list[dict]:
                 "candidate_text_snapshot": _clip((cand or {}).get("text") or ""),
                 "candidate_created_at": (cand or {}).get("created_at"),
                 "cosine": (cand or {}).get("score"),
-                "used_in_answer": int(bool((cand or {}).get("used_in_answer"))),
+                "used_in_answer": int(
+                    bool((cand or {}).get("used_in_answer"))
+                    or ((cand or {}).get("id") in used_ids)
+                ),
+                "rank": cand_rank.get((cand or {}).get("id")),
                 "teacher_emitted": 0,
                 "suppression_reason": suppression_reason(seg),
                 "applied_label": "unlabeled",
@@ -537,6 +556,93 @@ def _prune_retention(db) -> None:
         db._conn.execute("DELETE FROM memory_triage_turn WHERE created_at < ?", (cutoff,))
 
 
+# ── Fronteiras de tópico (Fase 4) ────────────────────────────────────────────
+# O rótulo de "aqui mudou de assunto" não pode vir do LLM: o único ground truth
+# honesto é o comportamento humano. Três fontes, em ordem de confiança:
+#   human_chat    — o usuário abriu um chat novo (peso 1.5)
+#   scope_correct — o usuário corrigiu o escopo do turno (peso 1.5)
+#   gap           — intervalo entre turnos acima do limiar (peso 0.5, fraco)
+# A migração da Fase 4 (§5.4) converte chats em blocos e apaga essa fonte, por
+# isso ela é colhida a cada turno, antes de qualquer migração.
+_TOPIC_GAP_SECONDS = float(os.getenv("AVA_TOPIC_GAP_SECONDS", "1800"))
+
+
+def _record_topic_boundary(db, turn_id: str, session_id: str, scope: str,
+                           created_at: float) -> None:
+    """Grava a fronteira do turno ANTERIOR deste par (best-effort).
+
+    A unidade é o par: o turno N recebe label=1 quando o turno N+1 abriu uma
+    sessão nova. Como só sabemos disso ao ver o próximo turno, a linha do turno
+    anterior é atualizada quando o atual chega.
+    """
+    try:
+        prev = db._conn.execute(
+            "SELECT turn_id, created_at FROM memory_triage_turn "
+            "WHERE session_id = ? AND turn_id != ? "
+            "ORDER BY created_at DESC LIMIT 1",
+            (session_id, turn_id),
+        ).fetchone()
+        if prev is None:
+            return
+        prev_id, prev_at = prev[0], float(prev[1] or 0.0)
+        gap = max(0.0, float(created_at) - prev_at) if prev_at else None
+        # Mesma sessão: o par não é fronteira por chat. O gap ainda é sinal
+        # fraco de troca de assunto dentro da thread contínua.
+        label = 0
+        source = ""
+        weight = 0.0
+        if gap is not None and gap >= _TOPIC_GAP_SECONDS:
+            label, source, weight = 1, "gap", 0.5
+        _upsert(db, "memory_topic_boundary", {
+            "session_id": session_id,
+            "turn_id": prev_id,
+            "next_turn_id": turn_id,
+            "gap_seconds": gap,
+            "label": label,
+            "boundary_source": source,
+            "weight": weight,
+            "scope": scope or "",
+            "created_at": float(created_at),
+        }, ["session_id", "turn_id"])
+    except Exception as e:
+        log.debug(f"[MEMORY-TRIAGE] fronteira de tópico ignorada: {type(e).__name__}: {e}")
+
+
+def record_chat_boundary(db, session_id: str, new_session_id: str,
+                         created_at: Optional[float] = None) -> int:
+    """Marca como fronteira o último turno de session_id.
+
+    Chamado quando um chat novo é aberto: o turno final do chat anterior é
+    exatamente o ponto onde o humano decidiu que o assunto mudou. É o rótulo
+    mais confiável da cabeça H (peso 1.5) e o único que a migração da Fase 4
+    destruiria se não fosse colhido antes.
+    """
+    try:
+        row = db._conn.execute(
+            "SELECT turn_id, created_at FROM memory_triage_turn "
+            "WHERE session_id = ? ORDER BY created_at DESC LIMIT 1",
+            (session_id,),
+        ).fetchone()
+        if row is None:
+            return 0
+        now = float(created_at or time.time())
+        _upsert(db, "memory_topic_boundary", {
+            "session_id": session_id,
+            "turn_id": row[0],
+            "next_turn_id": new_session_id or "",
+            "gap_seconds": max(0.0, now - float(row[1] or now)),
+            "label": 1,
+            "boundary_source": "human_chat",
+            "weight": 1.5,
+            "scope": "",
+            "created_at": now,
+        }, ["session_id", "turn_id"])
+        return 1
+    except Exception as e:
+        log.debug(f"[MEMORY-TRIAGE] chat boundary ignorada: {type(e).__name__}: {e}")
+        return 0
+
+
 async def triage_log(req: TriageLogRequest) -> TriageLogResponse:
     """Upsert idempotente de turn + samples. Best-effort: nunca propaga
     exceção para o extrator."""
@@ -570,6 +676,8 @@ async def triage_log(req: TriageLogRequest) -> TriageLogResponse:
             if _upsert(db, "memory_triage_sample", row,
                        ["turn_id", "segment_hash", "candidate_id", "teacher_variant"]):
                 inserted += 1
+        _record_topic_boundary(db, turn_id, session_id, req.turn.scope or "",
+                               payload["created_at"])
         _prune_retention(db)
         _STATS["triage_logged_total"] += 1
         return TriageLogResponse(stored=True, turn_id=turn_id, samples_logged=inserted)
@@ -577,6 +685,38 @@ async def triage_log(req: TriageLogRequest) -> TriageLogResponse:
         _STATS["triage_log_failures"] += 1
         log.info(f"[MEMORY-TRIAGE] log falhou (não-bloqueante): {type(e).__name__}: {e}")
         return TriageLogResponse(stored=False, turn_id=turn_id, reason=f"{type(e).__name__}: {e}")
+
+
+async def triage_topic_boundary(session_id: str, new_session_id: str = "",
+                                scope: Optional[str] = None) -> dict:
+    """Marca o último turno da sessão como fronteira de tópico (peso 1.5)."""
+    if not MEMORY_TRIAGE_LOG:
+        return {"stored": False, "reason": "triage_disabled"}
+    sid = (session_id or "").strip()
+    if not sid:
+        return {"stored": False, "reason": "missing_session"}
+    try:
+        db = _db_for(scope)
+        n = record_chat_boundary(db, sid, new_session_id)
+        return {"stored": bool(n), "boundaries": n}
+    except Exception as e:
+        log.info(f"[MEMORY-TRIAGE] topic boundary falhou: {type(e).__name__}: {e}")
+        return {"stored": False, "reason": f"{type(e).__name__}: {e}"}
+
+
+async def triage_topic_boundaries(limit: int = 500,
+                                  scope: Optional[str] = None) -> dict:
+    """Exporta as fronteiras de tópico para treinar a cabeça H."""
+    db = _db_for(scope)
+    cap = max(1, min(int(limit or 500), 10000))
+    rows = db._conn.execute(
+        "SELECT * FROM memory_topic_boundary ORDER BY created_at DESC LIMIT ?",
+        (cap,),
+    ).fetchall()
+    cols = [d[0] for d in db._conn.execute(
+        "SELECT * FROM memory_topic_boundary LIMIT 1").description] if rows else []
+    items = [dict(zip(cols, r)) for r in rows]
+    return {"boundaries": items, "count": len(items)}
 
 
 async def triage_labels(
@@ -980,5 +1120,8 @@ __all__ = [
     "triage_labels",
     "triage_log",
     "triage_stats",
+    "triage_topic_boundaries",
+    "triage_topic_boundary",
+    "record_chat_boundary",
     "_STATS",
 ]

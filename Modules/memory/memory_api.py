@@ -225,6 +225,25 @@ async def triage_log_delete(scope: Optional[str] = None):
     return await mem.triage_delete(scope=scope)
 
 
+@app.post("/triage/topic-boundary")
+async def triage_topic_boundary(session_id: str, new_session_id: str = "",
+                                scope: Optional[str] = None):
+    """Marca o último turno de `session_id` como fronteira de tópico.
+
+    Chamado pelo cliente quando um chat novo é aberto. Precisa rodar ANTES da
+    migração da Fase 4 (§5.4), que converte chats em blocos e apaga a única
+    fonte humana de rótulo de "mudou de assunto".
+    """
+    return await mem.triage_topic_boundary(
+        session_id=session_id, new_session_id=new_session_id, scope=scope
+    )
+
+
+@app.get("/triage/topic-boundaries")
+async def triage_topic_boundaries(limit: int = 500, scope: Optional[str] = None):
+    return await mem.triage_topic_boundaries(limit=limit, scope=scope)
+
+
 @app.delete("/session/{session_id}")
 async def clear_session(session_id: str):
     return await mem.clear_session(session_id)

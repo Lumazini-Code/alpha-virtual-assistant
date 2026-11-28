@@ -174,6 +174,47 @@ class SessionStore:
         )
         return [compaction_entry, *kept, *[self._entry(row) for row in after_rows]]
 
+    def raw_entries(
+        self,
+        session_id: str,
+        *,
+        limit: Optional[int] = None,
+        before_seq: Optional[int] = None,
+    ) -> list[dict[str, Any]]:
+        """Entradas cruas do ledger, sem reexpandir compactações.
+
+        Diferente de ``entries()``, que devolve a visão do modelo (resumo +
+        cauda mantida), aqui vêm TODAS as linhas gravadas, inclusive as que a
+        compactação escondeu e a própria linha de compactação. É o que a UI
+        usa para paginar o histórico completo sem perder o que foi resumido.
+
+        Paginação para trás: ``limit`` devolve as N mais recentes (em ordem
+        crescente de ``seq``) e ``before_seq`` continua a partir da mais antiga
+        já recebida.
+
+        Formato de cada item: ``{"id", "seq", "type", "data", "message"}``.
+        """
+        clauses = ["session_id = ?"]
+        params: list[Any] = [session_id]
+        if before_seq is not None:
+            clauses.append("seq < ?")
+            params.append(int(before_seq))
+        where = " AND ".join(clauses)
+        if limit is None:
+            rows = self.db.fetchall(
+                f"SELECT * FROM session_message WHERE {where} ORDER BY seq ASC",
+                tuple(params),
+            )
+            return [self._entry(row) for row in rows]
+        cap = max(1, int(limit))
+        rows = self.db.fetchall(
+            f"SELECT * FROM session_message WHERE {where} ORDER BY seq DESC LIMIT ?",
+            (*params, cap),
+        )
+        # A consulta vem do mais novo para o mais antigo (é o que permite
+        # paginar para trás); a saída é cronológica, como o resto do store.
+        return [self._entry(row) for row in reversed(rows)]
+
     def append_compaction(
         self,
         session_id: str,

@@ -2764,9 +2764,38 @@ def _format_voice_context_block(voice_res: Optional[dict],
     return "\n".join(lines)
 
 
+def _recall_hits_for_extraction(read_res: Optional[dict]) -> list[dict]:
+    """Hits de LT do /read no formato que o extrator consome.
+
+    O extrator marca `used_in_answer` comparando o id de cada candidato com os
+    ids desta lista. Só entram memórias de longo prazo: ST, knowledge e
+    arquivos indexados não são candidatos a dedup/update.
+    """
+    if not isinstance(read_res, dict):
+        return []
+    out: list[dict] = []
+    for m in (read_res.get("results") or []):
+        if not isinstance(m, dict):
+            continue
+        if (m.get("memory_type") or "") != "long_term":
+            continue
+        try:
+            mid = int(m.get("id"))
+        except (TypeError, ValueError):
+            continue
+        out.append({
+            "id": mid,
+            "text": (m.get("text") or "").strip(),
+            "score": m.get("score"),
+            "memory_type": "long_term",
+            "match_type": m.get("match_type") or "primary",
+        })
+    return out
+
+
 async def _recall_for_turn(query: str, sid: str,
                            scope: Optional[str] = None,
-                           mode: Optional[str] = None) -> tuple[str, list[dict]]:
+                           mode: Optional[str] = None) -> tuple[str, list[dict], list[dict]]:
     """Recall pré-loop: memória de longo prazo + histórico durável.
 
     O histórico conversacional vem do ``SessionStore`` (mensagens completas,
@@ -2787,6 +2816,11 @@ async def _recall_for_turn(query: str, sid: str,
         scope=scope,
     )
     recall_block = _format_recall_block(read_res, text_turns)
+    # Hits de LT que entraram no bloco de recall: o extrator precisa deles
+    # para marcar used_in_answer (feature da cabeça B). Sem isso a coluna
+    # fica sempre 0 e o par "recuperado mas não usado" — o negativo duro
+    # do reranker — nunca é registrado.
+    recall_hits = _recall_hits_for_extraction(read_res)
 
     # Episódios: recuperação paralela por similaridade + continuidade da sessão.
     if normalize_mode(mode, CONTEXT_MODE_DEFAULT) == "conversational":
@@ -2812,14 +2846,15 @@ async def _recall_for_turn(query: str, sid: str,
     if voice_block:
         recall_block = (voice_block + "\n\n" + recall_block) if recall_block else voice_block
 
-    return recall_block, stored
+    return recall_block, stored, recall_hits
 
 
 async def _extract_memories_via_llm(u: str, a: str, sid: str,
                                     scope: Optional[str] = None,
                                     turn_id: Optional[str] = None,
                                     probe: Optional[str] = None,
-                                    propensity: float = 1.0) -> bool:
+                                    propensity: float = 1.0,
+                                    recall_memories: Optional[list[dict]] = None) -> bool:
     """Extração de memórias pós-turno via o modelo extrator DEDICADO do LLM.py
     (endpoint /memories/extract). Substitui o antigo _save_lt('Usuário disse:
     ...') ingênuo, que gravava QUALQUER input como fato permanente de LT —
@@ -2859,6 +2894,7 @@ async def _extract_memories_via_llm(u: str, a: str, sid: str,
             "/memories/extract",
             json={"user_input": u, "assistant_response": a, "session_id": sid,
                   **({"scope": scope} if scope else {}),
+                  **({"recall_memories": recall_memories} if recall_memories else {}),
                   **({"task_state": task_state} if task_state else {}),
                   **({"tool_context": tool_context} if tool_context else {}),
                   **({"turn_id": turn_id} if turn_id else {}),
@@ -5829,7 +5865,9 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
 
     # Coleta o recall disparado acima (já deve ter terminado — o MCP costuma
     # levar mais; se não, esperamos aqui mesmo).
-    recall_block, st_turns = ("", []) if recall_task is None else await recall_task
+    recall_block, st_turns, recall_hits = (
+        ("", [], []) if recall_task is None else await recall_task
+    )
     plans_hint = None if plans_task is None else await plans_task
 
     # ── Agent Skills (SKILL.md): seleção semântica COM CONTEXTO do recall.
@@ -6897,6 +6935,7 @@ async def _execute_stream_generator(req: ExecuteRequest):
         _spawn(_extract_memories_via_llm(
             req.input, final_response, sid, scope=_scope, turn_id=eid,
             propensity=(1.0 - MEMORY_TRIAGE_PROBE_RATE) if _do_triage_probe else 1.0,
+            recall_memories=recall_hits,
         ))
         if _do_triage_probe:
             _metric_inc("triage_probe_calls_total")
@@ -6904,6 +6943,7 @@ async def _execute_stream_generator(req: ExecuteRequest):
                 req.input, final_response, sid, scope=_scope,
                 turn_id=f"{eid}:relaxed", probe="relaxed",
                 propensity=MEMORY_TRIAGE_PROBE_RATE,
+                recall_memories=recall_hits,
             ))
 
     lat = round((time.perf_counter() - t0) * 1000, 2)

@@ -263,6 +263,27 @@ class MemoryDB(EdgeGraphMixin):
             CREATE INDEX IF NOT EXISTS idx_tri_sample_variant ON memory_triage_sample(teacher_variant);
             CREATE INDEX IF NOT EXISTS idx_tri_turn_session ON memory_triage_turn(session_id);
 
+            -- Fronteiras de tópico (Fase 4): o único ground truth honesto de
+            -- "aqui mudou de assunto" é o comportamento humano — abrir um chat
+            -- novo, corrigir o escopo, ou o intervalo entre turnos. A migração
+            -- da Fase 4 (§5.4) transforma chats em blocos e DESTRÓI essa fonte,
+            -- então ela precisa ser colhida antes. Tabela separada porque a
+            -- unidade é o PAR de turnos, não o segmento.
+            CREATE TABLE IF NOT EXISTS memory_topic_boundary (
+                session_id      TEXT NOT NULL,
+                turn_id         TEXT NOT NULL,
+                next_turn_id    TEXT NOT NULL DEFAULT '',
+                gap_seconds     REAL DEFAULT NULL,
+                label           INTEGER NOT NULL DEFAULT 0,
+                boundary_source TEXT NOT NULL DEFAULT '',
+                weight          REAL NOT NULL DEFAULT 1.0,
+                scope           TEXT NOT NULL DEFAULT '',
+                created_at      REAL NOT NULL,
+                PRIMARY KEY (session_id, turn_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_topic_boundary_label
+                ON memory_topic_boundary(label);
+
             -- Gold set imutável (§7): 200-300 exemplos revisados por humano.
             -- É a única calibração independente do viés do teacher.
             CREATE TABLE IF NOT EXISTS memory_triage_gold (

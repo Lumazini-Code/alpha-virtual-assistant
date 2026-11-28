@@ -370,5 +370,59 @@ class StorageTests(unittest.TestCase):
         self.assertGreater(stats.gold_target, 0)
 
 
+
+    # ── Fronteiras de tópico (Fase 4) ──────────────────────────────────────
+
+    def test_topic_boundary_gap_marks_previous_turn(self):
+        now = time.time()
+        p1 = self._payload("t1")
+        p1.turn.created_at = now
+        asyncio.run(tri.triage_log(p1))
+        p2 = self._payload("t2")
+        p2.turn.created_at = now + 10
+        asyncio.run(tri.triage_log(p2))
+        rows = self.db._conn.execute(
+            "SELECT turn_id, label, boundary_source FROM memory_topic_boundary"
+        ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], "t1")
+        self.assertEqual(rows[0][1], 0)
+        self.assertEqual(rows[0][2], "")
+
+    def test_topic_boundary_long_gap_is_weak_boundary(self):
+        now = time.time()
+        p1 = self._payload("t1")
+        p1.turn.created_at = now
+        asyncio.run(tri.triage_log(p1))
+        p2 = self._payload("t2")
+        p2.turn.created_at = now + tri._TOPIC_GAP_SECONDS + 60
+        asyncio.run(tri.triage_log(p2))
+        row = self.db._conn.execute(
+            "SELECT label, boundary_source, weight FROM memory_topic_boundary"
+        ).fetchone()
+        self.assertEqual(row[0], 1)
+        self.assertEqual(row[1], "gap")
+        self.assertAlmostEqual(row[2], 0.5, places=2)
+
+    def test_chat_boundary_is_human_label_with_top_weight(self):
+        asyncio.run(tri.triage_log(self._payload("t1")))
+        res = asyncio.run(tri.triage_topic_boundary("s1", "s2"))
+        self.assertTrue(res["stored"])
+        row = self.db._conn.execute(
+            "SELECT turn_id, label, boundary_source, weight "
+            "FROM memory_topic_boundary WHERE boundary_source='human_chat'"
+        ).fetchone()
+        self.assertEqual(row[0], "t1")
+        self.assertEqual(row[1], 1)
+        self.assertAlmostEqual(row[3], 1.5, places=2)
+
+    def test_topic_boundaries_export(self):
+        asyncio.run(tri.triage_log(self._payload("t1")))
+        asyncio.run(tri.triage_topic_boundary("s1", "s2"))
+        out = asyncio.run(tri.triage_topic_boundaries(limit=10))
+        self.assertEqual(out["count"], 1)
+        self.assertEqual(out["boundaries"][0]["boundary_source"], "human_chat")
+
+
 if __name__ == "__main__":
     unittest.main()

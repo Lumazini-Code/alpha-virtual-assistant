@@ -441,6 +441,8 @@ __all__ = [
     'triage_labels',
     'triage_log',
     'triage_stats',
+    'triage_topic_boundaries',
+    'triage_topic_boundary',
     'tools_delete',
     'tool_tip_add',
     'tool_tip_remove',

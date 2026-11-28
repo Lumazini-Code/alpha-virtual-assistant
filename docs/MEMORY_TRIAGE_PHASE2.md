@@ -103,6 +103,31 @@ Os quatro blocos de 384 passam por uma projeção linear aprendida para 64 dims
 cada antes da concatenação → entrada final ~80 dims. Com 2-3 mil exemplos isso
 treina em segundos na CPU e infere em < 1 ms.
 
+## 3.1 Estado real das features (medido no banco)
+
+Antes de treinar qualquer cabeça, três features do §3 estavam mortas. Corrigidas
+na Fase 1 (terceira rodada):
+
+| Feature | Antes | Causa | Agora |
+|---|---|---|---|
+| `used_in_answer` | 0 em 1.178 linhas | `_recall_for_turn()` descartava os hits; `recall_memories` nunca chegava ao extrator no caminho do orchestrator | `recall_hits` → `_extract_memories_via_llm` → `used_ids` em `build_samples` |
+| `rank` | NULL em todas | nunca preenchido | posição 1-based do candidato na lista do extrator |
+| `budget_variant` | `normal` em 45/45 turnos | randomização do §5.2.5 nunca ligada | `relaxed_random` em 10% dos turnos, com propensão |
+
+`cross_encoder_score` continua NULL por desenho: o gate grava em `gate_score`
+(coluna própria, peso 0.6). A cabeça B deve ler `gate_score`, não
+`cross_encoder_score` — este último só é preenchido quando o `/v1/score` roda
+dentro do `/v1/triage`.
+
+### Bloqueio de dados
+
+O split `group=session_id` do §6 exige várias sessões. A medição de 28/11/2026
+mostrava **2 sessões distintas, 45 turnos e 76% de `origin=replay`**. Treinar
+nesse volume produz métricas sem significado: replay tem peso 0.4 e distribuição
+sintética, e duas sessões não permitem separar treino de validação sem vazamento
+de vocabulário. A ordem correta é: corrigir as features → acumular 20-30 sessões
+distintas → só então treinar.
+
 ## 4. Cabeças
 
 **A — por segmento:** `KEEP`/`DISCARD`, `type` (`fact|preference|decision|instruction`),
@@ -118,6 +143,23 @@ gold. É a válvula de segurança, não um limiar fixo de softmax.
 
 **D — escopo:** ver §5. Roda em shadow nesta fase; a escrita continua usando o
 `scope` do request (`WriteRequest.scope`, `memory_models.py:241`).
+
+**H — fronteira de tópico (Fase 4):** binária, por turno — "este turno abre
+tópico novo?". Treinada por `memory_topic_boundary` (Fase 1 §4.1), com
+`human_chat`/`scope_correct` como positivos fortes (peso 1.5) e `gap` como
+positivo fraco (0.5). Features: `gap_seconds`, cosine com o centroide do
+tópico atual, Jaccard lexical com o turno anterior, sobreposição de
+entidades/tools e cues explícitos.
+
+**I — atribuição de tópico (Fase 4):** score por `(segmento, tópico)`, mesmo
+desenho da cabeça D — contra o **centroide** de cada tópico, nunca classe
+fechada: tópicos são open-set e um classificador fechado fica obsoleto no
+primeiro assunto novo.
+
+H e I são problemas distintos e não devem ser fundidos num só alvo: D é
+escopo (estável, raro), H/I são tópico (efêmero, frequente). Reaproveitar D
+para tópico repete o erro que o §5 já alerta — treinar com o escopo do turno
+como target produz uma cabeça perfeita e inútil.
 
 **E — fragmento (Fase 3):** índice do fragmento alvo entre as saídas do
 `_split_query_segments()` (≤ 4 opções). Treinado pelo `fragment_index` da Fase 1.

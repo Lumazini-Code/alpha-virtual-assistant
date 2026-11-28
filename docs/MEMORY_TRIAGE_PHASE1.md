@@ -80,6 +80,33 @@ Segunda rodada — Fase 1 **completa** (todas as fontes do §4 e o gold do §7):
   bootstrap infla o dataset sem falsificar o progresso; `labelled_raw` e
   `labelled_by_origin` deixam as duas contagens visíveis.
 
+
+Terceira rodada — features mortas e rótulo de tópico (Fase 4):
+
+- **`used_in_answer` estava sempre 0.** O `_recall_for_turn()` do orchestrator
+  consumia os hits do `/read` só como texto e os descartava; `recall_memories`
+  nunca chegava ao extrator no caminho real (só no `/chat` legado do `LLM.py`).
+  Agora `_recall_for_turn()` devolve `recall_hits` (LT apenas, via
+  `_recall_hits_for_extraction`), o orchestrator repassa em
+  `_extract_memories_via_llm(recall_memories=...)`, o request
+  `MemoryExtractionRequest` aceita o campo e `build_samples` cruza com
+  `used_ids`. Isso produz o par que faltava para o reranker: **recuperado, no
+  top-k, e não usado** — negativo duro, mais informativo que qualquer
+  `DISCARD` do teacher.
+- **`rank` estava sempre NULL.** Agora é a posição 1-based do candidato na
+  lista enviada ao extrator (`cand_rank` em `build_samples`), com fallback
+  para o `rank` do fato quando o teacher o informa.
+- **`budget_variant` era `normal` em 100% dos turnos.** A randomização do
+  §5.2.5 nunca rodou, então `recall_gap` saía 0% por construção. Agora
+  `AVA_MEMORY_TRIAGE_BUDGET_RANDOM=1` (default) sorteia
+  `AVA_MEMORY_TRIAGE_BUDGET_RANDOM_RATE=0.10` dos turnos de produção para
+  rodar com orçamento relaxado, gravando `budget_variant=relaxed_random` e a
+  propensão correspondente para IPW.
+- **Fronteiras de tópico** (§4, nova fonte): tabela
+  `memory_topic_boundary`, colhida a cada `/triage/log`
+  (`_record_topic_boundary`) e por `POST /triage/topic-boundary`
+  (`record_chat_boundary`). Ver §4.1 — é o rótulo que a Fase 4 destruiria.
+
 O job de retenção roda de forma lazy a cada `/triage/log` (não há scheduler
 dedicado). Aplicação offline dos pesos de treino (IPW, over/under-sample e
 Platt no gold) permanece na Fase 2 — aqui só coletamos os rótulos e a propensão.
@@ -298,6 +325,38 @@ candidatos a probe.
 | Sintético / contraste | perturbar fatos: versão, negação, "na verdade...", data, paráfrase, frase aleatória | cobrir `CONFLICT`/`MERGE`/`UPDATE`, raros | 0.3, `origin=synthetic`, teto 25% do batch |
 | Sinais humanos | "lembre-se/disque isso", correção, `guide` manual, correção de escopo | âncora de alta precisão | 1.5 |
 | Supervisão por uso (Fase 2+) | recuperado e usado = reforço; podado sem uso = negativo fraco | fecha o loop hebbiano | 0.2 |
+| **Fronteiras de tópico** (§4.1) | chat novo, correção de escopo, gap entre turnos | rótulo da cabeça H (Fase 4) | 1.5 / 1.5 / 0.5 |
+
+
+### 4.1 Fronteiras de tópico — a fonte que a Fase 4 destruiria
+
+A Fase 4 substitui chats separados por tópicos dentro de uma thread contínua.
+O problema: **o único ground truth honesto de "aqui mudou de assunto" é o
+comportamento humano** — abrir um chat novo, corrigir o escopo, ou o intervalo
+entre turnos. A migração da Fase 4 (§5.4) converte `localStorage["ava-chats"]`
+em blocos `kind=topic` e, ao fazê-lo, troca esse rótulo humano por um rótulo
+derivado de LLM. Ou seja: **a migração da Fase 4 apaga a fonte de rótulo da
+Fase 4.** Por isso ela é colhida a cada turno, antes de qualquer migração.
+
+Tabela `memory_topic_boundary` (a unidade é o PAR de turnos, não o segmento):
+
+| Campo | Papel |
+|---|---|
+| `session_id`, `turn_id` | turno rotulado (o anterior do par) |
+| `next_turn_id` | turno seguinte, que definiu a fronteira |
+| `gap_seconds` | intervalo entre os dois — sinal mais forte disponível |
+| `label` | 1 = fronteira, 0 = continuação |
+| `boundary_source` | `human_chat` \| `scope_correct` \| `gap` |
+| `weight` | confiança do rótulo (1.5 / 1.5 / 0.5) |
+
+Ordem de confiança: `human_chat` e `scope_correct` (peso 1.5, decisão
+explícita do usuário) > `gap` (peso 0.5, heurística de
+`AVA_TOPIC_GAP_SECONDS=1800`). O gap sozinho nunca é tratado como fronteira
+forte: 30 minutos de pausa não significam assunto novo.
+
+Rotas: `POST /triage/topic-boundary` (chamada pelo cliente ao abrir um chat
+novo, antes da migração) e `GET /triage/topic-boundaries` (exportação para
+treinar a cabeça H).
 
 Replay serve para aprender a distribuição de features, **não** para rótulos
 confiáveis de `UPDATE`/`CONFLICT`: o candidato que o teacher veria hoje é
@@ -434,6 +493,10 @@ mesmo trunk e custam três softmaxes pequenos por inferência.
 Features sugeridas além do embedding: `role`, tamanho, posição no turno,
 marcadores deíticos, cosine com o candidato, `cross_encoder_score`,
 `used_in_answer`, idade do candidato, `rank`, `attempt_index`, `propensity`.
+Para a cabeça H (Fase 4): `gap_seconds`, cosine do turno com o centroide do
+tópico atual, Jaccard lexical com o turno anterior, sobreposição de
+entidades e de tools, e cues explícitos ("mudando de assunto", "voltando
+ao", "agora sobre").
 
 Tipos, em ordem de complexidade:
 

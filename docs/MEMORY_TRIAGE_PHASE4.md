@@ -130,6 +130,46 @@ Em `orchestrator.py`:
   memória, nunca por texto.
 - A correção vira rótulo para a cabeça D (`origin=human`, peso 1.5 — ver Fase 1).
 
+## 5.0 Pré-requisito: colher as fronteiras ANTES de migrar
+
+A §5.4 migra `localStorage["ava-chats"]` para blocos `kind=topic`. Isso troca o
+rótulo humano de "mudou de assunto" por um rótulo derivado de LLM — e o rótulo
+humano é o único ground truth honesto que existe para a cabeça H.
+
+**Portanto a migração só pode rodar depois de:**
+
+1. `POST /triage/topic-boundary` estar sendo chamado pelo cliente a cada chat
+   novo (grava `boundary_source=human_chat`, peso 1.5);
+2. as sessões raiz existentes terem sido varridas uma vez, gerando as
+   fronteiras retroativas a partir de `session.time_created`;
+3. `GET /triage/topic-boundaries` devolver um conjunto não vazio.
+
+Sem isso, a Fase 4 apaga a fonte de rótulo da Fase 4. O passo 2 é um script
+único sobre o session store, não uma migração de dados de memória.
+
+## 5.0.1 Seletor automático de assuntos
+
+O "seletor de assuntos" que substitui chats separados são **duas cabeças**, não
+uma (Fase 2 §4):
+
+- **H — fronteira:** "este turno abre tópico novo?" Binária, por turno.
+- **I — atribuição:** "a qual tópico pertence?" Score por par contra o centroide
+  de cada tópico, open-set.
+
+Fluxo em produção, quando as cabeças estiverem treinadas:
+
+1. a cada turno, H pontua a fronteira;
+2. se `p(boundary)` acima do limiar, abre tópico novo (bloco `kind=topic`) e
+   I atribui o turno ao tópico novo;
+3. senão, I atribui o turno ao tópico corrente;
+4. a UI mostra o tópico como **lente** sobre a thread única (§7), nunca como
+   sessão separada;
+5. toda decisão é reversível com um clique, e a correção vira rótulo
+   (`boundary_source=scope_correct`, peso 1.5).
+
+Enquanto H/I não existirem, o comportamento é o de hoje: o usuário abre chat
+novo manualmente — e cada abertura já alimenta o dataset.
+
 ### 5.4 Migração `ava-chats` → thread
 
 Em `Manager/index.html`:
@@ -181,6 +221,7 @@ mais recente. Nenhuma confirmação modal em decisões confiantes.
 | `AVA_SCOPE_CONFIRM_MARGIN` | `0.10` | margem abaixo da qual pergunta ao LLM |
 | `AVA_SCOPE_CORRECT_RECENT` | `1` | correção re-escopa memórias do turno |
 | `AVA_TASK_ARCHIVE` | `1` | arquivamento de objetivos |
+| `AVA_TOPIC_GAP_SECONDS` | `1800` | gap a partir do qual o par de turnos vira fronteira fraca (`boundary_source=gap`, peso 0.5) |
 
 Todas ligadas por padrão (opt-out `=0`), documentadas no README.
 

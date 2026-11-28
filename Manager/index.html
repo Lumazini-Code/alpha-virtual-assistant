@@ -769,11 +769,27 @@ const chat=()=>S.chats.find(c=>c.id===S.active)||null;
 const newSid=()=>'ses_'+Date.now().toString(36)+Math.random().toString(36).slice(2,10);
 function newChat(project){
   S.atts=[];
+  const prev=chat();
   const c={id:'c'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),
     sid:newSid(),title:'',project:project||S.act||'general',cwd:null,model:null,
     mode:'conversational',previews:[],preview:null,
     ms:[],busy:false,ctl:null,usage:null,jobs:[],unread:false,hydrated:true,streaming:false,err:false};
-  S.chats.unshift(c);S.active=c.id;ensureChatModel(c);saveChats();return c;
+  S.chats.unshift(c);S.active=c.id;ensureChatModel(c);saveChats();
+  markTopicBoundary(prev,c);
+  return c;
+}
+/* Fronteira de tópico (Fase 4): abrir um chat novo é o único sinal HUMANO de
+   "aqui mudou de assunto". O último turno do chat anterior vira rótulo de
+   treino da cabeça H (peso 1.5). Precisa rodar antes de qualquer migração
+   chat→tópico, que troca esse rótulo por um derivado de LLM.
+   Best-effort: falha de rede nunca atrapalha a abertura do chat. */
+function markTopicBoundary(prev,next){
+  if(!prev||!prev.sid||!next||!next.sid||prev.sid===next.sid)return;
+  const qs='?session_id='+encodeURIComponent(prev.sid)
+    +'&new_session_id='+encodeURIComponent(next.sid)
+    +(prev.project?'&scope='+encodeURIComponent(prev.project):'');
+  fetch(BASE.mem()+'/triage/topic-boundary'+qs,{method:'POST',headers:H()})
+    .catch(()=>{});
 }
 function saveChats(){
   try{

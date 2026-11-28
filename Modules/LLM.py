@@ -207,6 +207,14 @@ MEMORY_EXTRACTOR_CANDIDATES_MAX = min(
 MEMORY_TRIAGE_LOG = os.getenv("AVA_MEMORY_TRIAGE_LOG", "1") != "0"
 MEMORY_TRIAGE_PROBE = os.getenv("AVA_MEMORY_TRIAGE_PROBE", "1") != "0"
 MEMORY_TRIAGE_PROBE_RATE = float(os.getenv("AVA_MEMORY_TRIAGE_PROBE_RATE", "0.08"))
+# Randomização do orçamento (Fase 1 §5.2.5): uma fração dos turnos roda o
+# extrator com orçamento relaxado para que a supressão por token vire
+# missing-completely-at-random. Sem isso o recall_gap não é estimável —
+# todo rótulo herda o viés do teacher e o número sai 0% por construção.
+MEMORY_TRIAGE_BUDGET_RANDOM = os.getenv("AVA_MEMORY_TRIAGE_BUDGET_RANDOM", "1") != "0"
+MEMORY_TRIAGE_BUDGET_RANDOM_RATE = float(
+    os.getenv("AVA_MEMORY_TRIAGE_BUDGET_RANDOM_RATE", "0.10")
+)
 MEMORY_TRIAGE_PROBE_MAX = int(os.getenv("AVA_MEMORY_TRIAGE_PROBE_MAX", "3"))
 MEMORY_TRIAGE_PROMPT_VERSION = os.getenv("AVA_MEMORY_TRIAGE_PROMPT_VERSION", "v1")
 MEMORY_TRIAGE_SCHEMA_VERSION = os.getenv("AVA_MEMORY_TRIAGE_SCHEMA_VERSION", "v1")
@@ -2228,6 +2236,17 @@ async def _extract_and_save_memories(
     # orçamento, mantém a política, e NUNCA grava memórias. A extração de
     # produção continua exatamente a mesma (8 fatos / 1500 tokens).
     is_relaxed = probe == "relaxed" and MEMORY_TRIAGE_PROBE
+    # Randomização do orçamento (§5.2.5): o turno de produção pode rodar
+    # relaxado por sorteio. `budget_variant` registra qual orçamento foi
+    # usado e `propensity` a probabilidade de ter caído nele — é o que
+    # permite inverse-propensity weighting no treino.
+    budget_variant = "relaxed" if is_relaxed else "normal"
+    if (not is_relaxed and probe is None and MEMORY_TRIAGE_BUDGET_RANDOM
+            and MEMORY_TRIAGE_BUDGET_RANDOM_RATE > 0
+            and random.random() < MEMORY_TRIAGE_BUDGET_RANDOM_RATE):
+        is_relaxed = True
+        budget_variant = "relaxed_random"
+        propensity = MEMORY_TRIAGE_BUDGET_RANDOM_RATE
     # Todo variant de instrumentação é somente leitura: replay de turnos
     # antigos nunca pode reescrever memórias já corrigidas (§4). Apenas o
     # variant `relaxed` muda orçamento/prompt; os demais usam o fluxo normal.
@@ -2258,6 +2277,12 @@ async def _extract_and_save_memories(
     candidates = await _collect_extraction_candidates(
         user_input, assistant_response, recall_memories, session_id, scope=scope,
     )
+    # `used_in_answer` precisa sobreviver ao cap de candidatos: o extrator só
+    # vê os top-N, mas o rótulo do par vale para qualquer memória recuperada.
+    _used_ids = {
+        int(m.get("id")) for m in (recall_memories or [])
+        if isinstance(m, dict) and str(m.get("id", "")).lstrip("-").isdigit()
+    }
     blocks = await memory_list_blocks(scope=scope)
 
     prompt_user, m_map = _build_extraction_user_prompt(
@@ -2296,7 +2321,7 @@ async def _extract_and_save_memories(
             "attempt_index": int(attempt_i),
             "prompt_version": MEMORY_TRIAGE_PROMPT_VERSION,
             "schema_version": MEMORY_TRIAGE_SCHEMA_VERSION,
-            "budget_variant": "relaxed" if is_relaxed else "normal",
+            "budget_variant": budget_variant,
             "propensity": float(propensity),
             "user_hash": hashlib.sha1(user_input.strip().lower().encode()).hexdigest(),
             "assistant_hash": hashlib.sha1(assistant_response.strip().lower().encode()).hexdigest(),
@@ -2747,6 +2772,7 @@ async def _extract_and_save_memories(
                     "facts": triage_facts,
                     "candidates": candidates,
                     "m_map": m_map,
+                    "used_ids": _used_ids,
                     "teacher_variant": variant,
                     "propensity": propensity,
                     "origin": origin,
@@ -4102,6 +4128,10 @@ class MemoryExtractionRequest(BaseModel):
     # por token (Fase 1 §5.2). "replay" marca origem de reprocessamento.
     probe: Optional[str] = Field(default=None)
     propensity: float = Field(default=1.0, ge=0.0, le=1.0)
+    # Memórias de LT que entraram no recall do turno. O extrator as marca com
+    # used_in_answer=True — feature da cabeça B e o negativo duro do reranker
+    # ("recuperado, no top-k, e não usado").
+    recall_memories: Optional[list[dict]] = Field(default=None)
 
 
 @app.post("/memories/extract")
@@ -4124,6 +4154,7 @@ async def memories_extract(req: MemoryExtractionRequest):
         turn_id=req.turn_id,
         probe=req.probe,
         propensity=req.propensity,
+        recall_memories=req.recall_memories,
     )
     # Caminhos de erro do extrator devolvem [] (sem provider, sem texto,
     # todas as tentativas falharam). Normaliza antes de usar .get — sem isso
