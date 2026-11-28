@@ -82,6 +82,29 @@ def scope_db_dir(scope: str) -> Path:
     return _DB_DIR / scope
 
 
+def persisted_scope_db_paths() -> dict[str, str]:
+    """Scope → caminho do DB LT gravado em disco (geral + projetos).
+
+    Um restart da memory fecha os escopos de projeto, mas os DBs continuam no
+    disco. A agregação de estatísticas usa esta lista para não perder os
+    rótulos de projetos que ainda não foram reabertos no processo.
+    """
+    paths: dict[str, str] = {}
+    root = _DB_DIR / "ava_memory.db"
+    if root.exists():
+        paths[GENERAL_SCOPE] = str(root)
+    try:
+        for child in sorted(_DB_DIR.iterdir()):
+            if not child.is_dir() or not is_valid_scope(child.name):
+                continue
+            db_path = child / "ava_memory.db"
+            if db_path.exists():
+                paths[child.name] = str(db_path)
+    except OSError:
+        pass
+    return paths
+
+
 @dataclass(frozen=True)
 class ScopePaths:
     """Paths dos ARTEFATOS ESCOPADOS de um escopo. ST/tools/pessoas/dicionários
@@ -948,6 +971,7 @@ __all__ = [
     'is_general_ref',
     'is_valid_scope',
     'log',
+    'persisted_scope_db_paths',
     'ref_real_id',
     'resolve_scope_paths',
     'scope_db_dir',

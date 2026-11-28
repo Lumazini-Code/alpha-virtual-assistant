@@ -87,6 +87,7 @@ Process manager (port 9001) segue controlando o ambiente Docker.
 """
 from __future__ import annotations
 
+import difflib
 import json
 import asyncio
 import base64
@@ -3946,7 +3947,7 @@ async def _run_subagent_job(
             max_steps=req.max_steps,
             model=req.model,
         )
-        _steps, final = await _run_tool_loop(child_req, eid, child_id, on_event=None)
+        _steps, final, _ = await _run_tool_loop(child_req, eid, child_id, on_event=None)
         if jobs is not None:
             jobs.update(job_id, "completed")
         _append_subagent_notification(
@@ -4406,6 +4407,135 @@ def _tool_spec_definition(spec: ToolSpec) -> dict[str, Any]:
     }
 
 
+# ── Diff das tools de escrita/edição (UI estilo git) ─────────────────────────
+# O diff é calculado ANTES da execução: depois do write o conteúdo anterior
+# não existe mais. Só as tools de host que tocam arquivos entram aqui.
+_HOST_WRITE_TOOLS = {
+    "alpha-mcp__host_write_file",
+    "alpha-mcp__host_edit",
+    "host_write_file",
+    "host_edit",
+}
+_DIFF_MAX_LINES = 400
+
+
+def _redact_tool_args(payload: dict[str, Any]) -> dict[str, Any]:
+    """Argumentos seguros para a UI: corta valores gigantes (conteúdo de
+    arquivo, base64) para o evento não carregar megabytes."""
+    out: dict[str, Any] = {}
+    for key, value in (payload or {}).items():
+        if isinstance(value, str) and len(value) > 600:
+            out[key] = value[:600] + f"… ({len(value)} chars)"
+        else:
+            out[key] = value
+    return out
+
+
+def _tool_output_summary(output: Any) -> str:
+    """Resumo curto da saída de uma tool aninhada para a UI."""
+    if output is None:
+        return ""
+    text = output if isinstance(output, str) else json.dumps(
+        output, ensure_ascii=False, default=str)
+    return " ".join(str(text).split())[:240]
+
+
+async def _host_read_text(path: str, cwd: Optional[str]) -> Optional[str]:
+    """Lê o arquivo do host pelo Manager. None quando não existe ou falha."""
+    try:
+        r = await state.process_manager_client.post(
+            "/host/read",
+            json={"path": path, "limit": 10000,
+                  **({"cwd": cwd} if cwd else {})},
+            timeout=15.0,
+        )
+        if r.status_code != 200:
+            return None
+        data = r.json()
+        # Arquivo truncado produziria um diff falso (tudo depois do corte
+        # apareceria como removido). Melhor não mostrar diff do que mentir.
+        if data.get("truncated"):
+            return None
+        content = data.get("content")
+        return content if isinstance(content, str) else None
+    except Exception:
+        return None
+
+
+def _unified_diff(old: str, new: str, path: str, context: int = 3) -> dict[str, Any]:
+    """Diff unificado + estatísticas, no formato que a UI renderiza."""
+    old_lines = old.splitlines()
+    new_lines = new.splitlines()
+    added = removed = 0
+    rows: list[dict[str, Any]] = []
+    matcher = difflib.SequenceMatcher(None, old_lines, new_lines)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            chunk = old_lines[i1:i2]
+            if len(chunk) > context * 2:
+                # Bloco grande: mantém `context` linhas de cada ponta e
+                # marca o miolo como omitido, no lugar certo.
+                for line in chunk[:context]:
+                    rows.append({"t": "ctx", "s": line})
+                rows.append({"t": "skip", "n": len(chunk) - context * 2})
+                for line in chunk[-context:]:
+                    rows.append({"t": "ctx", "s": line})
+            else:
+                for line in chunk:
+                    rows.append({"t": "ctx", "s": line})
+        elif tag == "delete":
+            for line in old_lines[i1:i2]:
+                rows.append({"t": "del", "s": line})
+                removed += 1
+        elif tag == "insert":
+            for line in new_lines[j1:j2]:
+                rows.append({"t": "add", "s": line})
+                added += 1
+        else:  # replace
+            for line in old_lines[i1:i2]:
+                rows.append({"t": "del", "s": line})
+                removed += 1
+            for line in new_lines[j1:j2]:
+                rows.append({"t": "add", "s": line})
+                added += 1
+    return {
+        "path": path,
+        "added": added,
+        "removed": removed,
+        "rows": rows[:_DIFF_MAX_LINES],
+        "truncated": len(rows) > _DIFF_MAX_LINES,
+    }
+
+
+async def _host_edit_diff(name: str, payload: dict[str, Any],
+                          cwd: Optional[str]) -> Optional[dict[str, Any]]:
+    """Diff do que a tool de escrita/edição VAI fazer, antes de rodar.
+
+    `host_write_file` compara o conteúdo novo com o arquivo atual;
+    `host_edit` aplica a substituição em memória para mostrar o resultado.
+    Falha em qualquer etapa devolve None — a UI só não mostra diff.
+    """
+    if name not in _HOST_WRITE_TOOLS:
+        return None
+    path = str(payload.get("path") or "").strip()
+    if not path:
+        return None
+    try:
+        old = await _host_read_text(path, payload.get("cwd") or cwd)
+        if name.endswith("host_write_file"):
+            new = str(payload.get("content") or "")
+        else:
+            old_str = str(payload.get("old_string") or "")
+            new_str = str(payload.get("new_string") or "")
+            if not old_str or old is None:
+                return None
+            new = (old.replace(old_str, new_str) if payload.get("replace_all")
+                   else old.replace(old_str, new_str, 1))
+        return _unified_diff(old or "", new, path)
+    except Exception:
+        return None
+
+
 def _build_codemode_snapshot(
     req: "ExecuteRequest",
     sid: str,
@@ -4436,6 +4566,36 @@ def _build_codemode_snapshot(
         if preview:
             await on_event("preview", preview)
 
+    # ── Chamadas aninhadas visíveis na UI ──────────────────────────────────
+    # Sem isto a WebUI mostra um único passo "execute" e esconde qual tool
+    # realmente rodou. O nome real vai no evento `nested_tool`; o diff das
+    # tools de escrita/edição é calculado ANTES da execução (depois o arquivo
+    # já mudou e o estado anterior se perdeu).
+    _nested_seq = {"n": 0}
+
+    async def _on_nested_call(name: str, payload: dict[str, Any]) -> None:
+        if on_event is None:
+            return
+        _nested_seq["n"] += 1
+        data: dict[str, Any] = {
+            "step": _nested_seq["n"],
+            "tool": name,
+            "arguments": _redact_tool_args(payload),
+        }
+        diff = await _host_edit_diff(name, payload, req.cwd)
+        if diff:
+            data["diff"] = diff
+        await on_event("nested_tool", data)
+
+    async def _on_nested_done(name: str, ok: bool, output: Any) -> None:
+        if on_event is None:
+            return
+        await on_event("nested_tool_done", {
+            "tool": name,
+            "success": bool(ok),
+            "summary": _tool_output_summary(output),
+        })
+
     execute_spec = make_execute_spec(
         base,
         runtime,
@@ -4446,6 +4606,8 @@ def _build_codemode_snapshot(
         on_tool_result=_after_tool,
         default_cwd=req.cwd,
         cwd_tools=set(HOST_TOOL_NAMES),
+        on_nested_call=_on_nested_call,
+        on_nested_done=_on_nested_done,
     )
     registry = ToolRegistry(hooks=ToolHooks(), error_formatter=_format_tool_exception)
     for spec in base.specs.values():
@@ -5759,7 +5921,7 @@ def _build_agent_skills_query(user_input: str, st_turns: Optional[list[dict]] = 
 # ══════════════════════════════════════════════════════════════════════════════
 
 async def _run_tool_loop(req: ExecuteRequest, eid: str, sid: str,
-                          on_event=None) -> tuple[list[StepResult], str]:
+                          on_event=None) -> tuple[list[StepResult], str, list[dict]]:
     """Turno serializado por sessão e limitado por um semáforo global.
 
     - `_session_lock`: um turno por chat por vez (histórico não intercala).
@@ -5778,7 +5940,7 @@ async def _run_tool_loop(req: ExecuteRequest, eid: str, sid: str,
 
 
 async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
-                                  on_event=None) -> tuple[list[StepResult], str]:
+                                  on_event=None) -> tuple[list[StepResult], str, list[dict]]:
     """
     Fluxo (tool-calling nativo via Jinja):
       1. LLM recebe o histórico + a lista `tools` (formato OpenAI). O servidor
@@ -6712,7 +6874,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
     if used_agent_skills or used_mcp_tools:
         _spawn(_record_tool_usage(req.input, used_agent_skills + used_mcp_tools))
 
-    return step_results, final_response
+    return step_results, final_response, recall_hits
 
 
 async def _record_tool_usage(query: str, tools_used: list[str]) -> None:
@@ -6790,8 +6952,8 @@ async def _execute_stream_generator(req: ExecuteRequest):
 
     async def run():
         try:
-            sr, fr = await _run_tool_loop(req, eid, sid, on_event=on_event)
-            _put_event_nowait("__done__", (sr, fr))
+            sr, fr, rh = await _run_tool_loop(req, eid, sid, on_event=on_event)
+            _put_event_nowait("__done__", (sr, fr, rh))
         except Exception as e:
             log.exception(f"[{eid[:8]}] erro no tool loop")
             _put_event_nowait("__error__", str(e))
@@ -6802,6 +6964,7 @@ async def _execute_stream_generator(req: ExecuteRequest):
 
     step_results: list[StepResult] = []
     final_response = ""
+    recall_hits: list[dict] = []
     error_msg: Optional[str] = None
 
     # ── Fala progressiva (modo client): streamer vive no gerador ──
@@ -6835,7 +6998,7 @@ async def _execute_stream_generator(req: ExecuteRequest):
             await _mirror_conversation(CONVERSATION_HUB, "stream_warning", warning)
             yield _sse("stream_warning", warning)
         if name == "__done__":
-            step_results, final_response = data
+            step_results, final_response, recall_hits = data
             break
         if name == "__error__":
             error_msg = data
@@ -6880,6 +7043,14 @@ async def _execute_stream_generator(req: ExecuteRequest):
                 result_text = _result_to_text(res)
                 await _mirror_conversation(CONVERSATION_HUB, "result", result_text)
                 yield _sse("result", result_text)
+        elif name == "nested_tool":
+            # Tool chamada DENTRO do `execute` (Code Mode). Vai com o nome real
+            # e, para as tools de escrita/edição, com o diff calculado antes da
+            # execução. Sem espelho no conversation hub: o consumidor Rust não
+            # conhece o evento e falharia na desserialização.
+            yield _sse("nested_tool", data)
+        elif name == "nested_tool_done":
+            yield _sse("nested_tool_done", data)
         elif name == "preview":
             # Tool artifact_preview publicou um arquivo (já gravado em disco).
             # A WebUI registra o caminho no Manager e abre a aba Artefatos.

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
 import shutil
@@ -48,6 +49,8 @@ class CodeModeRuntime:
         timeout_ms: int = 30_000,
         max_tool_calls: int = 0,
         max_output_chars: int = 200_000,
+        on_call: Optional[Callable[[str, dict[str, Any]], None]] = None,
+        on_call_done: Optional[Callable[[str, bool, Any], None]] = None,
     ) -> CodeModeResult:
         if not self.available:
             return CodeModeResult(error="Code Mode runtime is unavailable (node/worker.js not found)")
@@ -93,6 +96,15 @@ class CodeModeRuntime:
             name = str(message.get("name") or "")
             payload = message.get("input")
             payload = payload if isinstance(payload, dict) else {}
+            # Notifica o chamador ANTES de executar: a UI mostra a tool em voo
+            # com o nome real, não um único "execute" opaco.
+            if on_call is not None:
+                try:
+                    _maybe = on_call(name, payload)
+                    if inspect.isawaitable(_maybe):
+                        await _maybe
+                except Exception:
+                    pass
             try:
                 result = await execute_tool(name, payload)
                 if getattr(result, "is_error", False):
@@ -106,6 +118,15 @@ class CodeModeRuntime:
                     if value is None:
                         value = getattr(result, "content", None)
                     await write({"type": "tool_result", "id": call_id, "result": value})
+                if on_call_done is not None:
+                    try:
+                        _maybe = on_call_done(
+                            name, not getattr(result, "is_error", False),
+                            getattr(result, "output", None))
+                        if inspect.isawaitable(_maybe):
+                            await _maybe
+                    except Exception:
+                        pass
             except Exception as error:
                 await write({
                     "type": "tool_result",

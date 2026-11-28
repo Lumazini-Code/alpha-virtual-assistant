@@ -43,6 +43,8 @@ def make_execute_spec(
     on_tool_result: Optional[ToolResultHook] = None,
     default_cwd: Optional[str] = None,
     cwd_tools: Optional[set[str]] = None,
+    on_nested_call: Optional[Callable[[str, dict[str, Any]], None]] = None,
+    on_nested_done: Optional[Callable[[str, bool, Any], None]] = None,
 ) -> ToolSpec:
     async def execute(args: dict[str, Any], context: Any) -> ToolResult:
         code = str(args.get("code") or "")
@@ -80,6 +82,8 @@ def make_execute_spec(
             timeout_ms=timeout_ms,
             max_tool_calls=max_tool_calls,
             max_output_chars=max_output_chars,
+            on_call=on_nested_call,
+            on_call_done=on_nested_done,
         )
         metadata = {"toolCalls": result.tool_calls}
         if result.error:

@@ -116,6 +116,23 @@ textarea{width:100%;border:0;outline:0;background:none;resize:none;max-height:22
 .stats span{white-space:nowrap}.stats b{font-weight:500;color:var(--ink)}
 .timeline{display:flex;flex-direction:column;gap:6px;margin:0 0 10px}
 .timeline .think{margin:0}.timeline .steps{margin:0}
+.timeline .txt{margin:0}
+.sr .srv{font:10.5px 'JetBrains Mono',monospace;color:var(--mu);margin-left:6px;opacity:.75}
+.sr small.arg{display:block;color:var(--ink);font:11.5px 'JetBrains Mono',monospace;margin-top:3px;opacity:.85;white-space:pre-wrap;word-break:break-word}
+.sr small.arg.cmd{background:var(--sf);border:1px solid var(--ln);border-radius:6px;padding:3px 7px;opacity:1}
+.sr small.res{display:block;color:var(--mu);font-size:11.5px;margin-top:3px;white-space:pre-wrap;word-break:break-word}
+/* diff estilo git das tools de escrita/edição */
+.diff{border:1px solid var(--ln);border-radius:8px;overflow:hidden;margin:6px 0 0;background:var(--bg)}
+.diff .dh{display:flex;align-items:center;gap:8px;padding:5px 9px;border-bottom:1px solid var(--ln);font:11.5px 'JetBrains Mono',monospace;color:var(--mu)}
+.diff .dh .dp{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.diff .dh .da{color:#3fb950}.diff .dh .dr{color:#f85149}
+.diff .db{max-height:340px;overflow:auto;font:11.5px/1.55 'JetBrains Mono',monospace}
+.diff .dl{display:flex;white-space:pre;padding:0 9px}
+.diff .dl .sg{width:14px;flex:none;color:var(--mu);user-select:none}
+.diff .dl.add{background:rgba(63,185,80,.13)}.diff .dl.add .sg{color:#3fb950}
+.diff .dl.del{background:rgba(248,81,73,.13)}.diff .dl.del .sg{color:#f85149}
+.diff .dl.skip{color:var(--mu);background:var(--sf);font-style:italic}
+.diff .dl .tx{white-space:pre-wrap;word-break:break-word}
 a.nb{text-decoration:none;color:var(--ink)}
 /* listas de planos/servidores/pessoas dentro das configurações */
 .list{display:flex;flex-direction:column;gap:6px;margin:2px 0 6px}
@@ -866,7 +883,12 @@ function msgToUi(m){
       tl.push({kind:'tool',id:tc.id,ex:(tc.function||{}).name||'tool',
         act:String((tc.function||{}).arguments||'').slice(0,90),st:'done'});
     }
-    return {role:'a',text:flat(content),timeline:tl.length?tl:undefined,usage:m.usage};
+    // O session store não guarda a ordem da timeline: na reidratação o texto
+    // entra como último item, senão ele sumiria (html() não renderiza m.text
+    // quando existe timeline).
+    const txt=flat(content);
+    if(tl.length&&txt)tl.push({kind:'text',text:txt});
+    return {role:'a',text:txt,timeline:tl.length?tl:undefined,usage:m.usage};
   }
   return null; // resultados de tool não viram bolha própria
 }
@@ -927,13 +949,15 @@ function frame(m,{event:e,raw},ch){
     if(ch){ch.sid=o.session_id;saveChats();if(ch.id===S.active){loadJobs(ch);loadUsage(ch)}}
   }
   else if(e==='plan'&&o)m.plan={dyn:false,steps:(o.steps||[]).map(s=>({n:+(s.step??s.id)||0,ex:String(s.executor??s.name??''),act:String(s.action??''),st:'pending'}))};
-  else if(e==='tool_call'&&o){const p=plan(true),n=+o.step||0;let s=p.steps.find(x=>x.n===n);if(!s)p.steps.push(s={n,ex:o.tool,act:o.arguments?JSON.stringify(o.arguments).slice(0,90):'',st:'running'});const t={kind:'tool',id:o.tool_call_id,n,ex:o.tool,act:o.arguments?JSON.stringify(o.arguments).slice(0,90):'',st:'running'};tl().push(t)}
-  else if(e==='step_start'&&o){const p=plan(true);let s=p.steps.find(x=>x.n===+o.step);if(!s)p.steps.push(s={n:+o.step,ex:o.executor});s.act=o.action;s.st='running';const t=lastTool();if(t&&t.n===+o.step){t.act=o.action}}
+  else if(e==='tool_call'&&o){const p=plan(true),n=+o.step||0;const a=toolArgs(o.tool,o.arguments);let s=p.steps.find(x=>x.n===n);if(!s)p.steps.push(s={n,ex:o.tool,args:a,st:'running'});else s.args=a;const t={kind:'tool',id:o.tool_call_id,n,ex:o.tool,args:a,st:'running'};tl().push(t)}
+  else if(e==='step_start'&&o){const p=plan(true);let s=p.steps.find(x=>x.n===+o.step);if(!s)p.steps.push(s={n:+o.step,ex:o.executor});if(o.action)s.args=o.action;s.st='running';const t=lastTool();if(t&&t.n===+o.step&&o.action)t.args=o.action}
   else if(e==='tool_result'&&o){const list=tl();const t=list.find(x=>x.kind==='tool'&&x.id&&o.tool_call_id&&x.id===o.tool_call_id)||lastTool();if(t){t.st=o.success?'done':'error';if(o.latency_ms!=null)t.ms=o.latency_ms;t.res=o.success?o.result:o.error;t.er=o.error||''}}
   else if(e==='step_done'&&o){const p=m.plan;if(p){const s=p.steps.find(x=>x.n===+o.step);if(s){s.st=o.success?'done':'error';s.ms=o.latency_ms;s.er=o.error||''}}const t=lastTool();if(t&&t.n===+o.step){t.st=o.success?'done':'error';t.ms=o.latency_ms;t.er=o.error||''}const pv=previewFromResult(o.result);if(pv)void addPreview(pv,ch)}
+  else if(e==='nested_tool'&&o){const t={kind:'tool',id:'n'+(o.step||0),n:+(o.step||0),ex:o.tool||'tool',args:toolArgs(o.tool,o.arguments),st:'running',diff:o.diff||null,nested:true};tl().push(t)}
+  else if(e==='nested_tool_done'&&o){const list=tl();const t=[...list].reverse().find(x=>x.kind==='tool'&&x.nested&&x.ex===o.tool&&x.st==='running');if(t){t.st=o.success?'done':'error';if(o.summary)t.res=o.summary}}
   else if(e==='preview'&&o){void addPreview(o,ch)}
   else if(e==='reasoning'){m.reason=(m.reason||'')+raw;const list=tl(),last=list.at(-1);if(last&&last.kind==='reason')last.text+=raw;else list.push({kind:'reason',text:raw})}
-  else if(e==='delta')m.text+=raw;
+  else if(e==='delta'){m.text+=raw;const list=tl(),last=list.at(-1);if(last&&last.kind==='text')last.text+=raw;else list.push({kind:'text',text:raw})}
   else if(e==='usage'&&o)m.usage=o;
   else if(e==='stream_warning'){const n=+(o?.dropped_events||0);if(n>0)m.warn=(m.warn?m.warn+'\n':'')+`⚠ parte da resposta foi truncada (${n} eventos descartados)`}
   else if(e==='error'){m.err=o?o.error:raw;m.streaming=false}
@@ -1009,9 +1033,66 @@ const ICON={running:'●',done:'✓',error:'✕',pending:'○'};
 const nf=n=>new Intl.NumberFormat('pt-BR').format(Number(n)||0);
 function thinkHtml(text){const R=160,c=!S.full&&text.length>R;
   return `<div class="think"><button data-think><b style="font-weight:500">Pensamento · ${text.length} caracteres</b><span>${c?'expandir':'recolher'}</span></button><p>${esc(c?'… '+text.slice(-R):text)}</p></div>`}
+function diffHtml(d){
+  if(!d||!Array.isArray(d.rows)||!d.rows.length)return '';
+  const rows=d.rows.map(r=>{
+    if(r.t==='skip')return `<div class="dl skip"><span class="sg">⋯</span><span class="tx">${r.n} linha(s) inalterada(s)</span></div>`;
+    const sg=r.t==='add'?'+':r.t==='del'?'-':' ';
+    return `<div class="dl ${r.t}"><span class="sg">${sg}</span><span class="tx">${esc(r.s)}</span></div>`;
+  }).join('');
+  const name=String(d.path||'').split('/').pop()||d.path||'';
+  return `<div class="diff"><div class="dh"><span class="dp" title="${esc(d.path||'')}">${esc(name)}</span>`
+    +`<span class="da">+${d.added||0}</span><span class="dr">−${d.removed||0}</span>`
+    +(d.truncated?'<span>truncado</span>':'')+'</div>'
+    +`<div class="db">${rows}</div></div>`;
+}
+/* Nome real da tool: o Code Mode embrulha tudo em `execute`, então o evento
+   `nested_tool` traz o nome verdadeiro. Mostra só o nome curto (sem o
+   prefixo do servidor) e o servidor como contexto discreto. */
+function toolLabel(ex){
+  const s=String(ex||'');
+  const i=s.indexOf('__');
+  if(i<0)return {name:s,server:''};
+  return {name:s.slice(i+2),server:s.slice(0,i)};
+}
+/* Argumentos legíveis por tool: um comando de shell precisa aparecer como
+   comando, não como um blob JSON truncado em 90 chars. */
+function toolArgs(ex,args){
+  if(!args||typeof args!=='object')return '';
+  const n=String(ex||'').split('__').pop();
+  const s=v=>v==null?'':String(v);
+  if(n==='host_shell')return s(args.command);
+  if(n==='host_read_file'||n==='host_write_file'||n==='host_edit')return s(args.path);
+  if(n==='host_grep')return [s(args.pattern),s(args.path)].filter(Boolean).join('  ');
+  if(n==='host_glob')return s(args.pattern);
+  if(n==='host_list_dir')return s(args.path)||'.';
+  if(n==='view_image')return s(args.path);
+  if(n==='artifact_preview'||n==='html_preview')return s(args.path);
+  const keys=Object.keys(args);
+  if(!keys.length)return '';
+  return keys.map(k=>{
+    const v=args[k];
+    const t=typeof v==='string'?v:JSON.stringify(v);
+    return k+'='+(t&&t.length>60?t.slice(0,60)+'…':t);
+  }).join(' ');
+}
 function toolHtml(s){
   const raw=s.res;const res=raw!=null?(typeof raw==='string'?raw:JSON.stringify(raw)).replace(/\s+/g,' ').slice(0,240):'';
-  return `<div class="steps"><div class="sr ${s.st}"><span class="ic">${ICON[s.st]||'○'}</span><div><b style="font-weight:500">${esc(s.ex||'passo '+s.n)}</b>${s.ms!=null?` <span style="color:var(--mu)">${Math.round(s.ms)} ms</span>`:''}${s.er?` <span class="err">${esc(s.er)}</span>`:''}${s.st!=='done'&&s.act?`<small>${esc(String(s.act).slice(0,90))}</small>`:''}${res?`<small class="res">${esc(res)}</small>`:''}</div></div></div>`;
+  const lb=toolLabel(s.ex);
+  const srv=lb.server?`<span class="srv">${esc(lb.server)}</span>`:'';
+  // O comando/argumento fica visível SEMPRE (antes e depois de concluir):
+  // é o que identifica o que a tool fez. Antes ele só aparecia em 'running'.
+  const arg=s.args!=null?String(s.args):(s.act!=null?String(s.act):'');
+  const isShell=/host_shell$/.test(String(s.ex||''));
+  const argHtml=arg?`<small class="arg${isShell?' cmd':''}">${esc(arg)}</small>`:'';
+  return `<div class="steps"><div class="sr ${s.st}"><span class="ic">${ICON[s.st]||'○'}</span><div>`
+    +`<b style="font-weight:500">${esc(lb.name||'passo '+s.n)}</b>${srv}`
+    +(s.ms!=null?` <span style="color:var(--mu)">${Math.round(s.ms)} ms</span>`:'')
+    +(s.er?` <span class="err">${esc(s.er)}</span>`:'')
+    +argHtml
+    +(res?`<small class="res">${esc(res)}</small>`:'')
+    +diffHtml(s.diff)
+    +'</div></div></div>';
 }
 function statsHtml(m){
   const u=m.usage||{};
@@ -1035,14 +1116,23 @@ function html(m){
     return h+`<div class="skillbadge">📦 contexto compactado — resumo do histórico anterior</div><div class="txt">${md(m.text||'')}</div>`+'</div></div>';
   }
   if(m.timeline&&m.timeline.length){
-    h+='<div class="timeline">'+m.timeline.map(x=>x.kind==='reason'?thinkHtml(x.text):toolHtml(x)).join('')+'</div>';
+    // A timeline preserva a ORDEM real do turno: pensamento, tool, texto,
+    // tool, texto... Cada item de texto é um bloco separado, não um rodapé
+    // único com tudo o que o modelo escreveu.
+    h+='<div class="timeline">'+m.timeline.map(x=>{
+      if(x.kind==='reason')return thinkHtml(x.text);
+      if(x.kind==='text')return `<div class="txt">${md(x.text)}</div>`;
+      return toolHtml(x);
+    }).join('')+'</div>';
   }else{
     if(m.reason)h+=thinkHtml(m.reason);
     if(m.plan)h+=`<div class="steps"><div class="sh">${m.plan.dyn?'Ferramentas':'Plano'} · ${m.plan.steps.length} passo(s)</div>`+m.plan.steps.map(s=>
       `<div class="sr ${s.st}"><span class="ic">${ICON[s.st]}</span><div><b style="font-weight:500">${esc(s.ex||'passo '+s.n)}</b>${s.ms!=null?` <span style="color:var(--mu)">${Math.round(s.ms)} ms</span>`:''}${s.er?` <span class="err">${esc(s.er)}</span>`:''}${s.st!=='done'&&s.act?`<small>${esc(s.act.slice(0,90))}</small>`:''}</div></div>`).join('')+'</div>';
   }
   if(m.skills&&m.skills.length)h+=`<div class="skillbadge">🛠 Skills carregadas: <b>${esc(m.skills.map(s=>s.name).join(', '))}</b></div>`;
-  h+=`<div class="txt${m.streaming&&m.text?' caret':''}">${md(m.text)}${m.streaming&&!m.text&&!m.reason&&!m.plan?'<span class="dots"><i></i><i></i><i></i></span>':''}</div>`;
+  const inTl=!!(m.timeline&&m.timeline.length);
+  if(!inTl)h+=`<div class="txt${m.streaming&&m.text?' caret':''}">${md(m.text)}${m.streaming&&!m.text&&!m.reason&&!m.plan?'<span class="dots"><i></i><i></i><i></i></span>':''}</div>`;
+  else if(m.streaming&&!m.text)h+='<div class="txt"><span class="dots"><i></i><i></i><i></i></span></div>';
   h+=statsHtml(m);
   if(m.err)h+=`<div class="err">⚠ ${esc(m.err)}</div>`;
   if(m.warn)h+=`<div class="err" style="color:var(--am)">⚠ ${esc(m.warn)}</div>`;

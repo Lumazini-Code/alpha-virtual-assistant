@@ -228,8 +228,12 @@ class ScopeAggregationTests(unittest.TestCase):
                     )],
                 )))
             sys.modules["memory_state"] = SimpleNamespace(state=SimpleNamespace(
-                scopes={"proj": SimpleNamespace()},
+                scopes={
+                    "general": SimpleNamespace(lt_db=dbs[""]),
+                    "proj": SimpleNamespace(lt_db=dbs["proj"]),
+                },
                 active_scope="proj",
+                scope=SimpleNamespace(lt_db=dbs["proj"]),
             ))
             stats = asyncio.run(tri.triage_stats())
             self.assertEqual(stats.turns_total, 2)
@@ -240,6 +244,120 @@ class ScopeAggregationTests(unittest.TestCase):
             sys.modules.pop("memory_state", None)
             for db in dbs.values():
                 db.close()
+
+    def test_empty_scope_stats_read_root_db_when_project_is_active(self):
+        """Regressão: ativar um projeto não pode remover do dataset as linhas
+        ``scope=''`` que vivem no DB raiz (TUI/replay)."""
+        import sys
+        from types import SimpleNamespace
+
+        root = memory_db.MemoryDB(str(Path(tempfile.mkdtemp()) / "root.db"))
+        proj = memory_db.MemoryDB(str(Path(tempfile.mkdtemp()) / "proj.db"))
+        now = time.time()
+        original_db_for = tri._db_for
+        try:
+            tri._db_for = lambda scope=None: root
+            for i in range(3):
+                asyncio.run(tri.triage_log(TriageLogRequest(
+                    turn=TriageTurn(turn_id=f"t-root-{i}", session_id="s-root",
+                                    scope="", created_at=now, extractor_model="x"),
+                    samples=[TriageSample(
+                        turn_id=f"t-root-{i}", session_id="s-root", scope="",
+                        segment_index=0, segment_text="x",
+                        segment_hash=f"h-root-{i}", created_at=now,
+                        teacher_emitted=1, applied_label="ADD",
+                        proposed_label="ADD", origin="replay", weight=0.4,
+                    )],
+                )))
+            tri._db_for = lambda scope=None: proj
+            asyncio.run(tri.triage_log(TriageLogRequest(
+                turn=TriageTurn(turn_id="t-proj", session_id="s-proj",
+                                scope="alpha_ai", created_at=now, extractor_model="x"),
+                samples=[TriageSample(
+                    turn_id="t-proj", session_id="s-proj", scope="alpha_ai",
+                    segment_index=0, segment_text="y", segment_hash="h-proj",
+                    created_at=now, teacher_emitted=1, applied_label="ADD",
+                    proposed_label="ADD",
+                )],
+            )))
+        finally:
+            tri._db_for = original_db_for
+
+        stub = SimpleNamespace(state=SimpleNamespace(
+            scopes={
+                "general": SimpleNamespace(lt_db=root),
+                "alpha_ai": SimpleNamespace(lt_db=proj),
+            },
+            active_scope="alpha_ai",
+            scope=SimpleNamespace(lt_db=proj),
+        ))
+        sys.modules["memory_state"] = SimpleNamespace(state=stub.state)
+        try:
+            stats = asyncio.run(tri.triage_stats())
+            self.assertEqual(stats.samples_total, 4)
+            self.assertEqual(stats.labelled_total, 4)
+            self.assertAlmostEqual(stats.weighted_labelled_total, 2.2)
+
+            # A contagem não pode depender de qual projeto está ativo.
+            stub.state.active_scope = "general"
+            stub.state.scope = SimpleNamespace(lt_db=root)
+            again = asyncio.run(tri.triage_stats())
+            self.assertEqual(again.samples_total, stats.samples_total)
+            self.assertEqual(again.labelled_total, stats.labelled_total)
+            self.assertAlmostEqual(again.weighted_labelled_total,
+                                   stats.weighted_labelled_total)
+        finally:
+            sys.modules.pop("memory_state", None)
+            root.close()
+            proj.close()
+
+    def test_closed_project_scope_still_counts_after_restart(self):
+        """Regressão: após restart só 'general' está aberto, mas o dataset do
+        projeto gravado em disco continua contando na agregação sem scope."""
+        import sys
+        from types import SimpleNamespace
+
+        import memory_config
+
+        root_path = str(Path(tempfile.mkdtemp()) / "root.db")
+        proj_path = str(Path(tempfile.mkdtemp()) / "proj.db")
+        root = memory_db.MemoryDB(root_path)
+        proj = memory_db.MemoryDB(proj_path)
+        now = time.time()
+        original_db_for = tri._db_for
+        original_paths = memory_config.persisted_scope_db_paths
+        try:
+            tri._db_for = lambda scope=None: (
+                proj if (scope or "").strip() == "alpha_ai" else root
+            )
+            for scope, prefix in (("", "root"), ("alpha_ai", "proj")):
+                asyncio.run(tri.triage_log(TriageLogRequest(
+                    turn=TriageTurn(turn_id=f"t-{prefix}", session_id="s",
+                                    scope=scope, created_at=now, extractor_model="x"),
+                    samples=[TriageSample(
+                        turn_id=f"t-{prefix}", session_id="s", scope=scope,
+                        segment_index=0, segment_text="x", segment_hash=f"h-{prefix}",
+                        created_at=now, teacher_emitted=1, applied_label="ADD",
+                        proposed_label="ADD",
+                    )],
+                )))
+            sys.modules["memory_state"] = SimpleNamespace(state=SimpleNamespace(
+                scopes={"general": SimpleNamespace(lt_db=root)},
+                active_scope="general",
+                scope=SimpleNamespace(lt_db=root),
+            ))
+            memory_config.persisted_scope_db_paths = lambda: {
+                "general": root_path, "alpha_ai": proj_path,
+            }
+            stats = asyncio.run(tri.triage_stats())
+            self.assertEqual(stats.samples_total, 2)
+            self.assertEqual(stats.labelled_total, 2)
+        finally:
+            tri._db_for = original_db_for
+            memory_config.persisted_scope_db_paths = original_paths
+            sys.modules.pop("memory_state", None)
+            root.close()
+            proj.close()
 
 
 class StorageTests(unittest.TestCase):

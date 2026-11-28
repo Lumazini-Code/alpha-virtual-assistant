@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import time
 from typing import Optional
 
@@ -110,7 +111,11 @@ _SLOT_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 def _db_for(scope: Optional[str] = None):
     """Resolve o DB do escopo sem trocar o escopo ativo — o log roda em
     background durante o turno e mexer no ponteiro global corruptoria outras
-    handlers (mesmo padrão de memory_episodes.py)."""
+    handlers (mesmo padrão de memory_episodes.py).
+
+    Scope vazio cai no escopo ativo: é o comportamento legado da TUI, que
+    grava sem projeto no escopo aberto naquele momento.
+    """
     from memory_state import state
     name = (scope or "").strip()
     if name:
@@ -118,6 +123,37 @@ def _db_for(scope: Optional[str] = None):
         if sc is not None:
             return sc.lt_db
     return state.scope.lt_db
+
+
+def _db_for_empty_scope():
+    """DB raiz/general para LEITURAS com scope vazio (TUI/replay).
+
+    As linhas ``scope=''`` vivem no DB raiz. Resolver por `_db_for("general")`
+    (em vez do fallback para o escopo ativo) impede que a agregação leia o DB
+    do projeto aberto — que não tem linhas com scope vazio — e o dataset
+    pareça menor só de ativar um projeto.
+    """
+    from memory_config import GENERAL_SCOPE
+    return _db_for(GENERAL_SCOPE)
+
+
+def _db_for_read(scope: Optional[str] = None):
+    """Resolvedor de leitura/exportação: scope vazio → DB raiz, não o ativo."""
+    return _db_for(scope) if (scope or "").strip() else _db_for_empty_scope()
+
+
+class _ReadOnlyScopeDB:
+    """Conexão somente-leitura para um DB de escopo não aberto no processo.
+
+    `triage_stats` só usa `db._conn`; não precisa abrir LanceDB/FAISS do
+    projeto só para contar rótulos.
+    """
+
+    def __init__(self, path: str):
+        self._conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+
+    def close(self) -> None:
+        self._conn.close()
 
 
 def _sha1(text: str) -> str:
@@ -707,7 +743,7 @@ async def triage_topic_boundary(session_id: str, new_session_id: str = "",
 async def triage_topic_boundaries(limit: int = 500,
                                   scope: Optional[str] = None) -> dict:
     """Exporta as fronteiras de tópico para treinar a cabeça H."""
-    db = _db_for(scope)
+    db = _db_for_read(scope)
     cap = max(1, min(int(limit or 500), 10000))
     rows = db._conn.execute(
         "SELECT * FROM memory_topic_boundary ORDER BY created_at DESC LIMIT ?",
@@ -729,7 +765,7 @@ async def triage_labels(
 ) -> TriageLabelsResponse:
     """Exportação para treino. `include_unlabeled=0` EXCLUI as linhas; =1 as
     inclui marcadas como `unlabeled` — nunca convertidas em negativo (PU)."""
-    db = _db_for(scope)
+    db = _db_for_read(scope)
     clauses: list[str] = []
     params: list[object] = []
     if scope:
@@ -766,7 +802,7 @@ async def triage_gold_write(req: TriageGoldRequest) -> TriageGoldResponse:
     """Registra uma revisão humana. Gold set é IMUTÁVEL: não sobrescreve."""
     if not (req.reviewed_label or "").strip():
         return TriageGoldResponse(stored=False, sample_id=req.sample_id, reason="empty_label")
-    db = _db_for(req.scope)
+    db = _db_for_read(req.scope)
     try:
         with db._lock:
             exists = db._conn.execute(
@@ -795,7 +831,7 @@ async def triage_gold_write(req: TriageGoldRequest) -> TriageGoldResponse:
 
 async def triage_gold_list(limit: int = 300,
                            scope: Optional[str] = None) -> TriageGoldListResponse:
-    db = _db_for(scope)
+    db = _db_for_read(scope)
     rows = db._conn.execute(
         "SELECT g.*, s.segment_text, s.role, s.proposed_label, s.applied_label, "
         "s.teacher_variant, s.origin, s.evidence_aligned, s.segment_hash "
@@ -811,7 +847,7 @@ async def triage_gold_candidates(limit: int = 300,
                                  scope: Optional[str] = None) -> TriageLabelsResponse:
     """Amostra estratificada para revisão: emitidas alinhadas + suprimidas
     substanciais + classes raras. Nunca devolve rótulos já revisados."""
-    db = _db_for(scope)
+    db = _db_for_read(scope)
     cap = max(1, min(int(limit or 300), 5000))
     clauses = [
         "(s.sample_id NOT IN (SELECT sample_id FROM memory_triage_gold))",
@@ -854,21 +890,43 @@ def _readiness(weighted: float, raw: int) -> TriageReadiness:
     )
 
 
-async def triage_stats(scope: Optional[str] = None) -> TriageStatsResponse:
+async def triage_stats(scope: Optional[str] = None,
+                       _db=None) -> TriageStatsResponse:
     """Estatísticas do dataset + readiness (target configurável) para a WebUI.
 
-    Sem `scope`, agrega TODOS os escopos já abertos: chats de projeto gravam
-    no DB do projeto, e a barra da WebUI não pode ficar em 0% só porque o
-    escopo ativo é outro.
+    Sem `scope`, agrega TODOS os escopos: chats de projeto gravam no DB do
+    projeto, e a barra da WebUI não pode perder esses rótulos só porque o
+    escopo ativo é outro ou porque a memory reiniciou e o projeto ainda não
+    foi reaberto. Escopos abertos usam o DB do processo; os demais são lidos
+    direto do DB persistido.
     """
     if scope is None:
+        from memory_config import GENERAL_SCOPE, persisted_scope_db_paths
         from memory_state import state
         # "" é um escopo legítimo (TUI/replay sem projeto) e não deve ser
         # confundido com "sem filtro" — por isso entra explícito na lista.
         names = ["", *[n for n in state.scopes if n]]
+        paths = persisted_scope_db_paths()
+        for name in paths:
+            if name != GENERAL_SCOPE and name not in names:
+                names.append(name)
         merged: Optional[TriageStatsResponse] = None
         for name in names:
-            sub = await triage_stats(scope=name)
+            holder = None
+            if name and name not in state.scopes:
+                path = paths.get(name)
+                if not path:
+                    continue
+                try:
+                    holder = _ReadOnlyScopeDB(path)
+                except sqlite3.Error as e:
+                    log.debug(f"[MEMORY-TRIAGE] stats de '{name}' ignoradas: {e}")
+                    continue
+            try:
+                sub = await triage_stats(scope=name, _db=holder)
+            finally:
+                if holder is not None:
+                    holder.close()
             if merged is None:
                 merged = sub
                 continue
@@ -905,7 +963,7 @@ async def triage_stats(scope: Optional[str] = None) -> TriageStatsResponse:
             )
         return merged
 
-    db = _db_for(scope)
+    db = _db if _db is not None else _db_for_read(scope)
     scoped = scope is not None
     where = " WHERE scope = ?" if scoped else ""
     params: tuple = (scope,) if scoped else ()
