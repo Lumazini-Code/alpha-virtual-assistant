@@ -24,10 +24,12 @@ outro módulo memory_* declara constantes de configuração — importe daqui.
 Extraído do memory.py original sem alteração de valores.
 """
 
+import json
 import logging
 import os
 import re
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,23 +48,30 @@ if _MODULES_DIR not in sys.path:
 # Diretório de dados do memory — ancorado no próprio pacote, independe do CWD
 _DB_DIR = _BASE_DIR / "db"
 
-# ── NEW: Escopos de memória (modo geral × projetos) ────────────────────────────
-# Cada projeto tem um conjunto PRÓPRIO de artefatos de conteúdo (LT + grafo
-# Hebbiano, arquivos indexados, planos, LanceDB do escopo, log de ativação e
-# KG-RAG) em Modules/memory/db/<slug>/. O escopo "general" usa o diretório
-# raiz db/ — exatamente os paths das constantes abaixo, então a base existente
-# NÃO precisa de migração. ST, tools RAG, dicionários e cards de pessoa são
-# GLOBAIS (compartilhados entre o geral e todos os projetos).
+# ── NEW: Escopos de memória (geral × projetos como MARCADORES) ─────────────────
+# Projetos agrupam memórias, mas não as isolam: a leitura soma TODOS os
+# escopos (ver lt_views em memory_search.py) e o dedup/update da escrita cruza
+# escopos. Assim um fato de qualquer projeto continua recuperável — e
+# corrigível — a partir de qualquer outro. Cada projeto mantém seus artefatos
+# em Modules/memory/db/<slug>/ (LT + grafo, arquivos indexados, planos,
+# LanceDB, log e KG-RAG); o escopo "general" usa db/ raiz, sem migração.
+# ST, tools RAG, dicionários e cards de pessoa são GLOBAIS.
 #
-# Ids compostos (leitura mesclada): quando um projeto está ativo, o /read
-# funde resultados do projeto E do geral. Como os dois DBs têm sequências de
-# id independentes, toda id do escopo geral sai na resposta com
-# +GENERAL_ID_OFFSET (10^12 — ids reais ficam longe disso). O cliente só ecoa
-# o id de volta; /write (update), /plans/* e /indexed-file/{id} resolvem o
-# offset de volta para o DB do geral (ver ref_real_id/is_general_ref).
-# Com escopo geral ativo, nada é codificado — respostas idênticas às de antes.
+# Ids compostos: como cada DB tem sequência de id independente, as views
+# agregadas (exceto a primeira, a do request) saem com real_id + OFFSET*index.
+# O geral mantém a faixa histórica +10^12 (index 1); cada projeto recebe uma
+# faixa estável persistida em db/scope_ids.json (index >= 2). O cliente só
+# ecoa o id de volta; /write (update), /plans/* e /indexed-file/{id} decodificam
+# a faixa para o DB dono (ver decode_ref).
 GENERAL_SCOPE     = "general"
 GENERAL_ID_OFFSET = 10_000_000_000_000
+
+# ── Escopos como MARCADORES, não fronteiras ───────────────────────────────────
+# Projetos rotulam ONDE uma memória nasceu, mas não a isolam: a leitura agrega
+# todos os escopos (ver lt_views em memory_search.py) e o dedup/update da
+# escrita cruza escopos. Assim uma memória de qualquer projeto continua
+# recuperável — e corrigível — a partir de qualquer outro. Flag opt-out.
+CROSS_SCOPE_RECALL = os.getenv("AVA_MEMORY_CROSS_SCOPE", "1") != "0"
 
 _SCOPE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
@@ -148,21 +157,121 @@ def resolve_scope_paths(scope: str) -> ScopePaths:
     )
 
 
+# ── Registro de índices de escopo (ids compostas estáveis) ────────────────────
+# Cada escopo tem uma faixa própria de ids compostas: real_id + OFFSET*index.
+# O geral usa index 1 (offset idêntico ao histórico: +10^12); cada projeto
+# recebe um index >= 2 persistido em db/scope_ids.json. O índice precisa ser
+# estável entre reinícios (ids ecoados por cards, clientes e pelo extrator não
+# podem trocar de dono quando um projeto novo é criado).
+_SCOPE_REGISTRY_PATH = _DB_DIR / "scope_ids.json"
+_SCOPE_REGISTRY_LOCK = threading.Lock()
+_SCOPE_REGISTRY_CACHE: dict[str, int] | None = None
+
+
+def _load_scope_registry() -> dict[str, int]:
+    global _SCOPE_REGISTRY_CACHE
+    if _SCOPE_REGISTRY_CACHE is not None:
+        return _SCOPE_REGISTRY_CACHE
+    data: dict[str, int] = {}
+    try:
+        if _SCOPE_REGISTRY_PATH.exists():
+            raw = json.loads(_SCOPE_REGISTRY_PATH.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for scope, index in raw.items():
+                    scope = str(scope)
+                    try:
+                        index = int(index)
+                    except (TypeError, ValueError):
+                        continue
+                    if scope != GENERAL_SCOPE and is_valid_scope(scope) and index >= 2:
+                        data[scope] = index
+    except Exception as e:
+        logging.getLogger("ava.memory").warning(
+            f"Registro de escopos ilegível ({_SCOPE_REGISTRY_PATH}): {e} — recriando"
+        )
+    _SCOPE_REGISTRY_CACHE = data
+    return data
+
+
+def _save_scope_registry(data: dict[str, int]) -> None:
+    try:
+        tmp = _SCOPE_REGISTRY_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, sort_keys=True, indent=2), encoding="utf-8")
+        os.replace(tmp, _SCOPE_REGISTRY_PATH)
+    except Exception as e:
+        logging.getLogger("ava.memory").warning(f"Falha ao persistir registro de escopos: {e}")
+
+
+def scope_index(scope: str) -> int:
+    """Índice estável do escopo (geral = 1; projetos >= 2)."""
+    if scope == GENERAL_SCOPE:
+        return 1
+    global _SCOPE_REGISTRY_CACHE
+    with _SCOPE_REGISTRY_LOCK:
+        data = _load_scope_registry()
+        index = data.get(scope)
+        if index is None:
+            index = max(data.values(), default=1) + 1
+            data[scope] = index
+            _SCOPE_REGISTRY_CACHE = data
+            _save_scope_registry(data)
+        return index
+
+
+def seed_scope_registry(scopes: list[str] | None = None) -> None:
+    """Atribui índices a escopos conhecidos no boot (ordem estável), para um
+    projeto antigo não receber faixa nova a cada reinício."""
+    names = sorted({s for s in (scopes or []) if s and s != GENERAL_SCOPE and is_valid_scope(s)})
+    for name in names:
+        scope_index(name)
+
+
+def decode_ref(ref_id: int) -> tuple[str | None, int]:
+    """Decodifica uma id de resposta em (escopo dono, id real).
+
+    Ids cruas (< GENERAL_ID_OFFSET) não carregam escopo — devolvem (None, id).
+    Ids compostas resolvem o index: 1 = geral, >=2 = projeto do registro."""
+    ref_id = int(ref_id)
+    if ref_id < GENERAL_ID_OFFSET:
+        return None, ref_id
+    index = ref_id // GENERAL_ID_OFFSET
+    real_id = ref_id - index * GENERAL_ID_OFFSET
+    if index == 1:
+        return GENERAL_SCOPE, real_id
+    with _SCOPE_REGISTRY_LOCK:
+        data = _load_scope_registry()
+        for scope, idx in data.items():
+            if idx == index:
+                return scope, real_id
+    return None, real_id
+
+
+def scope_of_ref(ref_id: int) -> str | None:
+    return decode_ref(ref_id)[0]
+
+
 def is_general_ref(ref_id: int) -> bool:
-    """True se `ref_id` é uma id COMPOSTA do escopo geral (offset aplicado)."""
-    return ref_id >= GENERAL_ID_OFFSET
+    """True se `ref_id` é uma id COMPOSTA do escopo geral (offset histórico)."""
+    return GENERAL_ID_OFFSET <= int(ref_id) < 2 * GENERAL_ID_OFFSET
+
+
+def is_composite_ref(ref_id: int) -> bool:
+    """True se a id carrega escopo (qualquer faixa composta)."""
+    return int(ref_id) >= GENERAL_ID_OFFSET
 
 
 def ref_real_id(ref_id: int) -> int:
     """Id real (dentro do DB dono) a partir de uma id composta ou crua."""
-    return ref_id - GENERAL_ID_OFFSET if ref_id >= GENERAL_ID_OFFSET else ref_id
+    return decode_ref(ref_id)[1]
 
 
 def encode_ref(scope: str, real_id: int) -> int:
-    """Id de referência p/ respostas da API: ids do escopo geral ganham o
-    offset (o escopo ativo sai cru — compatibilidade com todos os callers).
-    O chamador aplica só quando a leitura é mesclada (projeto ativo)."""
-    return real_id + GENERAL_ID_OFFSET if scope == GENERAL_SCOPE else real_id
+    """Id de referência p/ respostas da API: cada escopo não-primário ganha a
+    sua faixa (real_id + OFFSET*index). O escopo da request sai cru; o chamador
+    aplica o encode só nas views agregadas."""
+    if not scope:
+        return real_id
+    return real_id + GENERAL_ID_OFFSET * scope_index(scope)
 
 
 # ── Blocos de memória: nós do grafo com id NEGATIVO ───────────────────────────
@@ -800,8 +909,14 @@ __all__ = [
     'FD_FAISS_INDEX_PATH',
     'FD_MIN_SCORE',
     'FD_TOP_K',
+    'CROSS_SCOPE_RECALL',
     'GENERAL_ID_OFFSET',
     'GENERAL_SCOPE',
+    'decode_ref',
+    'is_composite_ref',
+    'scope_index',
+    'scope_of_ref',
+    'seed_scope_registry',
     'HEBBIAN_LINK_MAX_IDS',
     'IF_DB_PATH',
     'IF_EMBED_BATCH_SIZE',

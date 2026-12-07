@@ -55,10 +55,9 @@ from memory_config import (
     GENERAL_SCOPE,
     IF_EMBED_BATCH_SIZE,
     IF_MAX_CONTENT_SIZE,
+    decode_ref,
     encode_ref,
-    is_general_ref,
     log,
-    ref_real_id,
 )
 from memory_models import (
     IndexedFileCheckResponse,
@@ -69,7 +68,7 @@ from memory_models import (
     IndexedFileWriteResponse,
     MemoryToolError,
 )
-from memory_state import state, scoped_scope
+from memory_state import ensure_all_scopes, state, scoped_scope
 from memory_vector import _chunk_text
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -193,56 +192,78 @@ def _general():
 
 
 def _scope_tag_of(if_db) -> Optional[str]:
-    return GENERAL_SCOPE if if_db is not state.if_db else None
+    """Nome do escopo dono de um if_db (None = escopo ativo/primário)."""
+    if if_db is state.if_db:
+        return None
+    for name, sc in state.scopes.items():
+        if sc.if_db is if_db:
+            return name
+    return None
+
+
+def _open_scope_backends():
+    """(nome, scope) de todos os escopos abertos, ativo primeiro."""
+    ordered = []
+    active = state.scopes.get(state.active_scope)
+    if active is not None:
+        ordered.append((active.name, active))
+    for name, sc in state.scopes.items():
+        if active is None or sc is not active:
+            ordered.append((name, sc))
+    return ordered
 
 
 def _if_backend_for_file_id(file_id: int, *, allow_general_fallback: bool = True):
     """Resolve (if_db, if_index, row, out_id) a partir de uma id de arquivo.
 
-    Id composta (offset +10^12) → escopo geral. Id crua → escopo ativo; só se
-    `allow_general_fallback` e não achar, sonda o geral. Operações destrutivas
-    devem passar allow_general_fallback=False (id crua nunca pode apagar um
-    arquivo do geral por colisão de sequência)."""
-    gen = _general()
-    if is_general_ref(file_id):
-        real = ref_real_id(file_id)
-        if gen is None:
+    Id composta → escopo dono (geral ou projeto). Id crua → escopo ativo; se
+    `allow_general_fallback` e não achar, sonda os demais escopos abertos.
+    Operações destrutivas devem passar allow_general_fallback=False (id crua
+    nunca pode apagar arquivo de outro escopo por colisão de sequência)."""
+    owner, real = decode_ref(file_id)
+    if owner is not None:
+        sc = state.scopes.get(owner)
+        if sc is None:
             return None
-        row = gen.if_db.get_by_id(real)
+        row = sc.if_db.get_by_id(real)
         if row is None:
             return None
-        return gen.if_db, gen.if_index, row, file_id
+        return sc.if_db, sc.if_index, row, file_id
     row = state.if_db.get_by_id(file_id)
     if row is not None:
         return state.if_db, state.if_index, row, file_id
-    if allow_general_fallback and gen is not None and gen.if_db is not state.if_db:
-        row = gen.if_db.get_by_id(file_id)
-        if row is not None:
-            return gen.if_db, gen.if_index, row, encode_ref(GENERAL_SCOPE, file_id)
+    if allow_general_fallback:
+        for name, sc in _open_scope_backends():
+            if sc.if_db is state.if_db:
+                continue
+            row = sc.if_db.get_by_id(file_id)
+            if row is not None:
+                return sc.if_db, sc.if_index, row, encode_ref(name, file_id)
     return None
 
 
 def _if_backend_for_chunk_id(chunk_id: int):
     """Mesma resolução para ids de CHUNK (sequência própria de cada escopo).
-    Retorna (if_db, real_chunk_id) — contrato original preservado."""
-    gen = _general()
-    if is_general_ref(chunk_id):
-        if gen is None:
-            return None
-        return gen.if_db, ref_real_id(chunk_id)
+    Retorna (if_db, real_chunk_id)."""
+    owner, real = decode_ref(chunk_id)
+    if owner is not None:
+        sc = state.scopes.get(owner)
+        return (sc.if_db, real) if sc is not None else None
     return state.if_db, chunk_id
 
 
 def _if_backend_for_path(file_path: str):
-    """Resolve (if_db, if_index, row) por caminho — ativo primeiro, geral depois."""
+    """Resolve (if_db, if_index, row) por caminho — ativo primeiro, depois os
+    demais escopos abertos (arquivos são compartilhados entre projetos)."""
     row = state.if_db.get_by_path(file_path)
     if row is not None:
         return state.if_db, state.if_index, row
-    gen = _general()
-    if gen is not None and gen.if_db is not state.if_db:
-        row = gen.if_db.get_by_path(file_path)
+    for name, sc in _open_scope_backends():
+        if sc.if_db is state.if_db:
+            continue
+        row = sc.if_db.get_by_path(file_path)
         if row is not None:
-            return gen.if_db, gen.if_index, row
+            return sc.if_db, sc.if_index, row
     return None
 
 
@@ -1363,21 +1384,24 @@ async def indexed_file_get(file_id: int):
 
 
 async def get_chunk_by_id(chunk_id: int, include_file_content: bool = True):
-    """Chunk por id (crua → ativo, com fallback ao geral; composta → geral)."""
-    gen = _general()
+    """Chunk por id (composta → escopo dono; crua → ativo + demais abertos)."""
+    owner, real = decode_ref(chunk_id)
     candidates = []
-    if is_general_ref(chunk_id):
-        if gen is not None:
-            candidates.append((gen.if_db, ref_real_id(chunk_id)))
+    if owner is not None:
+        sc = state.scopes.get(owner)
+        if sc is not None:
+            candidates.append((sc.if_db, real))
     else:
         candidates.append((state.if_db, chunk_id))
-        if gen is not None and gen.if_db is not state.if_db:
-            candidates.append((gen.if_db, chunk_id))
+        for _name, sc in _open_scope_backends():
+            if sc.if_db is not state.if_db:
+                candidates.append((sc.if_db, chunk_id))
     for if_db, real_id in candidates:
         row = await _db(if_db, _chunk_with_file, if_db, real_id)
         if row is None:
             continue
-        out_id = chunk_id if if_db is state.if_db or is_general_ref(chunk_id) else encode_ref(GENERAL_SCOPE, real_id)
+        tag = _scope_tag_of(if_db)
+        out_id = encode_ref(tag, real_id) if tag is not None else real_id
         return {
             "chunk_id": out_id,
             "file_path": row["file_path"], "file_hash": row["file_hash"],
@@ -1389,11 +1413,13 @@ async def get_chunk_by_id(chunk_id: int, include_file_content: bool = True):
 
 
 async def indexed_file_list():
-    """Lista mesclada: escopo ativo (ids cruas) + geral (ids compostas) com projeto ativo."""
-    gen = _general()
-    backends = [(state.if_db, None)]
-    if state.active_scope != GENERAL_SCOPE and gen is not None and gen.if_db is not state.if_db:
-        backends.append((gen.if_db, GENERAL_SCOPE))
+    """Lista agregada: escopo ativo (ids cruas) + todos os demais escopos
+    abertos (ids compostas) — arquivos acompanham as memórias entre projetos."""
+    await ensure_all_scopes()
+    backends = []
+    for _name, sc in _open_scope_backends():
+        tag = _scope_tag_of(sc.if_db)
+        backends.append((sc.if_db, tag))
     files = []
     for if_db, tag in backends:
         for row in await _db(if_db, if_db.list_files):

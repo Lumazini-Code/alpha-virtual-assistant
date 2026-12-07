@@ -34,6 +34,7 @@ from typing import Optional
 import numpy as np
 
 from memory_config import (
+    CROSS_SCOPE_RECALL,
     BLOCK_EXPAND_MAX_CHARS,
     BLOCK_EXPAND_MAX_MEMBERS,
     BLOCK_MIN_SCORE,
@@ -47,7 +48,6 @@ from memory_config import (
     EDGE_LEARNING_RATE,
     EDGE_MIN_SCORE_TO_LINK,
     EDGE_MMR_FACTORS,
-    GENERAL_ID_OFFSET,
     GENERAL_SCOPE,
     HEBBIAN_LINK_MAX_IDS,
     MMR_COSINE_FLOOR,
@@ -71,6 +71,7 @@ from memory_config import (
     SEGMENT_TRIGGER_WORDS,
     _STOP_WORDS,
     block_node_id,
+    decode_ref,
     encode_ref,
     is_block_node,
     log,
@@ -103,32 +104,56 @@ class LTView:
     encode: bool = False
 
 
-def lt_views(scope: Optional[str] = None) -> list[LTView]:
-    """Views de LT para leitura: escopo pedido primeiro; quando é um projeto,
-    o escopo geral entra ao final (leitura mesclada — /read funde os dois).
-    Escopo geral → uma view só (ids cruas, sem campo scope nas entradas).
+async def lt_views(scope: Optional[str] = None,
+                   open_missing: bool = True) -> list[LTView]:
+    """Views de LT para a leitura agregada.
+
+    Projetos são MARCADORES de grupos de memória, não fronteiras: a leitura
+    soma o escopo pedido (primeiro, para desempatar no ranking), o geral e
+    todos os demais projetos conhecidos. Cada view não-primária sai com ids
+    compostas (`encode=True`) para que a resposta não colida com as ids cruas
+    do escopo da request.
 
     `scope` None usa o escopo ativo do processo (compatibilidade TUI). Com
     escopo explícito a leitura não depende de `state.active_scope`, o que
-    permite leituras concorrentes em projetos diferentes."""
+    permite leituras concorrentes em projetos diferentes.
+
+    `open_missing=False` usa só os escopos já abertos — necessário dentro de
+    `scoped_scope` (que segura o scope_lock), para não tentar abrir um escopo
+    e deadlockar."""
     name = (scope or "").strip() or state.active_scope
-    active = state.scopes.get(name) or state.scopes[GENERAL_SCOPE]
-    views = [LTView(name=active.name, db=active.lt_db, index=active.lt_index,
-                    blk_index=active.blk_index, encode=False)]
-    if active.name != GENERAL_SCOPE:
+    if CROSS_SCOPE_RECALL:
+        from memory_state import ensure_all_scopes, known_scope_names
+        known = known_scope_names()
+        if open_missing:
+            await ensure_all_scopes(known if name in known else known + [name])
+        ordered = [name] + [n for n in known if n != name]
+    else:
+        ordered = [name]
+        if name != GENERAL_SCOPE:
+            ordered.append(GENERAL_SCOPE)
+
+    views: list[LTView] = []
+    for i, scope_name in enumerate(ordered):
+        sc = state.scopes.get(scope_name)
+        if sc is None:
+            continue
+        views.append(LTView(
+            name=sc.name, db=sc.lt_db, index=sc.lt_index,
+            blk_index=sc.blk_index, encode=(i > 0),
+        ))
+    if not views:
         gen = state.scopes.get(GENERAL_SCOPE)
         if gen is not None:
-            views.append(LTView(name=GENERAL_SCOPE, db=gen.lt_db, index=gen.lt_index,
-                                blk_index=gen.blk_index, encode=True))
+            views.append(LTView(name=gen.name, db=gen.lt_db, index=gen.lt_index,
+                                blk_index=gen.blk_index, encode=False))
     return views
 
 
 def _entry_real_id(entry: MemoryEntry) -> int:
-    """Id REAL (dentro do DB dono) a partir de uma MemoryEntry — decodifica o
-    offset das entradas do escopo geral em leitura mesclada."""
-    if entry.scope == GENERAL_SCOPE and entry.id >= GENERAL_ID_OFFSET:
-        return entry.id - GENERAL_ID_OFFSET
-    return entry.id
+    """Id REAL (dentro do DB dono) a partir de uma MemoryEntry — decodifica a
+    faixa composta do escopo dono (qualquer projeto, não só o geral)."""
+    return decode_ref(entry.id)[1]
 
 
 def _scope_backend(scope_name: Optional[str]) -> tuple[object, object]:
@@ -519,7 +544,7 @@ async def _dict_graph_related(
     real = [(mid, s) for mid, s in seeds if mid is not None]
     if not real:
         return []
-    views = lt_views(scope)
+    views = await lt_views(scope)
     # Resolve o escopo dono de cada semente (probe barato em SQLite)
     per_view: dict[int, list[tuple[int, float]]] = {}   # índice da view → sementes
     unmatched: list[tuple[int, float]] = []
@@ -856,6 +881,10 @@ def _build_block_entries(
         # expand explícito: o guia e os átomos são o que o modelo precisa.
         expand_block = expand or (row["kind"] or "") in ("behavior", "project", "person")
         block = _row_to_model(row, lt_db, scope=scope, include_members=expand_block)
+        # Id do bloco também é composta nas views agregadas: blocos de
+        # projetos diferentes podem ter o mesmo id local.
+        api_block_id = encode_ref(scope, block_id) if encode else block_id
+        block.block_id = api_block_id
         block.score = round(float(score), 4)
         block.match_type = "block_expanded" if expand_block else "block"
         blocks.append(block)
@@ -883,7 +912,7 @@ def _build_block_entries(
                 source=mem_row["source"],
                 match_type="related",
                 scope=scope,
-                block_id=block_id,
+                block_id=api_block_id,
                 block_name=block.name,
                 block_role=mem.role,
             ))

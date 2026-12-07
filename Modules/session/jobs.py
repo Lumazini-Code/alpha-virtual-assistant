@@ -56,6 +56,16 @@ class JobStore:
         row = self.db.fetchone("SELECT * FROM session_job WHERE id = ?", (job_id,))
         return dict(row) if row is not None else None
 
+    def find_by_child(self, child_id: str) -> Optional[dict[str, Any]]:
+        """Job mais recente de uma sessão filha (o modelo conhece o sessionID,
+        não o jobID — a consulta por sessão é o caminho normal)."""
+        row = self.db.fetchone(
+            "SELECT * FROM session_job WHERE child_id = ? "
+            "ORDER BY time_created DESC LIMIT 1",
+            (child_id,),
+        )
+        return dict(row) if row is not None else None
+
     def list(
         self,
         *,

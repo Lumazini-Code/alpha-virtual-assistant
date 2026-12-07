@@ -26,6 +26,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 from typing import Optional
 
@@ -142,6 +143,116 @@ def _db_for_read(scope: Optional[str] = None):
     return _db_for(scope) if (scope or "").strip() else _db_for_empty_scope()
 
 
+def _aggregated_scope_names() -> list[str]:
+    """Escopos cujo gold/candidatos entram na leitura agregada.
+
+    Espelha `triage_stats(scope=None)`: geral + escopos abertos + DBs
+    persistidos. O gold é gravado no DB do escopo dono da amostra, então
+    listar/revisar sem `scope` precisa enxergar todos eles.
+    """
+    from memory_config import GENERAL_SCOPE, persisted_scope_db_paths
+    from memory_state import state
+
+    names: list[str] = []
+
+    def _add(name: str) -> None:
+        if name and name not in names:
+            names.append(name)
+
+    _add(GENERAL_SCOPE)
+    for name in state.scopes:
+        _add(name)
+    try:
+        for name in persisted_scope_db_paths():
+            _add(name)
+    except Exception as e:
+        log.debug(f"[MEMORY-TRIAGE] escopos persistidos indisponíveis: {e}")
+    return names
+
+
+def _scope_db_sources(scope: Optional[str] = None):
+    """Lista (scope, db, holder) para leitura; `holder` é fechado pelo caller.
+
+    Com `scope`, resolve só aquele escopo (DB aberto, senão aberto em modo
+    somente-leitura). Sem `scope`, agrega todos os escopos conhecidos, como
+    `/triage/stats`.
+    """
+    from memory_config import GENERAL_SCOPE, persisted_scope_db_paths
+    from memory_state import state
+
+    explicit = (scope or "").strip()
+    wanted = [explicit] if explicit else _aggregated_scope_names()
+    try:
+        paths = persisted_scope_db_paths()
+    except Exception:
+        paths = {}
+
+    sources = []
+    for name in wanted:
+        sc = state.scopes.get(name)
+        if sc is not None:
+            sources.append((name, sc.lt_db, None))
+            continue
+        path = paths.get(name)
+        if path:
+            try:
+                holder = _ReadOnlyScopeDB(path)
+            except sqlite3.Error as e:
+                log.debug(f"[MEMORY-TRIAGE] DB de '{name}' ignorado: {e}")
+                continue
+            sources.append((name, holder, holder))
+            continue
+        # Compatibilidade/testes: escopo sem DB persistido conhecido cai no
+        # resolvedor legado (que pode estar monkeypatched).
+        if not explicit:
+            continue
+        sources.append((name, _db_for(name), None))
+    return sources
+
+
+async def _gold_write_db(scope: str):
+    """Abre o DB gravável do escopo dono do gold (cache → caminho → legado)."""
+    from memory_config import persisted_scope_db_paths
+    from memory_state import state
+
+    name = (scope or "").strip()
+    sc = state.scopes.get(name) if name else None
+    if sc is not None:
+        return sc.lt_db, None
+    try:
+        path = persisted_scope_db_paths().get(name)
+    except Exception:
+        path = None
+    if path:
+        holder = _ScopedWriteDB(path)
+        return holder, holder
+    return _db_for(name), None
+
+
+def _sample_owner_scope(sample_id: int) -> Optional[str]:
+    """Descobre em qual escopo vive uma amostra (para POST sem `scope`).
+
+    Retorna o nome do escopo, "ambiguous" se o id existir em mais de um DB
+    (sequências independentes) ou None se não existir."""
+    matches: list[str] = []
+    for name, db, holder in _scope_db_sources(None):
+        try:
+            row = db._conn.execute(
+                "SELECT 1 FROM memory_triage_sample WHERE sample_id = ? LIMIT 1",
+                (int(sample_id),),
+            ).fetchone()
+        except sqlite3.Error:
+            row = None
+        finally:
+            if holder is not None:
+                holder.close()
+        if row is not None:
+            matches.append(name)
+            if len(matches) > 1:
+                return "ambiguous"
+    return matches[0] if matches else None
+
+
 class _ReadOnlyScopeDB:
     """Conexão somente-leitura para um DB de escopo não aberto no processo.
 
@@ -151,9 +262,34 @@ class _ReadOnlyScopeDB:
 
     def __init__(self, path: str):
         self._conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        self._conn.row_factory = sqlite3.Row
 
     def close(self) -> None:
         self._conn.close()
+
+
+class _ScopedWriteDB:
+    """Conexão SQLite gravável para um escopo não aberto.
+
+    A revisão do gold só toca as tabelas `memory_triage_*`; abrir o escopo
+    inteiro (LanceDB/FAISS) só para inserir uma linha seria caro. Usada
+    apenas quando o escopo ainda não está no cache do processo.
+    """
+
+    def __init__(self, path: str):
+        self._conn = sqlite3.connect(
+            path, timeout=30.0, check_same_thread=False, isolation_level=None,
+        )
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
+        self._lock = threading.Lock()
+
+    def close(self) -> None:
+        try:
+            self._conn.close()
+        except Exception:
+            pass
 
 
 def _sha1(text: str) -> str:
@@ -799,12 +935,45 @@ async def triage_labels(
 
 
 async def triage_gold_write(req: TriageGoldRequest) -> TriageGoldResponse:
-    """Registra uma revisão humana. Gold set é IMUTÁVEL: não sobrescreve."""
+    """Registra uma revisão humana no DB do escopo DONO da amostra.
+
+    Gold set é IMUTÁVEL: não sobrescreve. Sem `scope`, o dono é descoberto
+    procurando o `sample_id` nos DBs de todos os escopos (o CLI sempre envia
+    o `owner_scope` do candidato, então a busca é só uma conveniência).
+    """
     if not (req.reviewed_label or "").strip():
         return TriageGoldResponse(stored=False, sample_id=req.sample_id, reason="empty_label")
-    db = _db_for_read(req.scope)
+
+    owner = (req.scope or "").strip()
+    if not owner:
+        found = _sample_owner_scope(req.sample_id)
+        if found == "ambiguous":
+            return TriageGoldResponse(
+                stored=False, sample_id=req.sample_id, reason="ambiguous_scope",
+            )
+        if not found:
+            return TriageGoldResponse(
+                stored=False, sample_id=req.sample_id, reason="sample_not_found",
+            )
+        owner = found
+
+    try:
+        db, holder = await _gold_write_db(owner)
+    except Exception as e:
+        log.info(f"[MEMORY-TRIAGE] gold write DB de '{owner}' indisponível: {type(e).__name__}: {e}")
+        return TriageGoldResponse(
+            stored=False, sample_id=req.sample_id, reason=str(e)[:80],
+        )
     try:
         with db._lock:
+            sample = db._conn.execute(
+                "SELECT origin FROM memory_triage_sample WHERE sample_id = ?",
+                (req.sample_id,),
+            ).fetchone()
+            if sample is None:
+                return TriageGoldResponse(
+                    stored=False, sample_id=req.sample_id, reason="sample_not_found",
+                )
             exists = db._conn.execute(
                 "SELECT 1 FROM memory_triage_gold WHERE sample_id = ?", (req.sample_id,)
             ).fetchone()
@@ -812,58 +981,102 @@ async def triage_gold_write(req: TriageGoldRequest) -> TriageGoldResponse:
                 return TriageGoldResponse(
                     stored=False, sample_id=req.sample_id, reason="immutable_already_reviewed"
                 )
-            sample = db._conn.execute(
-                "SELECT origin FROM memory_triage_sample WHERE sample_id = ?", (req.sample_id,)
-            ).fetchone()
             db._conn.execute(
                 "INSERT INTO memory_triage_gold "
                 "(sample_id, reviewed_label, reviewed_by, reviewed_at, notes, origin) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (req.sample_id, req.reviewed_label.strip(), req.reviewed_by or "",
-                 time.time(), req.notes or "", (sample["origin"] if sample else "")),
+                 time.time(), req.notes or "", sample["origin"] or ""),
             )
         _STATS["triage_gold_reviews_total"] += 1
         return TriageGoldResponse(stored=True, sample_id=req.sample_id)
     except Exception as e:
-        log.info(f"[MEMORY-TRIAGE] gold write falhou: {type(e).__name__}: {e}")
+        log.info(f"[MEMORY-TRIAGE] gold write falhou ({owner}): {type(e).__name__}: {e}")
         return TriageGoldResponse(stored=False, sample_id=req.sample_id, reason=str(e)[:80])
+    finally:
+        if holder is not None:
+            holder.close()
 
 
 async def triage_gold_list(limit: int = 300,
                            scope: Optional[str] = None) -> TriageGoldListResponse:
-    db = _db_for_read(scope)
-    rows = db._conn.execute(
-        "SELECT g.*, s.segment_text, s.role, s.proposed_label, s.applied_label, "
-        "s.teacher_variant, s.origin, s.evidence_aligned, s.segment_hash "
-        "FROM memory_triage_gold g LEFT JOIN memory_triage_sample s "
-        "ON s.sample_id = g.sample_id ORDER BY g.reviewed_at DESC LIMIT ?",
-        (max(1, min(int(limit or 300), 5000)),),
-    ).fetchall()
-    entries = [dict(r) for r in rows]
+    """Lista o gold agregando todos os escopos (ou só `scope`, se informado)."""
+    cap = max(1, min(int(limit or 300), 5000))
+    entries: list[dict] = []
+    for name, db, holder in _scope_db_sources(scope):
+        try:
+            rows = db._conn.execute(
+                "SELECT g.*, s.segment_text, s.role, s.proposed_label, s.applied_label, "
+                "s.teacher_variant, s.origin, s.evidence_aligned, s.segment_hash, "
+                "s.scope AS sample_scope "
+                "FROM memory_triage_gold g LEFT JOIN memory_triage_sample s "
+                "ON s.sample_id = g.sample_id ORDER BY g.reviewed_at DESC LIMIT ?",
+                (cap,),
+            ).fetchall()
+        except sqlite3.Error as e:
+            log.debug(f"[MEMORY-TRIAGE] gold de '{name}' ignorado: {e}")
+            rows = []
+        finally:
+            if holder is not None:
+                holder.close()
+        for row in rows:
+            item = dict(row)
+            item["owner_scope"] = name
+            entries.append(item)
+    entries.sort(key=lambda e: e.get("reviewed_at") or 0.0, reverse=True)
+    entries = entries[:cap]
     return TriageGoldListResponse(entries=entries, total=len(entries))
 
 
 async def triage_gold_candidates(limit: int = 300,
                                  scope: Optional[str] = None) -> TriageLabelsResponse:
-    """Amostra estratificada para revisão: emitidas alinhadas + suprimidas
-    substanciais + classes raras. Nunca devolve rótulos já revisados."""
-    db = _db_for_read(scope)
+    """Amostra estratificada para revisão, agregando todos os escopos.
+
+    Nunca devolve rótulos já revisados. Cada candidato recebe `owner_scope`
+    (o DB onde a amostra vive), que deve ser ecoado no POST /triage/gold.
+    """
     cap = max(1, min(int(limit or 300), 5000))
+    explicit = (scope or "").strip()
     clauses = [
         "(s.sample_id NOT IN (SELECT sample_id FROM memory_triage_gold))",
         "(s.teacher_emitted = 1 OR (s.teacher_emitted = 0 AND s.n_chars >= ?))",
     ]
     params: list[object] = [int(MEMORY_TRIAGE_SEGMENT_MIN_CHARS)]
-    if scope:
+    if explicit:
         clauses.append("s.scope = ?")
-        params.append(scope)
-    rows = db._conn.execute(
-        "SELECT s.* FROM memory_triage_sample s WHERE " + " AND ".join(clauses) +
-        " ORDER BY s.teacher_emitted DESC, s.created_at DESC LIMIT ?",
-        [*params, cap],
-    ).fetchall()
+        params.append(explicit)
+
+    all_rows: list[dict] = []
+    has_more = False
+    for name, db, holder in _scope_db_sources(scope):
+        try:
+            rows = db._conn.execute(
+                "SELECT s.* FROM memory_triage_sample s WHERE " + " AND ".join(clauses) +
+                " ORDER BY s.teacher_emitted DESC, s.created_at DESC LIMIT ?",
+                [*params, cap + 1],
+            ).fetchall()
+        except sqlite3.Error as e:
+            log.debug(f"[MEMORY-TRIAGE] candidatos de '{name}' ignorados: {e}")
+            rows = []
+        finally:
+            if holder is not None:
+                holder.close()
+        if len(rows) > cap:
+            has_more = True
+        for row in rows[:cap]:
+            item = dict(row)
+            item["owner_scope"] = name
+            all_rows.append(item)
+
+    all_rows.sort(
+        key=lambda r: (int(r.get("teacher_emitted") or 0), r.get("created_at") or 0.0),
+        reverse=True,
+    )
+    if len(all_rows) > cap:
+        has_more = True
+    selected = all_rows[:cap]
     return TriageLabelsResponse(
-        samples=[dict(r) for r in rows], total=len(rows),
+        samples=selected, total=len(selected), has_more=has_more,
     )
 
 
@@ -1026,10 +1239,31 @@ async def triage_stats(scope: Optional[str] = None,
         "WHERE gate_label != '' GROUP BY gate_label"
     ), params)
     gold_total = 0
+    gold_candidates_total = 0
     try:
-        gold_total = int(db._conn.execute("SELECT COUNT(*) FROM memory_triage_gold").fetchone()[0] or 0)
+        # `memory_triage_gold` não tem coluna `scope`: o filtro é pelo sample.
+        # Sem isso, a agregação conta o gold do geral uma vez por bucket
+        # (scope="" e scope="general") e dobra o total.
+        if scoped:
+            gold_total = int(db._conn.execute(
+                "SELECT COUNT(*) FROM memory_triage_gold g "
+                "JOIN memory_triage_sample s ON s.sample_id = g.sample_id "
+                "WHERE s.scope = ?",
+                (scope,),
+            ).fetchone()[0] or 0)
+        else:
+            gold_total = int(db._conn.execute(
+                "SELECT COUNT(*) FROM memory_triage_gold"
+            ).fetchone()[0] or 0)
+        gold_candidates_total = int(db._conn.execute(
+            "SELECT COUNT(*) FROM memory_triage_sample s "
+            "WHERE (s.sample_id NOT IN (SELECT sample_id FROM memory_triage_gold)) "
+            "AND (s.teacher_emitted = 1 OR (s.teacher_emitted = 0 AND s.n_chars >= ?))" +
+            (" AND s.scope = ?" if scoped else ""),
+            (int(MEMORY_TRIAGE_SEGMENT_MIN_CHARS), *params),
+        ).fetchone()[0] or 0)
     except Exception:
-        pass
+        gold_candidates_total = max(0, samples_total - gold_total)
 
     # Taxa de emissão por posição no turno (início/meio/fim). Detecta o viés
     # de orçamento que esmaga os fatos do fim de respostas longas (§5.3).
@@ -1100,7 +1334,7 @@ async def triage_stats(scope: Optional[str] = None,
         recall_gap=round(gap, 4),
         gold_total=gold_total,
         gold_target=int(MEMORY_TRIAGE_GOLD_TARGET),
-        gold_candidates_total=max(0, samples_total - gold_total),
+        gold_candidates_total=gold_candidates_total,
         readiness=readiness,
         flags={
             "log": MEMORY_TRIAGE_LOG,

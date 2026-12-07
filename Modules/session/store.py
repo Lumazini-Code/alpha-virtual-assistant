@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any, Optional
 
-from .db import SessionDatabase
+from .db import SessionDatabase, canonical_json
 from .events import session_created
 from .ids import new_session_id, now
 from .projector import Projector
@@ -330,12 +330,97 @@ class SessionStore:
             "cost": 0,
         }
 
+    # ── resume de turno (self_update) ─────────────────────────────────────
+    def set_resume(
+        self,
+        session_id: str,
+        execution_id: Optional[str],
+        data: dict[str, Any],
+        *,
+        attempts: int = 0,
+    ) -> None:
+        """Registra que o turno ``execution_id`` deve continuar no próximo boot.
+
+        ``data`` guarda o suficiente para reconstruir o request (input, cwd,
+        modelo, modo de contexto, projeto e a spec do self_update). O
+        histórico em si já está em ``session_message`` — o resume continua a
+        partir do último ``role=tool`` persistido.
+        """
+        ts = now()
+        self.db.execute(
+            "INSERT INTO session_resume "
+            "  (session_id, execution_id, data, attempts, time_created, time_updated) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(session_id) DO UPDATE SET "
+            "  execution_id = excluded.execution_id, "
+            "  data = excluded.data, "
+            "  attempts = excluded.attempts, "
+            "  time_updated = excluded.time_updated",
+            (session_id, execution_id, canonical_json(data), int(attempts), ts, ts),
+        )
+
+    def pending_resumes(self, limit: int = 10) -> list[dict[str, Any]]:
+        rows = self.db.fetchall(
+            "SELECT * FROM session_resume ORDER BY time_created ASC LIMIT ?",
+            (max(1, int(limit)),),
+        )
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["data"] = json.loads(item.get("data") or "{}")
+            except Exception:
+                item["data"] = {}
+            out.append(item)
+        return out
+
+    def bump_resume(self, session_id: str) -> int:
+        self.db.execute(
+            "UPDATE session_resume SET attempts = attempts + 1, time_updated = ? "
+            "WHERE session_id = ?",
+            (now(), session_id),
+        )
+        row = self.db.fetchone(
+            "SELECT attempts FROM session_resume WHERE session_id = ?", (session_id,)
+        )
+        return int(row["attempts"]) if row is not None else 0
+
+    def clear_resume(self, session_id: str) -> None:
+        self.db.execute("DELETE FROM session_resume WHERE session_id = ?", (session_id,))
+
+    # ── persona ───────────────────────────────────────────────────────────
+    def record_persona(self, persona: str, session_id: Optional[str] = None) -> None:
+        """Registra a persona usada no turno (rede de segurança do restart).
+
+        Só grava quando o texto muda em relação ao último registro, para não
+        inflar a tabela a cada turno.
+        """
+        text = (persona or "").strip()
+        if not text:
+            return
+        last = self.latest_persona()
+        if last and last.get("persona") == text:
+            return
+        self.db.execute(
+            "INSERT INTO persona_history (session_id, persona, time_created) VALUES (?, ?, ?)",
+            (session_id, text, now()),
+        )
+
+    def latest_persona(self) -> Optional[dict[str, Any]]:
+        """Persona mais recente registrada (None se nunca houve registro)."""
+        row = self.db.fetchone(
+            "SELECT session_id, persona, time_created FROM persona_history "
+            "ORDER BY time_created DESC, id DESC LIMIT 1"
+        )
+        return dict(row) if row is not None else None
+
     # ── manutenção ────────────────────────────────────────────────────────
     def clear(self, session_id: str) -> None:
         with self.db.transaction() as tx:
             tx.execute("DELETE FROM session_message WHERE session_id = ?", (session_id,))
             tx.execute("DELETE FROM session_usage WHERE session_id = ?", (session_id,))
             tx.execute("DELETE FROM instruction_state WHERE session_id = ?", (session_id,))
+            tx.execute("DELETE FROM session_resume WHERE session_id = ?", (session_id,))
             tx.execute("UPDATE session SET time_updated = ? WHERE id = ?", (now(), session_id))
 
     def has_source(self, session_id: str, source_id: int) -> bool:

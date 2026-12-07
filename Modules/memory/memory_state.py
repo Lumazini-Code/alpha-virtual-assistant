@@ -83,8 +83,10 @@ from memory_config import (
     VS_MIN_SCORE,
     is_valid_scope,
     log,
+    persisted_scope_db_paths,
     resolve_scope_paths,
     scope_db_dir,
+    seed_scope_registry,
 )
 from memory_db import (
     IndexedFilesDB,
@@ -314,6 +316,33 @@ async def ensure_scope(name: str) -> bool:
     return True
 
 
+def known_scope_names() -> list[str]:
+    """Todos os escopos conhecidos: abertos em memória + os que existem em
+    disco. Projetos são marcadores de memória, então a leitura soma TODOS
+    (não só o ativo + geral). A ordem é estável (geral primeiro, depois os
+    slugs alfabéticos) para os ids compostos e o ranking serem previsíveis."""
+    names = {GENERAL_SCOPE}
+    names.update(state.scopes.keys())
+    try:
+        names.update(persisted_scope_db_paths().keys())
+    except Exception as e:
+        log.warning(f"Falha ao listar escopos persistidos: {e}")
+    valid = [n for n in names if n == GENERAL_SCOPE or is_valid_scope(n)]
+    return [GENERAL_SCOPE] + sorted(n for n in valid if n != GENERAL_SCOPE)
+
+
+async def ensure_all_scopes(names: Optional[list[str]] = None) -> list[str]:
+    """Abre no cache todos os escopos conhecidos. Usado pela leitura agregada
+    e antes de escritas que precisam de dedup/update entre projetos."""
+    targets = names or known_scope_names()
+    for name in targets:
+        try:
+            await ensure_scope(name)
+        except Exception as e:
+            log.warning(f"Escopo '{name}' não pôde ser aberto para leitura cruzada: {e}")
+    return targets
+
+
 async def delete_scope(name: str) -> None:
     """Fecha (se aberto) e APAGA o diretório do escopo — memórias LT, grafo,
     planos, arquivos indexados, LanceDB e log, tudo. Recusa o escopo geral e
@@ -516,6 +545,11 @@ async def startup():
     )
     state.active_scope = GENERAL_SCOPE
 
+    # Escopos são marcadores e podem ser lidos entre si: o registro de ids
+    # compostas é semeado com os projetos já existentes em disco, mantendo os
+    # índices estáveis entre reinícios.
+    seed_scope_registry(list(persisted_scope_db_paths().keys()))
+
     # ── NEW: seed do card de identidade da Alpha (PeopleDB `identity`) ──
     # Só popula se a tabela estiver vazia (ou existir sem vínculo de memória).
     # Import local de propósito: memory_ops_dicts importa memory_state — um
@@ -624,6 +658,8 @@ __all__ = [
     'block_consolidate_job',
     'decay_job',
     'delete_scope',
+    'ensure_all_scopes',
+    'known_scope_names',
     'index_flush_job',
     'shutdown',
     'st_cleanup_job',

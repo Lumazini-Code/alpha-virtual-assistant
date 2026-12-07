@@ -39,10 +39,9 @@ from memory_config import (
     EDGE_LEARNING_RATE,
     EDGE_TEMPORAL,
     GENERAL_SCOPE,
+    decode_ref,
     encode_ref,
-    is_general_ref,
     log,
-    ref_real_id,
 )
 from memory_models import (
     MemoryToolError,
@@ -123,42 +122,54 @@ def _resolve_row(plan_id: int | None, name: str | None):
     primeiro; não achou → sonda o geral (update/delete de plano criado em
     outro modo permanecem no dono). Por nome → prefere o escopo ativo, cai
     no geral. Erro (MemoryToolError) se nada for encontrado."""
-    gen = state.scopes.get(GENERAL_SCOPE)
     if plan_id is not None:
-        if is_general_ref(plan_id):
-            real = ref_real_id(plan_id)
-            if gen is None:
+        owner, real = decode_ref(plan_id)
+        if owner is not None:
+            sc = state.scopes.get(owner)
+            if sc is None:
                 raise MemoryToolError(f"Plano id={plan_id} não encontrado")
-            row = gen.plans_db.get_by_id(real)
+            row = sc.plans_db.get_by_id(real)
             if row is None:
                 raise MemoryToolError(f"Plano id={plan_id} não encontrado")
-            return gen.plans_db, row
+            return sc.plans_db, row
         row = state.plans_db.get_by_id(plan_id)
         if row is not None:
             return state.plans_db, row
-        if gen is not None:
-            row = gen.plans_db.get_by_id(plan_id)
+        for name, sc in state.scopes.items():
+            if sc.plans_db is state.plans_db:
+                continue
+            row = sc.plans_db.get_by_id(plan_id)
             if row is not None:
-                return gen.plans_db, row
+                return sc.plans_db, row
         raise MemoryToolError(f"Plano id={plan_id} não encontrado")
     if name:
         row = state.plans_db.get_by_name(name)
         if row is not None:
             return state.plans_db, row
-        if gen is not None:
-            row = gen.plans_db.get_by_name(name)
+        for _name, sc in state.scopes.items():
+            if sc.plans_db is state.plans_db:
+                continue
+            row = sc.plans_db.get_by_name(name)
             if row is not None:
-                return gen.plans_db, row
+                return sc.plans_db, row
         raise MemoryToolError(f"Plano '{name}' não encontrado")
     raise MemoryToolError("Informe plan_id ou name para identificar o plano")
 
 
+def _plan_scope_of(db) -> Optional[str]:
+    if db is state.plans_db:
+        return None
+    for name, sc in state.scopes.items():
+        if sc.plans_db is db:
+            return name
+    return None
+
+
 def _plan_out_id(db, real_id: int) -> int:
     """Id de RESPOSTA: crua quando o plano é do escopo ativo; composta
-    (offset) quando é do geral com projeto ativo (leitura mesclada)."""
-    if db is not state.plans_db and state.active_scope != GENERAL_SCOPE:
-        return encode_ref(GENERAL_SCOPE, real_id)
-    return real_id
+    (faixa do dono) quando o plano vive em outro escopo."""
+    tag = _plan_scope_of(db)
+    return encode_ref(tag, real_id) if tag is not None else real_id
 
 
 async def plan_create(req: PlanCreateRequest) -> PlanCreateResponse:
@@ -191,11 +202,9 @@ async def plan_create(req: PlanCreateRequest) -> PlanCreateResponse:
 async def plan_read(req: PlanReadRequest) -> PlanReadResponse:
     async with scoped_scope(req.scope):
         plans_db, row = _resolve_row(req.plan_id, req.name)
-        merged = state.active_scope != GENERAL_SCOPE
-        scope_tag = GENERAL_SCOPE if (merged and plans_db is not state.plans_db) else None
-        encode = scope_tag is not None
+        scope_tag = _plan_scope_of(plans_db)
         return PlanReadResponse(
-            plan=_row_to_entry(row, encode=encode, scope=scope_tag)
+            plan=_row_to_entry(row, encode=scope_tag is not None, scope=scope_tag)
         )
 
 

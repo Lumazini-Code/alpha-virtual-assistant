@@ -52,6 +52,7 @@ from memory_config import (
     EDGE_TEMPORAL,
     MEMORY_BLOCKS_ENABLED,
     block_node_id,
+    decode_ref,
     log,
 )
 from memory_models import (
@@ -186,6 +187,16 @@ def _db_for(scope: Optional[str] = None):
     return state.scope.lt_db
 
 
+def _resolve_block(block_id: int, scope: Optional[str] = None):
+    """(db, id real, escopo dono) a partir de uma id de bloco — aceita a id
+    composta devolvida pela leitura agregada (blocos de outros projetos)."""
+    owner, real = decode_ref(block_id)
+    if owner is not None:
+        sc = state.scopes.get(owner)
+        return (sc.lt_db, real, owner) if sc is not None else (None, None, None)
+    return _db_for(scope), block_id, ((scope or "").strip() or None)
+
+
 # ── CRUD / escrita ────────────────────────────────────────────────────────────
 
 async def block_write(req: BlockWriteRequest) -> BlockWriteResponse:
@@ -290,42 +301,49 @@ async def block_list(kind: Optional[str] = None, scope: Optional[str] = None) ->
 async def block_get(block_id: int, scope: Optional[str] = None) -> Optional[MemoryBlock]:
     if not MEMORY_BLOCKS_ENABLED:
         return None
-    db = _db_for(scope)
-    row = db.block_get(block_id)
+    db, real_id, owner = _resolve_block(block_id, scope)
+    if db is None:
+        return None
+    row = db.block_get(real_id)
     if row is None:
         return None
-    db.block_update_access(block_id)
-    return _row_to_model(row, db, scope=scope)
+    db.block_update_access(real_id)
+    return _row_to_model(row, db, scope=owner)
 
 
 async def block_set_guide(block_id: int, guide: str, source: str = "manual",
                           scope: Optional[str] = None) -> BlockGuideResponse:
     if not MEMORY_BLOCKS_ENABLED:
         return BlockGuideResponse(stored=False, reason="blocks_disabled")
-    db = _db_for(scope)
-    row = db.block_get(block_id)
+    db, real_id, owner = _resolve_block(block_id, scope)
+    if db is None:
+        return BlockGuideResponse(stored=False, reason="not_found")
+    row = db.block_get(real_id)
     if row is None:
         return BlockGuideResponse(stored=False, reason="not_found")
     guide = _truncate(guide, BLOCK_GUIDE_MAX_CHARS)
     gh = _guide_hash(guide, row["summary_hash"])
-    db.block_set_guide(block_id, guide, source, gh)
+    db.block_set_guide(real_id, guide, source, gh)
     if source == "manual":
         _STATS["guide_manual_total"] += 1
-    return BlockGuideResponse(stored=True, reason="updated", block=_row_to_model(db.block_get(block_id), db, scope))
+    return BlockGuideResponse(stored=True, reason="updated",
+                              block=_row_to_model(db.block_get(real_id), db, owner))
 
 
 async def block_delete(block_id: int, scope: Optional[str] = None) -> bool:
     if not MEMORY_BLOCKS_ENABLED:
         return False
-    db = _db_for(scope)
-    if db.block_get(block_id) is None:
+    db, real_id, owner = _resolve_block(block_id, scope)
+    if db is None:
         return False
-    db.block_delete(block_id)
+    if db.block_get(real_id) is None:
+        return False
+    db.block_delete(real_id)
     try:
-        sc = state.scopes.get((scope or "").strip()) if scope else None
+        sc = state.scopes.get(owner) if owner else None
         idx = sc.blk_index if sc is not None else _blk_index()
         if idx is not None:
-            idx.remove_ids([int(block_id)])
+            idx.remove_ids([int(real_id)])
     except Exception as e:
         log.debug(f"Bloco #{block_id}: remoção do índice ignorada ({type(e).__name__}: {e})")
     return True

@@ -1839,6 +1839,7 @@ async def _collect_extraction_candidates(
             top_k_final=_EXTRACTION_READ_TOP_K_FINAL,
             total_max_chars=_EXTRACTION_READ_TOTAL_MAX_CHARS,
             min_score=_EXTRACTION_READ_MIN_SCORE,
+            scope=scope,
         )
 
     results_lists = await asyncio.gather(*[_search(q) for q in queries]) if queries else []

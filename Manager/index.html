@@ -450,6 +450,16 @@ body.preview #chat,body.preview #cm,body.preview #sbar,body.preview #graph-view{
   #sbar .live.run i{background:var(--am);animation:p 1s infinite}
   #sbar .live.err i{background:var(--rd)}
   body.graph #sbar{display:none}
+  /* Faixa de progresso dos subagentes no chat pai: mostra o passo ao vivo
+     de cada filho em execução, alimentada por subagent_progress no hub. */
+  #subbar{display:flex;flex-direction:column;gap:4px;padding:0 16px 8px;font-size:12px;color:var(--mu)}
+  #subbar[hidden]{display:none}
+  #subbar .srow{display:flex;align-items:center;gap:7px;min-width:0}
+  #subbar .srow i{width:6px;height:6px;border-radius:50%;background:var(--am);animation:p 1s infinite;flex:none}
+  #subbar .srow b{font-weight:500;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40%}
+  #subbar .srow span{font:11.5px 'JetBrains Mono',monospace;color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #subbar .srow button{font-size:11px;color:var(--mu);padding:0 6px;border-radius:6px;border:1px solid var(--ln);flex:none}
+  #subbar .srow button:hover{background:var(--ln);color:var(--ink)}
   #drawer{position:absolute;top:0;right:-390px;width:368px;height:100%;background:var(--sf);
     border-left:1px solid var(--ln);box-shadow:var(--sh);z-index:20;transition:right .22s;
     overflow:auto;padding:14px 18px 24px;font-size:13px}
@@ -507,6 +517,7 @@ body.preview #chat,body.preview #cm,body.preview #sbar,body.preview #graph-view{
     <span class="sp"></span>
     <button id="sbBtn" title="Detalhes da sessão e subagentes (Ctrl+I)">Detalhes</button>
   </div>
+  <div id="subbar" hidden></div>
   <div id="drawer" aria-hidden="true">
     <div class="drhead"><b>Sessão</b><button class="ib" id="drClose" aria-label="Fechar detalhes">✕</button></div>
     <div id="drawerBody"></div>
@@ -934,7 +945,7 @@ async function jf(base,path,method='GET',body){
 /* ---------- SSE (mesmo formato de _sse() no orchestrator) ---------- */
 async function*sse(body){
   const rd=body.getReader(),dec=new TextDecoder();let b='';
-  const fr=k=>{let ev='message';const d=[];for(const l of k.split('\n')){if(l.startsWith('event:'))ev=l.slice(6).trim();else if(l.startsWith('data:'))d.push(l.slice(5).replace(/^ /,''))}return d.length?{event:ev,raw:d.join('\n')}:null};
+  const fr=k=>{let ev='message',id=null;const d=[];for(const l of k.split('\n')){if(l.startsWith('id:'))id=+l.slice(3).trim()||null;else if(l.startsWith('event:'))ev=l.slice(6).trim();else if(l.startsWith('data:'))d.push(l.slice(5).replace(/^ /,''))}return d.length?{event:ev,raw:d.join('\n'),id}:null};
   for(;;){const{done,value}=await rd.read();if(done)break;b+=dec.decode(value,{stream:true}).replace(/\r\n/g,'\n');
     let i;while((i=b.indexOf('\n\n'))>=0){const f=fr(b.slice(0,i));b=b.slice(i+2);if(f)yield f}}
   if(b.trim()){const f=fr(b);if(f)yield f}
@@ -973,11 +984,117 @@ function frame(m,{event:e,raw},ch){
   else if(e==='delta'){m.text+=raw;const list=tl(),last=list.at(-1);if(last&&last.kind==='text')last.text+=raw;else list.push({kind:'text',text:raw})}
   else if(e==='usage'&&o)m.usage=o;
   else if(e==='stream_warning'){const n=+(o?.dropped_events||0);if(n>0)m.warn=(m.warn?m.warn+'\n':'')+`⚠ parte da resposta foi truncada (${n} eventos descartados)`}
-  else if(e==='error'){m.err=o?o.error:raw;m.streaming=false}
+  else if(e==='restarting'){m.restarting=true;m.streaming=false}
+  else if(e==='error'){if(!m.restarting){m.err=o?o.error:raw}m.streaming=false}
   else if(e==='skill_loaded'&&o){const skills=(o.skills||[]).filter(s=>s&&s.name);if(skills.length)m.skills=skills}
   else if(e==='done'){m.streaming=false;if(o?.final_response)m.text=o.final_response;if(o?.usage)m.usage=o.usage;if(o?.total_latency_ms!=null)m.latency=o.total_latency_ms}
   /* audio_start / audio / audio_end / result: ignorados nesta versão */
 }
+
+/* ---------- Conversation Hub: retomada de turno após self_update ----------
+   O orchestrator espelha TODO turno no hub. Depois de um self_update o
+   processo reinicia e o MESMO turno continua no boot — sem POST /execute.
+   Assinamos /conversation/stream e só assumimos turnos com meta.resumed,
+   para não duplicar os turnos normais que já chegam pelo /execute. */
+const HUB={active:null,started:false,last:0};
+/* Progresso ao vivo dos subagentes, por child_id: {label, at}. O drawer
+   mostra o último passo em vez de só "rodando" — o filho publica
+   subagent_progress no hub a cada tool call. */
+const SUBLIVE={};
+function subLiveFrame(o){
+  if(!o||!o.child_id)return;
+  const cid=o.child_id;
+  if(o.event==='finished'||o.event==='cancelled'||o.event==='failed'){
+    delete SUBLIVE[cid];
+    // Remove a linha na hora: esperar o próximo loadJobs deixaria a faixa
+    // mostrando "iniciando…" para um job que já terminou.
+    const pc=S.chats.find(x=>x.sid===o.parent_id);
+    if(pc&&pc.jobs)pc.jobs=pc.jobs.filter(j=>j.child_id!==cid);
+  }else{
+    const label=o.tool?('step '+(o.step||'?')+' · '+o.tool):(o.event||'');
+    SUBLIVE[cid]={label:label,at:Date.now()};
+  }
+  const c=S.chats.find(x=>x.sid===o.parent_id);
+  if(c){
+    for(const j of (c.jobs||[])){
+      if(j.child_id===cid)j._live=(SUBLIVE[cid]||{}).label||'';
+    }
+    if(c.id===S.active){renderDrawer();renderSubbar()}
+  }
+}
+/* Faixa de progresso no chat pai: uma linha por subagente em execução,
+   com o passo ao vivo e um botão de parar. Some quando não há filho ativo. */
+function renderSubbar(){
+  const box=$('#subbar');if(!box)return;
+  const c=chat();
+  const jobs=((c&&c.jobs)||[]).filter(j=>j.status==='running'||j._live);
+  if(!jobs.length){box.hidden=true;box.innerHTML='';return}
+  box.hidden=false;
+  box.innerHTML=jobs.map(j=>{
+    // O rótulo ao vivo vive em SUBLIVE (RAM do hub); j._live é só o cache
+    // que o loadJobs repõe. Consultar os dois evita mostrar "iniciando…"
+    // num job que já está no meio de um passo.
+    const live=SUBLIVE[j.child_id];
+    const label=(live&&live.label)||j._live||'iniciando…';
+    return `<div class="srow"><i></i><b>${esc(j.description||j.kind||'subagente')}</b><span>${esc(label)}</span><span class="sp"></span><button data-jobstop="${esc(j.id||'')}" title="Parar este subagente" aria-label="Parar este subagente">■ parar</button></div>`;
+  }).join('');
+}
+function hubFrame({event:e,raw,id}){
+  if(id&&id>HUB.last)HUB.last=id;
+  const o=pj(raw);
+  if(e==='subagent_progress'){subLiveFrame(o);return}
+  if(e==='meta'){
+    if(o&&o.resumed){
+      const c=S.chats.find(x=>x.sid===o.session_id);
+      if(c){
+        const a={role:'a',text:'',timeline:[],plan:null,usage:null,streaming:true,resumed:true};
+        c.ms.push(a);c.streaming=true;c.busy=true;c.err=false;
+        HUB.active={c,a,eid:o.execution_id};
+        if(c.id!==S.active)c.unread=true;
+        renderChats();saveChats();if(c.id===S.active)draw();
+      }else{HUB.active=null}
+    }else{HUB.active=null}
+    return;
+  }
+  const ctx=HUB.active;if(!ctx)return;
+  if(e==='done'){
+    if(o?.final_response)ctx.a.text=o.final_response;
+    if(o?.usage)ctx.a.usage=o.usage;
+    ctx.a.streaming=false;ctx.c.streaming=false;ctx.c.busy=false;
+    HUB.active=null;
+    /* Sincroniza com o session store: o turno retomado começou antes do
+       reconnect e o done pode ter chegado sem todos os deltas. */
+    ctx.c.hydrated=false;
+    void hydrate(ctx.c).then(()=>{saveChats();if(ctx.c.id===S.active)draw()});
+    return;
+  }
+  frame(ctx.a,{event:e,raw},ctx.c);
+  if(ctx.c.id===S.active)draw();
+  saveChats();
+}
+async function hubCatchup(){
+  try{
+    const d=await jf('orch','/conversation/recent?after_id='+HUB.last);
+    for(const e of d.events||[]){
+      if(!e||e.id<=HUB.last)continue;
+      HUB.last=e.id;
+      hubFrame({event:e.event,raw:JSON.stringify(e.data),id:e.id});
+    }
+  }catch{/* orchestrator reiniciando */}
+}
+async function hubLoop(){
+  for(;;){
+    await hubCatchup();
+    try{
+      const r=await fetch(cfg.orch+'/conversation/stream',{headers:H()});
+      if(!r.ok||!r.body)throw new Error('HTTP '+r.status);
+      for await(const f of sse(r.body))hubFrame(f);
+    }catch{/* reconnect: o hub vive na RAM do orchestrator */}
+    await new Promise(r=>setTimeout(r,2500));
+  }
+}
+function hubStart(){if(HUB.started||cfg.demo)return;HUB.started=true;void hubLoop()}
+
 async function*demo(q){
   const w=t=>new Promise(r=>setTimeout(r,t)),f=(event,x)=>({event,raw:typeof x==='string'?x:JSON.stringify(x)});
   yield f('meta',{session_id:'demo'});
@@ -1185,6 +1302,7 @@ function ui(){
     cw.title=dir||'Pasta base do usuário (~)';
   }
   renderSbar();
+  renderSubbar();
   renderChats();
   renderModelBar();
 }
@@ -1584,7 +1702,7 @@ async function send(text){
       it=sse(r.body);
     }
     for await(const f of it){if(c.ctl?.signal.aborted)break;frame(a,f,c);if(c.id===S.active)draw()}
-  }catch(e){if(e.name!=='AbortError'){a.err=`Orchestrator offline — ${cfg.orch} (${e.message})`;c.err=true}}
+  }catch(e){if(e.name!=='AbortError'&&!a.restarting){a.err=`Orchestrator offline — ${cfg.orch} (${e.message})`;c.err=true}}
   c.streaming=false;c.busy=false;c.ctl=null;a.streaming=false;
   if(c.id!==S.active&&a.text&&!a.err)c.unread=true;
   if(c.id===S.active){draw();loadUsage(c);loadJobs(c)}
@@ -1754,12 +1872,15 @@ async function refreshStreamingChats(){
 }
 async function loadJobs(c){
   c=c||chat();if(!c)return;
-  if(cfg.demo||!c.sid){c.jobs=[];if(c.id===S.active){renderSbar();renderDrawer();renderChats()}return}
+  if(cfg.demo||!c.sid){c.jobs=[];if(c.id===S.active){renderSbar();renderDrawer();renderSubbar();renderChats()}return}
   try{
     const d=await jf('orch','/jobs?parent_id='+encodeURIComponent(c.sid)+'&status=running');
     c.jobs=(d.jobs||[]).filter(j=>j.status==='running');
+    // Reaplica o último passo conhecido: a lista vem do banco, sem o rótulo
+    // ao vivo que só existe na RAM do hub.
+    for(const j of c.jobs){const l=SUBLIVE[j.child_id];if(l)j._live=l.label}
   }catch(e){c.jobs=[]}
-  if(c.id===S.active){renderSbar();renderDrawer();renderChats()}
+  if(c.id===S.active){renderSbar();renderDrawer();renderSubbar();renderChats()}
 }
 async function loadUsage(c){
   c=c||chat();if(!c)return;
@@ -1826,8 +1947,9 @@ function renderDrawer(){
   box.innerHTML=`<h4>Chat</h4>${rows.map(([k,v])=>`<div class="kv"><span>${k}</span><b>${v}</b></div>`).join('')}
     <h4>Subagentes ativos${jobs.length?` (${jobs.length})`:''}</h4>
     ${jobs.length?`<div class="sub">${jobs.map(j=>`<div class="subitem" data-job="${esc(j.child_id||'')}">
-        <b>${esc(j.description||j.kind||'job')}</b>
-        <small>${esc(j.child_id||'')}${j.kind?' · '+esc(j.kind):''}</small></div>`).join('')}</div>`
+        <div class="drhead"><b>${esc(j.description||j.kind||'job')}</b>
+        <button class="x" data-jobstop="${esc(j.id||'')}" title="Parar este subagente" aria-label="Parar este subagente" style="opacity:1">■</button></div>
+        <small>${esc(j.child_id||'')}${j.kind?' · '+esc(j.kind):''}${j._live?' · '+esc(j._live):''}</small></div>`).join('')}</div>`
       :'<div class="empty">nenhum subagente em execução neste chat</div>'}
     <h4>Ações</h4>
     <div class="sub">
@@ -2471,7 +2593,28 @@ $('#chats').onclick=e=>{
 $('#chats').onkeydown=e=>{const row=e.target.closest('.pj');if(row&&e.key==='Enter'&&!e.target.closest('[data-cdel]'))openChat(row.dataset.cid)};
 $('#sbBtn').onclick=()=>toggleDrawer();
 $('#drClose').onclick=()=>toggleDrawer(false);
+/* Cancela um subagente pelo job id. Compartilhado entre o drawer e a faixa
+   de progresso do chat pai, que têm o mesmo botão ■. */
+async function stopJob(btn){
+  const jid=btn.dataset.jobstop;if(!jid)return;
+  btn.disabled=true;const old=btn.textContent;btn.textContent='…';
+  try{
+    const r=await jf('orch','/jobs/'+encodeURIComponent(jid),'DELETE');
+    toast(r.cancelled?'Subagente interrompido.':'Esse subagente já não estava rodando.');
+  }catch(err){toast('Falha ao parar: '+err.message);btn.disabled=false;btn.textContent=old}
+  const c=chat();if(c){await loadJobs(c)}
+}
+$('#subbar').onclick=async e=>{
+  const stop=e.target.closest('[data-jobstop]');
+  if(stop){e.stopPropagation();await stopJob(stop)}
+};
 $('#drawerBody').onclick=async e=>{
+  const stop=e.target.closest('[data-jobstop]');
+  if(stop&&stop.dataset.jobstop){
+    e.stopPropagation();
+    await stopJob(stop);
+    return;
+  }
   const job=e.target.closest('[data-job]');
   if(job&&job.dataset.job){
     // Abre o chat filho (sessão do subagente) na lista.
@@ -2533,6 +2676,7 @@ else{
 }
 theme();ui();draw(true);renderChats();loadProj();poll();
 void autoStartDocker();
+hubStart();
 (async()=>{
   try{await loadProviderCatalog()}catch{}
   const c=await loadProviderInfo();

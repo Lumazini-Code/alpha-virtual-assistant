@@ -98,6 +98,7 @@ import logging.handlers
 import os
 import queue
 import re
+import shlex
 import threading
 import time
 import unicodedata
@@ -251,6 +252,7 @@ try:
         resolve_skill_file,
         scan_agent_skills,
         slugify_skill_name,
+        update_agent_skill,
     )
 except ImportError:  # execução fora da raiz do projeto (CWD diferente)
     from agent_skills import (
@@ -261,6 +263,7 @@ except ImportError:  # execução fora da raiz do projeto (CWD diferente)
         resolve_skill_file,
         scan_agent_skills,
         slugify_skill_name,
+        update_agent_skill,
     )
 AGENT_SKILL_PREFIX  = "agentskill__"  # tem que bater com memory_config.AGENT_SKILL_PREFIX
 
@@ -867,6 +870,192 @@ def _session_finalize_turn(sid: str, assistant_text: str) -> bool:
         return False
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+# Auto-update: retomada do MESMO turno após o self_update reiniciar o processo
+# ══════════════════════════════════════════════════════════════════════════════
+# O alpha-mcp `self_update` só valida a instalação e devolve "queued". Quem
+# controla o restart é este loop: assim que o resultado da tool é persistido
+# (role=tool), o turno é interrompido, a pendência fica em `session_resume` e o
+# script do host recria o container. No boot, `_resume_pending_turns()` relê a
+# pendência e continua O MESMO loop a partir do histórico durável — já com o
+# código novo, sem precisar de uma nova mensagem do usuário.
+SELF_UPDATE_TOOL_SUFFIX = "__self_update"
+SELF_INSTALL_DIR_DEFAULT = "~/.local/opt/alpha-ai"
+try:
+    SELF_RESUME_MAX_ATTEMPTS = max(1, int(os.getenv("AVA_SELF_RESUME_MAX_ATTEMPTS", "2")))
+except (TypeError, ValueError):
+    SELF_RESUME_MAX_ATTEMPTS = 2
+SELF_RESUME_PROMPT = (
+    "SYSTEM NOTICE: the code update was applied and the process restarted. "
+    "Continue exactly where you stopped, now running the new code. Do not "
+    "call self_update again for this same change."
+)
+_RESTART_REQUESTS: dict[str, dict[str, Any]] = {}
+_RESUMING: set[str] = set()
+
+
+def _is_self_update_tool(name: str) -> bool:
+    return name == "self_update" or name.endswith(SELF_UPDATE_TOOL_SUFFIX)
+
+
+def _host_path_expr(path: str) -> str:
+    """Caminho com ~/ expandido pelo shell DO HOST (o container tem outro HOME)."""
+    raw = (path or "").strip() or SELF_INSTALL_DIR_DEFAULT
+    if raw.startswith("~/"):
+        return '"$HOME"/' + shlex.quote(raw[2:])
+    return shlex.quote(raw)
+
+
+def _self_update_shell_command(spec: dict[str, Any]) -> str:
+    """Comando que roda `scripts/self-update.sh` em background NO HOST."""
+    install = (str(spec.get("install_dir") or "").strip()
+               or os.getenv("AVA_SELF_INSTALL_DIR", "").strip()
+               or SELF_INSTALL_DIR_DEFAULT)
+    d = _host_path_expr(install)
+    log = f"{d}/logs/self-update.log"
+    parts = [
+        f"mkdir -p {d}/logs && nohup bash {d}/scripts/self-update.sh",
+        "--mode", shlex.quote(str(spec.get("mode") or "reload")),
+        "--install-dir", d,
+        "--services", shlex.quote(str(spec.get("services") or "ava alpha-mcp")),
+        "--delay", "0",
+        "--log", log,
+    ]
+    if spec.get("source"):
+        parts += ["--source", shlex.quote(str(spec["source"]))]
+    if spec.get("version"):
+        parts += ["--version", shlex.quote(str(spec["version"]))]
+    return " ".join(parts) + " >/dev/null 2>&1 < /dev/null & echo started"
+
+
+def _capture_self_update(
+    applied_outcomes: list[dict[str, Any]],
+    req: "ExecuteRequest",
+    sid: str,
+    eid: str,
+    *,
+    resume: Optional[dict[str, Any]],
+) -> Optional[dict[str, Any]]:
+    """Persiste a pendência de resume e devolve a spec do restart, se houver."""
+    if resume is not None:
+        # Turno retomado não dispara outro restart (evita loop de boot).
+        return None
+    spec: Optional[dict[str, Any]] = None
+    for out in applied_outcomes:
+        if out.get("success") and out.get("restart_spec") is not None:
+            spec = out.get("restart_spec") or {}
+            break
+    if spec is None:
+        return None
+    store = _session_store()
+    if store is None:
+        log.warning("[self_update] session store indisponível — restart cancelado")
+        return None
+    payload = {
+        "input": req.input,
+        "cwd": req.cwd,
+        "lang": req.lang,
+        "source": req.source,
+        "model": req.model,
+        "context_mode": req.context_mode,
+        "project": _resolve_turn_project(req, sid),
+        "restart": spec,
+    }
+    try:
+        store.set_resume(sid, eid, payload, attempts=0)
+    except Exception as e:
+        log.error(f"[self_update] falha ao persistir o resume: {type(e).__name__}: {e}")
+        return None
+    return {"sid": sid, "eid": eid, "spec": spec}
+
+
+async def _fire_self_update_restart(restart: dict[str, Any]) -> None:
+    """Dispara o script no host; se o processo não cair, retoma localmente."""
+    await asyncio.sleep(1.5)
+    spec = restart.get("spec") or {}
+    mode = str(spec.get("mode") or "reload")
+    cmd = _self_update_shell_command(spec)
+    try:
+        r = await state.process_manager_client.post(
+            "/host/shell",
+            json={"command": cmd, "cwd": None, "timeout_s": 30},
+            timeout=45.0,
+        )
+        if r.status_code >= 400:
+            log.error(f"[self_update] /host/shell {r.status_code}: {r.text[:300]}")
+            await _resume_pending_turns()
+            return
+    except Exception as e:
+        log.error(f"[self_update] falha ao iniciar o restart: {type(e).__name__}: {e}")
+        await _resume_pending_turns()
+        return
+    # Watchdog: o restart recria o container e mata este processo. Se ele
+    # continuar vivo (script falhou), o turno é retomado aqui mesmo.
+    watchdog = 90.0 if mode == "reload" else 1800.0
+    await asyncio.sleep(watchdog)
+    log.warning(
+        f"[self_update] processo ainda vivo após {int(watchdog)}s (mode={mode}) — "
+        "retomando o turno localmente."
+    )
+    await _resume_pending_turns()
+
+
+async def _resume_pending_turns() -> None:
+    """Continua no boot os turnos interrompidos por um self_update."""
+    store = _session_store()
+    if store is None:
+        return
+    try:
+        rows = store.pending_resumes(limit=4)
+    except Exception as e:
+        log.warning(f"[self_update] falha ao ler pendências: {type(e).__name__}: {e}")
+        return
+    for row in rows:
+        sid = str(row.get("session_id") or "")
+        if not sid or sid in _RESUMING:
+            continue
+        attempts = int(row.get("attempts") or 0)
+        if attempts >= SELF_RESUME_MAX_ATTEMPTS:
+            log.warning(
+                f"[self_update] resume de {sid[:8]} excedeu {attempts} tentativa(s) — descartando"
+            )
+            store.clear_resume(sid)
+            continue
+        data = row.get("data") or {}
+        _RESUMING.add(sid)
+        try:
+            store.bump_resume(sid)
+            req = ExecuteRequest(
+                input=str(data.get("input") or "(continuar)"),
+                session_id=sid,
+                cwd=data.get("cwd"),
+                project=data.get("project"),
+                lang=data.get("lang") or "pt",
+                tts=False,
+                source=data.get("source"),
+                model=data.get("model"),
+                context_mode=data.get("context_mode"),
+            )
+            resume = {
+                "resume_of": row.get("execution_id"),
+                "spec": data.get("restart") or {},
+            }
+            log.warning(
+                f"[self_update] retomando turno de {sid[:8]} "
+                f"(tentativa {attempts + 1}/{SELF_RESUME_MAX_ATTEMPTS})"
+            )
+            async for _ in _execute_stream_generator(req, resume=resume):
+                pass
+        except Exception as e:
+            log.exception(f"[self_update] resume de {sid[:8]} falhou: {type(e).__name__}: {e}")
+        finally:
+            _RESUMING.discard(sid)
+            try:
+                store.clear_resume(sid)
+            except Exception:
+                pass
+
+
 async def _summarize_for_compaction(prompt: str, model: Optional[str] = None) -> str:
     """Chama o modelo principal para produzir o resumo de compactação."""
     message = await _llm_chat(
@@ -1281,15 +1470,99 @@ def _load_persona() -> str:
     return PERSONA_DEFAULT
 
 
-def _save_persona(text: str) -> None:
+def _persona_is_user_set() -> bool:
+    """True quando o arquivo foi gravado por uma escolha do usuário.
+
+    O zip do release traz o resource/persona.json do pacote e o unzip o
+    sobrescreve por cima da instalação. Comparar o texto com o default não
+    serve para detectar isso: o arquivo do pacote não é o PERSONA_DEFAULT
+    (curto), é o texto completo que o projeto versiona. Por isso a marcação
+    explícita — o arquivo do pacote nunca a tem, o PUT /persona sempre a
+    escreve. Sem a marca, o arquivo é tratado como vindo do pacote e o boot
+    pode recuperar a persona do histórico.
+    """
+    try:
+        data = json.loads(PERSONA_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except Exception:
+        return False
+    return bool(data.get("user_set"))
+
+
+def _save_persona(text: str, user_set: bool = True) -> None:
     PERSONA_FILE.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {"persona": text}
+    if user_set:
+        payload["user_set"] = True
     PERSONA_FILE.write_text(
-        json.dumps({"persona": text}, ensure_ascii=False, indent=2),
+        json.dumps(payload, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
 
 _PERSONA = _load_persona()
+
+
+def _record_persona_usage(sid: str) -> None:
+    """Grava no session store a persona usada neste turno.
+
+    É a rede de segurança do self_update: o modo release extrai o zip por
+    cima da instalação e o resource/persona.json do pacote sobrescreve o do
+    usuário. Com o histórico, o boot recupera a última persona efetivamente
+    usada em vez de voltar ao default do pacote.
+    """
+    store = _session_store()
+    if store is None:
+        return
+    try:
+        store.record_persona(_PERSONA, session_id=sid or None)
+    except Exception as e:
+        log.warning(f"Persona: falha ao registrar no histórico ({type(e).__name__}: {e})")
+
+
+def _restore_persona_from_history() -> None:
+    """Recupera a persona do histórico quando o arquivo veio do pacote.
+
+    O zip do release carrega o resource/persona.json do projeto e o unzip o
+    sobrescreve por cima da instalação, apagando a persona do usuário. O
+    arquivo do pacote não tem a marca `user_set`; o PUT /persona sempre a
+    escreve. Então: sem marca (ou arquivo ausente) = texto do pacote, e o
+    histórico é a fonte da verdade. Com marca, o arquivo é uma escolha do
+    usuário e nunca é revertido.
+    """
+    global _PERSONA
+    if _persona_is_user_set():
+        return
+    store = _session_store()
+    if store is None:
+        return
+    try:
+        last = store.latest_persona()
+    except Exception as e:
+        log.warning(f"Persona: falha ao ler o histórico ({type(e).__name__}: {e})")
+        return
+    if not last:
+        return
+    saved = str(last.get("persona") or "").strip()
+    if not saved:
+        return
+    if _PERSONA.strip() == saved:
+        # O pacote já traz o mesmo texto do histórico: só falta a marca.
+        try:
+            _save_persona(_PERSONA)
+        except Exception:
+            pass
+        return
+    _PERSONA = saved[:PERSONA_MAX]
+    try:
+        _save_persona(_PERSONA)
+        log.warning(
+            f"Persona: recuperada do histórico ({len(_PERSONA)} chars) — "
+            f"o arquivo vinha do pacote (sem marca user_set)."
+        )
+    except Exception as e:
+        log.warning(f"Persona: recuperada em memória, falha ao persistir: {e}")
 
 
 # ── Preferências da TUI (resource/settings.json) ─────────────────────────────
@@ -1792,11 +2065,19 @@ async def lifespan(app: FastAPI):
     # Inicializa o session store no boot quando habilitado (falha aqui não
     # impede o orchestrator de subir; o helper é lazy).
     _session_store()
+    # Persona: se o arquivo sumiu ou voltou ao default do pacote (reinstalação
+    # por cima), recupera a última persona efetivamente usada no histórico.
+    _restore_persona_from_history()
     jobs = _job_store()
     if jobs is not None:
         recovered = jobs.recover_orphans()
         if recovered:
             log.warning(f"[subagent] {recovered} job(s) órfão(s) marcados como interrupted")
+
+    # Turnos interrompidos por um self_update (o processo foi recriado para
+    # aplicar o código) continuam sozinhos no boot, a partir do histórico já
+    # persistido. Roda depois do startup para os clientes HTTP estarem prontos.
+    _spawn(_resume_pending_turns())
 
     log.info("Orchestrator pronto — todos os clientes HTTP inicializados")
     yield
@@ -2315,6 +2596,11 @@ def _memory_meta(m: dict, now: Optional[float] = None) -> str:
     conf = _confidence_label(m.get("confidence"))
     if conf:
         parts.append(f"confidence: {conf}")
+    scope = m.get("scope")
+    if scope:
+        # Projetos são marcadores de grupo: o modelo precisa saber de onde a
+        # memória veio sem que ela deixe de ser recuperável de qualquer escopo.
+        parts.append(f"project: {scope}")
     age = _age_label(m.get("created_at"), now)
     if age:
         parts.append(f"age: {age}")
@@ -2791,6 +3077,7 @@ def _recall_hits_for_extraction(read_res: Optional[dict]) -> list[dict]:
             "score": m.get("score"),
             "memory_type": "long_term",
             "match_type": m.get("match_type") or "primary",
+            "scope": m.get("scope"),
         })
     return out
 
@@ -3924,21 +4211,189 @@ def _append_subagent_notification(
         log.warning(f"[subagent] falha ao notificar {parent_id[:8]}: {type(e).__name__}: {e}")
 
 
+# Tools cujo efeito é escrever/editar arquivo — o resumo do subagente lista
+# os caminhos que elas tocaram. Comparação pelo último segmento do nome, para
+# cobrir tanto as nativas (host_write_file) quanto as MCP (fs__write_file).
+_SUBAGENT_WRITE_TOOLS = {
+    "host_write_file", "host_edit", "write_file", "edit_file", "write",
+    "edit", "apply_patch", "create_file", "str_replace_editor",
+}
+
+
+def _subagent_touched_files(child_id: str, limit: int = 40) -> list[str]:
+    """Caminhos escritos/editados pelo filho, na ordem em que apareceram."""
+    store = _session_store()
+    if store is None or not child_id:
+        return []
+    seen: list[str] = []
+    try:
+        entries = store.entries(child_id)
+    except Exception:
+        return []
+    for entry in entries:
+        message = entry.get("message") or {}
+        for call in message.get("tool_calls") or []:
+            fn = call.get("function") or {}
+            name = str(fn.get("name") or "")
+            if name.rsplit("__", 1)[-1] not in _SUBAGENT_WRITE_TOOLS:
+                continue
+            raw = fn.get("arguments")
+            try:
+                args = json.loads(raw) if isinstance(raw, str) else (raw or {})
+            except ValueError:
+                continue
+            if not isinstance(args, dict):
+                continue
+            path = args.get("path") or args.get("file") or args.get("filename")
+            if isinstance(path, str) and path.strip() and path not in seen:
+                seen.append(path.strip())
+            if len(seen) >= limit:
+                return seen
+    return seen
+
+
+def _worktree_mod():
+    """Módulo de worktree, importado sob demanda (só quando há isolamento)."""
+    from Modules.session import worktree as _wt
+
+    return _wt
+
+
+async def _subagent_summary(child_id: str, worktree: Any = None) -> dict[str, Any]:
+    """Resumo estruturado do trabalho do filho: arquivos, tools e custo.
+
+    É o que transforma "confia em mim" em "aqui está o que mudou" — o pai
+    recebe isso junto com o texto final, sem precisar reler o transcript.
+    Com worktree, acrescenta a branch e o diff real do filho.
+    """
+    store = _session_store()
+    summary: dict[str, Any] = {
+        "files": _subagent_touched_files(child_id),
+        "tool_calls": 0,
+        "tool_failures": 0,
+        "usage": {},
+    }
+    if worktree is not None:
+        wt = _worktree_mod()
+        info = {**worktree.as_dict(), "merge": wt.merge_hint(worktree)}
+        client = getattr(state, "process_manager_client", None)
+        try:
+            info["changed"] = await wt.changed_files(client, worktree)
+            info["diffstat"] = await wt.diff_stat(client, worktree)
+        except Exception:
+            pass
+        summary["worktree"] = info
+    if store is None:
+        return summary
+    try:
+        for entry in store.entries(child_id):
+            message = entry.get("message") or {}
+            if message.get("role") == "assistant":
+                summary["tool_calls"] += len(message.get("tool_calls") or [])
+            elif message.get("role") == "tool":
+                content = message.get("content")
+                if isinstance(content, str) and content.lstrip().startswith("ERROR"):
+                    summary["tool_failures"] += 1
+    except Exception:
+        pass
+    try:
+        usage = store.usage(child_id) or {}
+        summary["usage"] = {
+            "input_tokens": int(usage.get("input_tokens") or 0),
+            "output_tokens": int(usage.get("output_tokens") or 0),
+            "cost": round(float(usage.get("cost") or 0), 6),
+        }
+    except Exception:
+        pass
+    return summary
+
+
+def _format_subagent_summary(summary: dict[str, Any]) -> str:
+    """Bloco de texto curto anexado à notificação do subagente."""
+    files = summary.get("files") or []
+    usage = summary.get("usage") or {}
+    lines = [
+        f"tool calls: {summary.get('tool_calls', 0)}"
+        f" (falhas: {summary.get('tool_failures', 0)})",
+    ]
+    if files:
+        lines.append("arquivos tocados:")
+        lines.extend(f"  - {path}" for path in files)
+    else:
+        lines.append("arquivos tocados: nenhum")
+    if usage:
+        cost = float(usage.get("cost") or 0)
+        lines.append(
+            f"custo: $ {cost:.4f} "
+            f"({usage.get('input_tokens', 0)} in / {usage.get('output_tokens', 0)} out)"
+        )
+    tree = summary.get("worktree") or {}
+    if tree:
+        lines.append(f"worktree: {tree.get('path', '')}")
+        lines.append(f"branch: {tree.get('branch', '')} (base {tree.get('base', '')})")
+        changed = tree.get("changed") or []
+        lines.append(
+            "mudanças: " + (", ".join(changed) if changed else "nenhuma")
+        )
+        if tree.get("diffstat"):
+            lines.append("diff:\n" + "\n".join(
+                "  " + ln for ln in str(tree["diffstat"]).splitlines()
+            ))
+        lines.append(f"para trazer: {tree.get('merge', '')}")
+    return "\n".join(lines)
+
+
 async def _run_subagent_job(
     parent_id: str,
     child_id: str,
     prompt: str,
     req: "ExecuteRequest",
     job_id: str,
+    model: Optional[str] = None,
+    worktree: Any = None,
 ) -> None:
     jobs = _job_store()
     _SUBAGENT_CHILDREN.add(child_id)
     eid = f"sub-{job_id}"
+    # O filho roda dentro do worktree quando há um: o cwd dele é o diretório
+    # isolado, então toda escrita cai na branch dele, não no repo do pai.
+    child_cwd = worktree.path if worktree is not None else req.cwd
+
+    async def on_child_event(name: str, data: Any) -> None:
+        """Progresso do filho no Conversation Hub, endereçado ao pai.
+
+        O evento vai com o nome `subagent_progress` (não os nomes do turno
+        normal): o consumidor Rust ignora eventos desconhecidos e a WebUI só
+        usa este para atualizar o drawer. Sem isto o pai fica cego até o fim.
+        """
+        # Só eventos de ESTRUTURA vão para o hub. `delta`/`reasoning` chegam
+        # por token: espelhá-los encheria o ring buffer (500) e expulsaria os
+        # eventos do turno real do usuário.
+        if name not in ("tool_call", "tool_result", "preview", "skill_loaded"):
+            return
+        payload = {
+            "parent_id": parent_id,
+            "child_id": child_id,
+            "job_id": job_id,
+            "event": name,
+        }
+        if isinstance(data, dict):
+            for key in ("step", "tool", "tool_call_id", "success", "summary"):
+                if key in data:
+                    payload[key] = data[key]
+            # `tool_result` carrega o StepResult: o nome da tool vem em
+            # `executor`, não em `tool`.
+            if "tool" not in payload and data.get("executor"):
+                payload["tool"] = data["executor"]
+        elif isinstance(data, str):
+            payload["text"] = data[:400]
+        await _mirror_conversation(CONVERSATION_HUB, "subagent_progress", payload)
+
     try:
         child_req = ExecuteRequest(
             input=prompt,
             session_id=child_id,
-            cwd=req.cwd,
+            cwd=child_cwd,
             # O subagente herda o projeto (escopo de memória) do chat pai.
             project=req.project,
             lang=req.lang,
@@ -3946,20 +4401,45 @@ async def _run_subagent_job(
             stream=False,
             source=req.source,
             max_steps=req.max_steps,
-            model=req.model,
+            model=model or req.model,
         )
-        _steps, final, _ = await _run_tool_loop(child_req, eid, child_id, on_event=None)
+        _steps, final, _ = await _run_tool_loop(
+            child_req, eid, child_id, on_event=on_child_event,
+        )
+        # O filho deixa o trabalho como arquivos não rastreados: sem commit,
+        # `git merge` responde "Already up to date" e o pai perde a mudança.
+        # Commitar aqui torna o merge_hint do resumo verdadeiro.
+        if worktree is not None:
+            try:
+                wt = _worktree_mod()
+                client = getattr(state, "process_manager_client", None)
+                await wt.commit_all(
+                    client, worktree, f"subagent {child_id}: {job_id}"
+                )
+            except Exception as exc:
+                log.warning(f"[subagent] commit no worktree falhou: {exc}")
+        summary = await _subagent_summary(child_id, worktree)
         if jobs is not None:
             jobs.update(job_id, "completed")
         _append_subagent_notification(
             parent_id, child_id, job_id, "completed",
-            final or "(subagent finished without a textual answer)",
+            (final or "(subagent finished without a textual answer)")
+            + "\n\n" + _format_subagent_summary(summary),
         )
+        await _mirror_conversation(CONVERSATION_HUB, "subagent_progress", {
+            "parent_id": parent_id, "child_id": child_id, "job_id": job_id,
+            "event": "finished", "success": True,
+            "summary": _format_subagent_summary(summary),
+        })
         log.info(f"[subagent] {child_id} concluído (job={job_id})")
     except asyncio.CancelledError:
         if jobs is not None:
             jobs.update(job_id, "cancelled", "subagent cancelled")
         _append_subagent_notification(parent_id, child_id, job_id, "cancelled", "Subagent cancelled.")
+        await _mirror_conversation(CONVERSATION_HUB, "subagent_progress", {
+            "parent_id": parent_id, "child_id": child_id, "job_id": job_id,
+            "event": "cancelled", "success": False,
+        })
         raise
     except Exception as e:
         if jobs is not None:
@@ -3968,6 +4448,11 @@ async def _run_subagent_job(
             parent_id, child_id, job_id, "failed",
             f"{type(e).__name__}: {e}",
         )
+        await _mirror_conversation(CONVERSATION_HUB, "subagent_progress", {
+            "parent_id": parent_id, "child_id": child_id, "job_id": job_id,
+            "event": "failed", "success": False,
+            "text": f"{type(e).__name__}: {e}",
+        })
         log.warning(f"[subagent] {child_id} falhou: {type(e).__name__}: {e}")
     finally:
         _SUBAGENT_CHILDREN.discard(child_id)
@@ -3995,6 +4480,14 @@ async def _tool_subagent(args: dict, req: ExecuteRequest, sid: str = ""):
             f"(limit {SUBAGENT_MAX_CONCURRENT}). Wait for one to finish."
         )
     description = str(args.get("description") or "").strip() or prompt[:60]
+    # `model` era declarado no schema e ignorado: o filho herdava sempre o
+    # modelo do pai. Agora o override vale de verdade (vazio = herda).
+    child_model = str(args.get("model") or "").strip() or req.model
+    # `agent` também era decorativo: vira o papel declarado do filho, injetado
+    # como primeira linha do prompt (o filho não tem persona própria).
+    agent_role = str(args.get("agent") or "").strip()
+    if agent_role:
+        prompt = f"[Papel: {agent_role}]\n\n{prompt}"
     requested = str(args.get("sessionID") or "").strip()
     if requested:
         child = store.get(requested)
@@ -4014,6 +4507,30 @@ async def _tool_subagent(args: dict, req: ExecuteRequest, sid: str = ""):
             parent_id=parent_id,
             title=description[:80],
         )
+    # Isolamento por worktree: cada filho que vai escrever código ganha uma
+    # cópia própria numa branch própria, senão dois filhos no mesmo repo
+    # sobrescrevem um ao outro. `isolate` aceita "auto" (padrão: isola quando
+    # o cwd é um repositório git), "on" (falha se não der) e "off".
+    isolate = str(args.get("isolate") or "auto").strip().lower()
+    tree = None
+    if isolate != "off":
+        wt = _worktree_mod()
+        client = getattr(state, "process_manager_client", None)
+        try:
+            if client is None:
+                raise RuntimeError("process_manager_client is None")
+            log.info(f"[subagent] isolate={isolate} cwd={req.cwd!r}")
+            if await wt.is_supported(client, req.cwd):
+                tree = await wt.create(client, req.cwd, description)
+            elif isolate == "on":
+                return (
+                    f"ERROR: isolate=on but {req.cwd!r} is not a git repository."
+                )
+        except Exception as exc:
+            if isolate == "on":
+                return f"ERROR: could not create worktree: {exc}"
+            # auto + falha: segue sem isolamento, mas avisa no retorno.
+            tree = None
     job_id = jobs.create(
         parent_id=parent_id,
         child_id=child_id,
@@ -4021,7 +4538,12 @@ async def _tool_subagent(args: dict, req: ExecuteRequest, sid: str = ""):
         description=description,
     )
     _metric_inc("subagent_jobs_total")
-    task = asyncio.create_task(_run_subagent_job(parent_id, child_id, prompt, req, job_id))
+    task = asyncio.create_task(
+        _run_subagent_job(
+            parent_id, child_id, prompt, req, job_id,
+            model=child_model, worktree=tree,
+        )
+    )
     _SUBAGENT_TASKS.add(task)
     _SUBAGENT_CHILD_TASKS[child_id] = task
 
@@ -4037,10 +4559,111 @@ async def _tool_subagent(args: dict, req: ExecuteRequest, sid: str = ""):
         "DO NOT sleep, poll, or duplicate its work; continue with non-overlapping tasks "
         "or end your response."
     )
-    return json.dumps(
-        {"sessionID": child_id, "status": "running", "jobID": job_id, "output": output},
-        ensure_ascii=False,
-    )
+    payload: dict[str, Any] = {
+        "sessionID": child_id, "status": "running", "jobID": job_id, "output": output,
+    }
+    if tree is not None:
+        # O pai precisa saber ONDE o filho trabalhou para inspecionar o diff.
+        payload["worktree"] = tree.as_dict()
+        payload["output"] += (
+            f" Isolated in worktree {tree.path} on branch {tree.branch}; "
+            "the summary will carry the diff and the merge command."
+        )
+    return json.dumps(payload, ensure_ascii=False)
+
+
+async def _tool_subagent_status(args: dict, req: ExecuteRequest, sid: str = "") -> Any:
+    """Tool nativa: estado de um subagente (job + últimos passos do filho).
+
+    Aceita `sessionID` (o que a tool `subagent` devolve) ou `jobID`. Sem
+    argumento, lista os subagentes do chat atual. É o que permite responder
+    "e aí, terminou?" sem esperar a notificação.
+    """
+    if not SUBAGENTS_ENABLED:
+        return "ERROR: subagents are disabled (AVA_SUBAGENTS=0)."
+    jobs = _job_store()
+    store = _session_store()
+    if jobs is None or store is None:
+        return "ERROR: session store is unavailable; cannot read subagent status."
+    child_id = str(args.get("sessionID") or "").strip()
+    job_id = str(args.get("jobID") or "").strip()
+    try:
+        limit = max(1, min(int(args.get("steps") or 5), 20))
+    except (TypeError, ValueError):
+        limit = 5
+
+    job: Optional[dict[str, Any]] = None
+    if job_id:
+        job = jobs.get(job_id)
+    elif child_id:
+        job = jobs.find_by_child(child_id)
+    if job is None and not child_id and not job_id:
+        rows = jobs.list(parent_id=sid, limit=20) if sid else []
+        if not rows:
+            return "Nenhum subagente registrado neste chat."
+        return json.dumps({"jobs": [
+            {
+                k: row.get(k) for k in (
+                    "id", "child_id", "status", "description",
+                    "time_created", "time_updated", "error",
+                )
+            }
+            for row in rows
+        ]}, ensure_ascii=False, default=str)
+    if job is None:
+        return f"ERROR: no subagent job found for {job_id or child_id}."
+    if sid and job.get("parent_id") != sid:
+        return "ERROR: that subagent belongs to another chat."
+
+    child_id = str(job.get("child_id") or child_id)
+    running = _SUBAGENT_CHILD_TASKS.get(child_id)
+    alive = running is not None and not running.done()
+    payload: dict[str, Any] = {
+        "job_id": job.get("id"),
+        "sessionID": child_id,
+        "status": job.get("status"),
+        "description": job.get("description"),
+        "running": alive,
+        "error": job.get("error"),
+        "started_at": job.get("time_created"),
+        "updated_at": job.get("time_updated"),
+    }
+    # Últimos passos: as tool calls mais recentes do filho, que é o que
+    # responde "em que ele está agora" sem abrir o transcript inteiro.
+    steps: list[dict[str, Any]] = []
+    try:
+        for entry in reversed(store.entries(child_id)):
+            message = entry.get("message") or {}
+            for call in reversed(message.get("tool_calls") or []):
+                fn = call.get("function") or {}
+                steps.append({
+                    "tool": fn.get("name"),
+                    "arguments": _redact_tool_args(
+                        json.loads(fn["arguments"])
+                        if isinstance(fn.get("arguments"), str)
+                        and fn["arguments"].strip().startswith("{")
+                        else {},
+                    ),
+                })
+                if len(steps) >= limit:
+                    break
+            if len(steps) >= limit:
+                break
+    except Exception:
+        pass
+    steps.reverse()
+    payload["recent_tools"] = steps
+    last = None
+    try:
+        last = store.last_message(child_id)
+    except Exception:
+        last = None
+    if last and last.get("role") == "assistant":
+        text = last.get("content")
+        if isinstance(text, str) and text.strip():
+            payload["last_text"] = text.strip()[:1200]
+    payload["summary"] = await _subagent_summary(child_id)
+    return json.dumps(payload, ensure_ascii=False, default=str)
 
 
 # name -> (description, [(field, type, required)], async executor)
@@ -4056,7 +4679,12 @@ TOOLS: dict[str, dict[str, Any]] = {
             "message when it goes idle. Use it for long, independent work (builds, "
             "research, multi-step file tasks) and keep working on non-overlapping tasks. "
             "Do not poll, sleep, or duplicate its work. Pass `sessionID` to send a "
-            "follow-up to a finished subagent."
+            "follow-up to a finished subagent. Optional: `model` overrides the "
+            "child's model (e.g. a cheaper one for mechanical work) and `agent` "
+            "declares its role in one line. `isolate` controls the git worktree: "
+            "\"auto\" (default) isolates when the cwd is a git repo, \"on\" requires "
+            "it, \"off\" shares the parent's directory. Use `subagent_status` to "
+            "check on it."
         ),
         "fields": [
             ("description", "string", True),
@@ -4064,8 +4692,24 @@ TOOLS: dict[str, dict[str, Any]] = {
             ("agent", "string", False),
             ("model", "string", False),
             ("sessionID", "string", False),
+            ("isolate", "string", False),
         ],
         "executor": _tool_subagent,
+    },
+    "subagent_status": {
+        "description": (
+            "Check a subagent's state without waiting for its notification: job "
+            "status, whether it is still running, the last tool calls it made, "
+            "the files it wrote and its token cost. Pass `sessionID` (returned by "
+            "`subagent`) or `jobID`; with neither, lists this chat's subagents. "
+            "Use it when the user asks how a delegated task is going."
+        ),
+        "fields": [
+            ("sessionID", "string", False),
+            ("jobID", "string", False),
+            ("steps", "integer", False),
+        ],
+        "executor": _tool_subagent_status,
     },
     "skill": {
         "description": (
@@ -4171,7 +4815,7 @@ TOOLS: dict[str, dict[str, Any]] = {
 # que embute as definições na chat template do modelo.
 # ══════════════════════════════════════════════════════════════════════════════
 
-_JSON_SCHEMA_TYPES = {"string": "string", "number": "number"}
+_JSON_SCHEMA_TYPES = {"string": "string", "number": "number", "integer": "integer"}
 
 # Detecção de MIME, normalização de anexos e marcador de imagem da tool
 # `view_image` vivem em Modules/attachments.py (stdlib-only, testável fora do
@@ -5683,9 +6327,13 @@ def _tools_system_prompt(think_instruction: Optional[str] = None, lang_hint: Opt
         *([
             "<subagents>",
             "Subagents run in the background. When you start one, keep working on",
-            "non-overlapping tasks or end your response; do not sleep, poll, or ask",
-            "the subagent for status. You will receive a <subagent> message when it",
-            "finishes. Use a follow-up with the same sessionID only after that message.",
+            "non-overlapping tasks or end your response; do not sleep or poll. You",
+            "will receive a <subagent> message when it finishes, with the files it",
+            "touched and its cost. Use a follow-up with the same sessionID only",
+            "after that message.",
+            "When the user asks how a delegated task is going, call",
+            "`subagent_status` (sessionID or jobID) instead of guessing — it",
+            "returns the job state, the last tool calls and the files written.",
             "For long shell commands, use the executor's background/start_process tool",
             "when available and do not poll for completion.",
             "</subagents>",
@@ -5712,6 +6360,30 @@ def _tools_system_prompt(think_instruction: Optional[str] = None, lang_hint: Opt
         "current task, follow it. When a skill playbook conflicts with generic thinking",
         "instructions in this prompt, the playbook wins.",
         "</tools>",
+        "",
+        "<learning>",
+        "When a task needs a process you do not know, are unsure about, or cannot execute",
+        "correctly — an unfamiliar tool, file format, protocol, API, or a real-world procedure",
+        "— do not improvise from vague memory. Search the web for authoritative articles or",
+        "official documentation first, read enough to state the steps concretely, and follow",
+        "them. Say which source you used.",
+        "If that procedure is reusable and non-obvious, save it as a skill with skill_create:",
+        "the description must state what it does and when to use it, and the body must hold the",
+        "verified steps, the pitfalls and how to check the result. Call skill_list first so you",
+        "extend or replace an existing skill instead of duplicating it.",
+        "Verify before you write: run the procedure once, end to end, and confirm the result",
+        "yourself (the command exits 0, the file exists, the page loads, the value matches).",
+        "A skill written from reading alone is a guess — only record steps you actually",
+        "executed and saw work, and say in the body how to check the outcome.",
+        "Do not create a skill for a one-off task, for something already covered by an installed",
+        "skill, or from a single unverified source: a skill that encodes a wrong step is worse",
+        "than no skill, because it will be trusted next time. Cross-check at least two",
+        "independent sources before writing one, and tell the user which skill you created.",
+        "Skills are editable, not write-once: to fix, extend or correct an existing playbook use",
+        "skill_update (partial edit — only the fields you send change, the name stays). Prefer",
+        "updating a skill that is close over creating a near-duplicate, and update it whenever",
+        "you find a step that is wrong or outdated while following it.",
+        "</learning>",
         "",
         "<memory>",
         "Before asking the user something they may have told you already, check memory. Save",
@@ -5929,7 +6601,9 @@ def _build_agent_skills_query(user_input: str, st_turns: Optional[list[dict]] = 
 # ══════════════════════════════════════════════════════════════════════════════
 
 async def _run_tool_loop(req: ExecuteRequest, eid: str, sid: str,
-                          on_event=None) -> tuple[list[StepResult], str, list[dict]]:
+                          on_event=None,
+                          resume: Optional[dict[str, Any]] = None
+                          ) -> tuple[list[StepResult], str, list[dict]]:
     """Turno serializado por sessão e limitado por um semáforo global.
 
     - `_session_lock`: um turno por chat por vez (histórico não intercala).
@@ -5942,13 +6616,16 @@ async def _run_tool_loop(req: ExecuteRequest, eid: str, sid: str,
         async with _TURN_SEMAPHORE:
             _open_turn(project)
             try:
-                return await _run_tool_loop_unlocked(req, eid, sid, on_event=on_event)
+                return await _run_tool_loop_unlocked(req, eid, sid, on_event=on_event,
+                                                     resume=resume)
             finally:
                 _close_turn(project)
 
 
 async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
-                                  on_event=None) -> tuple[list[StepResult], str, list[dict]]:
+                                  on_event=None,
+                                  resume: Optional[dict[str, Any]] = None
+                                  ) -> tuple[list[StepResult], str, list[dict]]:
     """
     Fluxo (tool-calling nativo via Jinja):
       1. LLM recebe o histórico + a lista `tools` (formato OpenAI). O servidor
@@ -5985,6 +6662,9 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
     # Cria a sessão antes de qualquer mensagem. A leitura ainda é do ST antigo;
     # o store só grava, para validarmos a migração sem risco.
     _session_ensure(sid, req, active_project)
+    # Persona usada neste turno vai para o histórico: se uma reinstalação
+    # sobrescrever resource/persona.json, o boot recupera daqui.
+    _record_persona_usage(sid)
 
     # ── A: Recall de memória em background ──────────────────────────────────
     # Dispara JÁ, em paralelo com a descoberta de tools — o custo do recall
@@ -6281,37 +6961,78 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
     # Com o session store, `st_turns` já vem como mensagens completas
     # (user/assistant/tool) e sanitizado para o chat template. Sem ele, cai
     # no caminho legado de turnos crus do ST.
-    session_messages = list(st_turns)
-    # O turno atual é sempre representado pela mensagem abaixo. Qualquer
-    # user pendente no fim do histórico (turno interrompido ou retomado)
-    # sairia como dois user consecutivos e violaria o chat template.
-    # Exceção: notificação de subagente vira prefixo do user atual.
-    subagent_notice = None
-    if session_messages and session_messages[-1].get("role") == "user":
-        last = session_messages[-1]
-        metadata = last.get("metadata") if isinstance(last.get("metadata"), dict) else {}
-        if "subagent" in metadata:
-            subagent_notice = message_text(last.get("content")).strip()
-            session_messages.pop()
+    if resume is not None:
+        # ── Retomada do MESMO turno (self_update) ──────────────────────────
+        # O histórico já termina no resultado da tool que pediu o restart;
+        # NÃO re-adiciona a pergunta do usuário (dois user consecutivos
+        # quebrariam o chat template). A leitura precisa manter os tools
+        # finais — o recorte normal os descarta.
+        recovered = _session_history(sid, keep_trailing_tools=True, mode=context_mode) or []
+        if recovered:
+            _last = recovered[-1]
+            # Processo caiu antes de persistir o resultado da tool: fecha as
+            # chamadas pendentes com um erro sintético (persistido) para o
+            # histórico continuar válido para o chat template.
+            if _last.get("role") == "assistant" and _last.get("tool_calls"):
+                for _call in _last.get("tool_calls") or []:
+                    _cid = str((_call or {}).get("id") or "")
+                    _msg = {"role": "tool", "tool_call_id": _cid,
+                            "content": "ERROR: tool interrupted by restart"}
+                    _session_append(sid, _msg)
+                    recovered.append(_msg)
+        if not recovered or recovered[-1].get("role") != "tool":
+            # Sem um ponto de retomada utilizável, cai para o fluxo normal.
+            log.warning(
+                f"[{eid[:8]}] resume sem trailing tool — tratando como turno novo"
+            )
+            history = [{"role": "system", "content": system_prompt},
+                       *recovered,
+                       {"role": "user", "content": user_content}]
+            _session_append_user(sid, user_content)
         else:
-            while session_messages and session_messages[-1].get("role") == "user":
+            # Aviso transitório no SYSTEM prompt (não persistido): orienta a
+            # continuação com o código novo e evita um segundo self_update.
+            # Não vira mensagem user — o tool result precisa poder ser seguido
+            # pelo assistant no chat template.
+            system_prompt = (system_prompt + "\n\n## Self-update resume\n"
+                             + SELF_RESUME_PROMPT)
+            history = [{"role": "system", "content": system_prompt}, *recovered]
+            log.info(
+                f"[{eid[:8]}] turno retomado após self_update "
+                f"(resume_of={(resume or {}).get('resume_of')})"
+            )
+    else:
+        session_messages = list(st_turns)
+        # O turno atual é sempre representado pela mensagem abaixo. Qualquer
+        # user pendente no fim do histórico (turno interrompido ou retomado)
+        # sairia como dois user consecutivos e violaria o chat template.
+        # Exceção: notificação de subagente vira prefixo do user atual.
+        subagent_notice = None
+        if session_messages and session_messages[-1].get("role") == "user":
+            last = session_messages[-1]
+            metadata = last.get("metadata") if isinstance(last.get("metadata"), dict) else {}
+            if "subagent" in metadata:
+                subagent_notice = message_text(last.get("content")).strip()
                 session_messages.pop()
+            else:
+                while session_messages and session_messages[-1].get("role") == "user":
+                    session_messages.pop()
 
-    if subagent_notice:
-        if isinstance(user_content, str):
-            user_content = subagent_notice + "\n\n" + user_content
-        elif isinstance(user_content, list):
-            user_content = [{"type": "text", "text": subagent_notice}, *user_content]
+        if subagent_notice:
+            if isinstance(user_content, str):
+                user_content = subagent_notice + "\n\n" + user_content
+            elif isinstance(user_content, list):
+                user_content = [{"type": "text", "text": subagent_notice}, *user_content]
 
-    history: list[dict] = [
-        {"role": "system", "content": system_prompt},
-        *session_messages,
-        {"role": "user", "content": user_content},
-    ]
-    # A mensagem do usuário (com anexos, se houver) é o primeiro fato durável
-    # do turno. O system prompt ainda não é persistido aqui — o sistema de
-    # instruções versionadas o transformará em baseline.
-    _session_append_user(sid, user_content)
+        history: list[dict] = [
+            {"role": "system", "content": system_prompt},
+            *session_messages,
+            {"role": "user", "content": user_content},
+        ]
+        # A mensagem do usuário (com anexos, se houver) é o primeiro fato durável
+        # do turno. O system prompt ainda não é persistido aqui — o sistema de
+        # instruções versionadas o transformará em baseline.
+        _session_append_user(sid, user_content)
 
     step_results: list[StepResult] = []
     final_response = ""
@@ -6627,6 +7348,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             used_mcp = False
             used_skill: Optional[str] = None
             used_mcp_names: list[str] = []
+            restart_spec: Optional[dict[str, Any]] = None
             mcp_is_error = False
             t0 = time.perf_counter()
             _metric_inc("tool_calls_total")
@@ -6659,6 +7381,10 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                                 resolved = name if name in mcp_dispatch else name.replace(".", "__", 1)
                                 if resolved in mcp_dispatch:
                                     used_mcp_names.append(resolved)
+                                if _is_self_update_tool(resolved):
+                                    # Code Mode não expõe os args aqui; o
+                                    # script usa os defaults (reload, ~/.local/opt).
+                                    restart_spec = {}
                         err = None
                     else:
                         result = None
@@ -6719,6 +7445,8 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                 result, success = None, False
                 _metric_inc("tool_failures_by_category", category)
             lat = round((time.perf_counter() - t0) * 1000, 2)
+            if success and restart_spec is None and _is_self_update_tool(tool_name):
+                restart_spec = dict(args) if isinstance(args, dict) else {}
 
             # Preview de artefato: evento próprio para a WebUI. No Code Mode
             # as chamadas MCP acontecem dentro de `execute` e são repassadas
@@ -6763,6 +7491,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                 "tool_content": _tool_message_content(result, success=success, err=err),
                 "used_mcp": used_mcp, "used_skill": used_skill,
                 "used_mcp_names": used_mcp_names,
+                "restart_spec": restart_spec,
             }
 
         applied_outcomes: list[dict[str, Any]] = []
@@ -6895,6 +7624,24 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                     }
                 _apply_outcome(out)
 
+        # ── self_update: o turno é interrompido aqui e retomado no boot ──
+        # Roda DEPOIS que todos os resultados do passo foram persistidos
+        # (role=tool). A pendência em `session_resume` garante a continuação
+        # do MESMO turno com o código novo; nada de resposta final aqui.
+        _restart = _capture_self_update(applied_outcomes, req, sid, eid, resume=resume)
+        if _restart is not None:
+            _RESTART_REQUESTS[eid] = _restart
+            log.warning(
+                f"[{eid[:8]}] self_update solicitado — interrompendo o turno "
+                f"para aplicar o código (mode={(_restart.get('spec') or {}).get('mode') or 'reload'})"
+            )
+            step_results.append(StepResult(
+                step=turn, executor="orchestrator",
+                action="self_update — reiniciando para aplicar o código",
+                success=True, result=None,
+            ))
+            return step_results, "", recall_hits
+
         # ── Anti-loop: assinatura EXATA do passo (tools + args + resultados) ──
         # Incluir o resultado distingue repetição travada de polling legítimo:
         # se a saída mudou, há progresso e a sequência zera. O hash evita
@@ -7018,9 +7765,12 @@ async def _record_tool_usage(query: str, tools_used: list[str]) -> None:
 # SSE generator para /execute
 # ══════════════════════════════════════════════════════════════════════════════
 
-async def _execute_stream_generator(req: ExecuteRequest):
+async def _execute_stream_generator(req: ExecuteRequest, *,
+                                    resume: Optional[dict[str, Any]] = None):
     t0 = time.perf_counter()
     eid = str(uuid.uuid4())
+    resumed = resume is not None
+    restart_of = (resume or {}).get("resume_of")
     # Sessão estável quando o cliente não envia uma: o ST antigo era global,
     # então "default" preserva a continuidade entre turnos/anônimos.
     sid = req.session_id or "default"
@@ -7038,14 +7788,12 @@ async def _execute_stream_generator(req: ExecuteRequest):
     # flag `tts` — o Manager usa `tts: true` para decidir se abre automaticamente
     # a tela de chat (só turnos de voz devem roubar o foco; turnos da TUI/chat
     # chegam com tts=false e NÃO abrem a janela do Manager).
-    await _mirror_conversation(CONVERSATION_HUB, "meta", {
-        "execution_id": eid, "session_id": sid,
-        "input": req.input, "source": req.source or "tui", "tts": req.tts,
-        "cwd": req.cwd,
-    })
-    yield _sse("meta", {"execution_id": eid, "session_id": sid,
-                        "input": req.input, "source": req.source or "tui",
-                        "tts": req.tts, "cwd": req.cwd})
+    _meta = {"execution_id": eid, "session_id": sid,
+             "input": req.input, "source": req.source or "tui",
+             "tts": req.tts, "cwd": req.cwd,
+             "resumed": resumed, "restart_of": restart_of}
+    await _mirror_conversation(CONVERSATION_HUB, "meta", _meta)
+    yield _sse("meta", _meta)
 
     events_queue: asyncio.Queue = asyncio.Queue(
         maxsize=int(os.environ.get("AVA_EVENTS_QUEUE_MAX", "2000"))
@@ -7076,7 +7824,8 @@ async def _execute_stream_generator(req: ExecuteRequest):
 
     async def run():
         try:
-            sr, fr, rh = await _run_tool_loop(req, eid, sid, on_event=on_event)
+            sr, fr, rh = await _run_tool_loop(req, eid, sid, on_event=on_event,
+                                              resume=resume)
             _put_event_nowait("__done__", (sr, fr, rh))
         except Exception as e:
             log.exception(f"[{eid[:8]}] erro no tool loop")
@@ -7188,6 +7937,18 @@ async def _execute_stream_generator(req: ExecuteRequest):
 
     await task
 
+    # ── self_update: avisa que o processo vai reiniciar e o turno retoma ────
+    # O evento sai ANTES do `done`: o cliente marca esta bolha como
+    # "reiniciando" (não como erro) e espera a retomada no hub.
+    _restart = _RESTART_REQUESTS.pop(eid, None)
+    if _restart is not None:
+        _restart_payload = {
+            "execution_id": eid, "session_id": sid,
+            "mode": ((_restart.get("spec") or {}).get("mode") or "reload"),
+        }
+        await _mirror_conversation(CONVERSATION_HUB, "restarting", _restart_payload)
+        yield _sse("restarting", _restart_payload)
+
     # NOTA: não há mais yield de "delta" único aqui com a resposta inteira —
     # os deltas agora chegam incrementalmente DURANTE o loop (via on_event),
     # e os paths que não passam pelo content (vision auto-finish/force_finish)
@@ -7260,6 +8021,12 @@ async def _execute_stream_generator(req: ExecuteRequest):
         "total_latency_ms": lat, "errors": errors,
         "dropped_events": dropped_events, "usage": turn_usage,
     })
+
+    if _restart is not None:
+        # Depois do `done` (o cliente já recebeu o aviso): inicia o script do
+        # host, que recria o container e mata este processo. O turno continua
+        # no boot via `_resume_pending_turns`.
+        _spawn(_fire_self_update_restart(_restart))
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -7921,6 +8688,14 @@ async def cancel_session_turn(session_id: str):
         if not t.done():
             t.cancel()
             cancelled += 1
+    # Cancelar também descarta uma retomada pendente de self_update: o
+    # usuário pediu para parar, não para continuar depois do boot.
+    store = _session_store()
+    if store is not None:
+        try:
+            store.clear_resume(session_id)
+        except Exception:
+            pass
     return {"cancelled": cancelled}
 
 
@@ -7930,6 +8705,33 @@ async def list_jobs(parent_id: Optional[str] = None, status: Optional[str] = Non
     if jobs is None:
         return {"enabled": False, "jobs": []}
     return {"enabled": True, "jobs": jobs.list(parent_id=parent_id, status=status, limit=limit)}
+
+
+@app.delete("/jobs/{job_id}")
+async def cancel_job(job_id: str):
+    """Cancela UM job em background (subagente) sem tocar no chat pai.
+
+    A task do filho vive em `_SUBAGENT_CHILD_TASKS`; cancelá-la dispara o
+    `CancelledError` em `_run_subagent_job`, que marca o job como cancelled e
+    notifica o pai. Job já terminado devolve `cancelled: false` — o cliente
+    não deve tratar isso como erro.
+    """
+    jobs = _job_store()
+    if jobs is None:
+        raise HTTPException(503, "Session store desabilitado")
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(404, f"Job não encontrado: {job_id}")
+    child_id = str(job.get("child_id") or "")
+    task = _SUBAGENT_CHILD_TASKS.get(child_id) if child_id else None
+    cancelled = False
+    if task is not None and not task.done():
+        task.cancel()
+        cancelled = True
+    elif job.get("status") == "running":
+        # Sem task viva no processo (órfão de um restart): só corrige o estado.
+        jobs.update(job_id, "cancelled", "cancelled without a live task")
+    return {"cancelled": cancelled, "job_id": job_id, "child_id": child_id or None}
 
 
 @app.post("/session/{session_id}/compact")
@@ -8044,6 +8846,9 @@ async def set_persona(req: PersonaRequest):
         _save_persona(_PERSONA)
     except Exception as e:
         raise HTTPException(500, f"Falha ao persistir persona: {e}")
+    # Registra no histórico já na troca: a persona escolhida sobrevive a uma
+    # reinstalação mesmo que nenhum turno rode antes do restart.
+    _record_persona_usage("")
     log.info(f"Persona atualizada ({len(_PERSONA)} chars) — {PERSONA_FILE}")
     return {"persona": _PERSONA}
 
@@ -8209,6 +9014,58 @@ async def create_agent_skill_route(req: SkillCreateRequest):
             "no scan); " + resp["note"]
         )
     return resp
+
+
+class SkillUpdateRequest(BaseModel):
+    """Corpo do POST /skills/update (edição parcial de uma skill existente)."""
+    name: str = Field(..., min_length=1, max_length=120)
+    description: Optional[str] = Field(None, max_length=2000)
+    content: Optional[str] = Field(None, max_length=200_000)
+    files: Optional[dict[str, str]] = None
+    remove_files: Optional[list[str]] = None
+
+
+@app.post("/skills/update")
+async def update_agent_skill_route(req: SkillUpdateRequest):
+    """Edita uma skill JÁ existente no lugar (sem apagar a pasta) e
+    re-sincroniza o índice semântico NA HORA. Atualização PARCIAL: só os
+    campos enviados mudam; o nome/slug nunca muda (é a identidade no índice
+    e no grafo). Só skills em .agents/skills-created são editáveis — as do
+    CLI `skills` (projeto, mount ro) e as globais são gerenciadas fora e
+    seriam sobrescritas no próximo `skills add`."""
+    skills_now, _ = _agent_skills_cached(rescan=True)
+    slug = slugify_skill_name(req.name)
+    if not slug:
+        raise HTTPException(400, f"nome inválido: {req.name!r}")
+    skill = next((s for s in skills_now if s.name == slug), None)
+    if skill is None:
+        raise HTTPException(404, f"skill '{slug}' não existe")
+    created_root = Path(AGENT_SKILLS_CREATED_DIR)
+    skill_dir = Path(skill.dir)
+    if skill_dir != created_root and created_root not in skill_dir.parents:
+        raise HTTPException(
+            409,
+            f"skill '{slug}' não é editável por aqui (vive em {skill_dir} — "
+            "gerenciada pelo CLI `skills` ou global). Crie uma skill própria "
+            "com outro nome ou atualize pela origem.",
+        )
+    try:
+        updated_dir = update_agent_skill(
+            skill_dir, req.description, req.content, req.files, req.remove_files,
+        )
+    except SkillCreateError as e:
+        raise HTTPException(e.status, e.detail)
+    _agent_skills_cached(rescan=True)   # cache fresco antes do sync
+    index = await _sync_agent_skills_index()
+    log.info(f"[skills] skill editada: '{slug}' em {updated_dir} "
+             f"(index: {index.get('changed', '?')})")
+    return {
+        "updated": True,
+        "name": slug,
+        "dir": str(updated_dir),
+        "indexed": bool(index.get("changed")),
+        "note": "alteração vale na próxima pergunta (seleção semântica)",
+    }
 
 
 # ── NEW: Projetos (escopos de memória) — aba /projects da TUI ─────────────────

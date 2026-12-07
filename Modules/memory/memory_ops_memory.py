@@ -39,6 +39,7 @@ from memory_config import (
     AUTO_LINK_MIN_CROSS,
     AUTO_LINK_TOP_K,
     BLOCK_MIN_SCORE,
+    CROSS_SCOPE_RECALL,
     BLOCK_SEED_WEIGHT,
     BLOCK_TOP_K,
     MEMORY_BLOCKS_ENABLED,
@@ -64,10 +65,9 @@ from memory_config import (
     UPDATE_SIM_THRESHOLD,
     VS_MIN_SCORE,
     block_node_id,
+    decode_ref,
     encode_ref,
-    is_general_ref,
     log,
-    ref_real_id,
 )
 from memory_models import (
     BlockMember,
@@ -111,7 +111,7 @@ from memory_search import (
     _split_query_segments,
     lt_views,
 )
-from memory_state import state, scoped_scope
+from memory_state import ensure_all_scopes, state, scoped_scope
 
 # ── POST /write ────────────────────────────────────────────────────────────────
 
@@ -126,6 +126,22 @@ from memory_state import state, scoped_scope
 # inteiro (cada tipo de memória tem o seu).
 _lt_write_lock = asyncio.Lock()
 _st_write_lock = asyncio.Lock()
+
+
+async def _write_views(include_general: bool = True) -> list:
+    """Views usadas pelo dedup/update da escrita.
+
+    Com `AVA_MEMORY_CROSS_SCOPE=1` (default) o dedup cruza TODOS os escopos.
+    Com a flag desligada, volta ao isolamento antigo: criação olha só o escopo
+    ativo; update por id crua ainda pode cair no geral (comportamento prévio).
+    """
+    views = await lt_views(open_missing=False)
+    if CROSS_SCOPE_RECALL:
+        return views
+    allowed = {state.active_scope}
+    if include_general:
+        allowed.add(GENERAL_SCOPE)
+    return [v for v in views if v.name in allowed]
 
 
 async def _auto_link_task(new_id: int, embedding, text: str,
@@ -287,28 +303,34 @@ async def _store_long_term_text(
     if action == "update":
         async with _lt_write_lock:
             target_id = memory_id
+            owner_scope: Optional[str] = None
             # Escopo dono do alvo (default: escopo ativo)
             target_db, target_index = state.lt_db, state.lt_index
-            if target_id is not None and is_general_ref(target_id):
-                # Id COMPOSTA (leitura mesclada) → alvo no escopo geral.
-                gen = state.scopes.get(GENERAL_SCOPE)
-                if gen is None:
-                    return False, "update_target_not_found", None, None
-                target_id = ref_real_id(target_id)
-                target_db, target_index = gen.lt_db, gen.lt_index
-            elif target_id is not None:
-                # Id CRUA: se não existe no escopo ativo, sonda o geral — o
-                # update de um nó existente mantém o nó no dono original
-                # (arestas/permanência no grafo certo), sem criar cópia no
-                # escopo ativo.
-                row = await loop.run_in_executor(None, state.lt_db.get_by_id, target_id)
-                if row is None:
-                    gen = state.scopes.get(GENERAL_SCOPE)
-                    grow = await loop.run_in_executor(
-                        None, gen.lt_db.get_by_id, target_id
-                    ) if gen is not None else None
-                    if grow is not None:
-                        target_db, target_index = gen.lt_db, gen.lt_index
+            if target_id is not None:
+                # Id COMPOSTA → o dono pode ser o geral ou OUTRO projeto
+                # (leitura agregada). O update acontece no DB original.
+                decoded_scope, real_id = decode_ref(target_id)
+                if decoded_scope is not None:
+                    owner = state.scopes.get(decoded_scope)
+                    if owner is None:
+                        return False, "update_target_not_found", None, None
+                    target_id = real_id
+                    owner_scope = decoded_scope
+                    target_db, target_index = owner.lt_db, owner.lt_index
+                else:
+                    # Id CRUA (ou faixa composta de dono desconhecido): procura
+                    # no escopo ativo e nos demais abertos — o update mantém o
+                    # nó no dono original (arestas/permanência no grafo certo).
+                    views = await _write_views(include_general=True)
+                    found = None
+                    for v in views:
+                        if await loop.run_in_executor(None, v.db.get_by_id, real_id) is not None:
+                            found = v
+                            break
+                    if found is not None:
+                        target_id = real_id
+                        owner_scope = found.name
+                        target_db, target_index = found.db, found.index
             if target_id is None:
                 # Sem memory_id explícito: acha a memória de LT mais
                 # parecida semanticamente e usa ela como alvo, desde que
@@ -321,23 +343,28 @@ async def _store_long_term_text(
                 # não sofre do mesmo problema de anisotropia (ver
                 # RERANK_UPDATE_SCORE / comentário perto de UPDATE_SIM_THRESHOLD).
                 #
-                # Busca SÓ no escopo ativo (escrita não vira update no geral
-                # por semelhança — isso seria criação disfarçada fora do
-                # escopo ativo).
+                # A busca cruza escopos: um fato já existente em outro
+                # projeto é atualizado lá em vez de duplicado aqui.
                 embedding = await state.embed_engine.embed_passage_one(text)
-                hits = state.lt_index.search(embedding, top_k=1)
-                if hits and hits[0][1] >= UPDATE_SIM_THRESHOLD:
-                    candidate_id, candidate_sim = hits[0]
-                    candidate_row = state.lt_db.get_by_id(candidate_id)
+                views = await _write_views(include_general=False)
+                best_sim, best_view, best_id = 0.0, None, None
+                for v in views:
+                    hits = v.index.search(embedding, top_k=1)
+                    if hits and hits[0][1] > best_sim:
+                        best_sim, best_view, best_id = hits[0][1], v, hits[0][0]
+                if best_view is not None and best_sim >= UPDATE_SIM_THRESHOLD:
+                    candidate_row = best_view.db.get_by_id(best_id)
                     if candidate_row is not None:
                         cross_score = await state.rerank_engine.score_one(text, candidate_row["text"])
                         if cross_score >= RERANK_UPDATE_SCORE:
-                            target_id = candidate_id
+                            target_id = best_id
+                            owner_scope = best_view.name
+                            target_db, target_index = best_view.db, best_view.index
                         else:
                             log.info(
-                                f"update sem memory_id: bi-encoder achou candidata #{candidate_id} "
-                                f"(cosine={candidate_sim:.3f}) mas reranker discordou "
-                                f"(cross_score={cross_score:.3f} < {RERANK_UPDATE_SCORE}) — ignorando"
+                                f"update sem memory_id: bi-encoder achou candidata #{best_id} "
+                                f"em '{best_view.name}' (cosine={best_sim:.3f}) mas reranker "
+                                f"discordou (cross_score={cross_score:.3f} < {RERANK_UPDATE_SCORE}) — ignorando"
                             )
 
             if target_id is None:
@@ -379,25 +406,40 @@ async def _store_long_term_text(
                 )
 
         # Id de RESPOSTA: cru p/ callers internos (cards/conceitos guardam id
-        # crua) ou quando o alvo é do próprio escopo ativo; composta quando o
-        # alvo é do geral e o caller é externo com projeto ativo.
+        # crua) e quando o alvo é do próprio escopo ativo; composto quando o
+        # alvo vive em outro escopo/projeto.
         out_id = target_id
-        if not internal and target_db is not state.lt_db:
-            out_id = encode_ref(GENERAL_SCOPE, target_id)
-        owner = "ativo" if target_db is state.lt_db else GENERAL_SCOPE
-        log.info(f"LT #{target_id} atualizada [{owner}]: {text[:60]}")
+        if not internal and owner_scope is not None and owner_scope != state.active_scope:
+            out_id = encode_ref(owner_scope, target_id)
+        log.info(f"LT #{target_id} atualizada [{owner_scope or state.active_scope}]: {text[:60]}")
         return True, "updated", out_id, None
 
 
     # ── Fluxo normal de criação ─────────────────────────────────────────
     async with _lt_write_lock:
-        if state.lt_db.exists_exact(text):
-            return False, "duplicate_exact", None, None
+        active_scope = state.active_scope
+        views = await _write_views(include_general=False)
+
+        # Dedup EXATA também cruza escopos: um fato já conhecido em outro
+        # projeto não vira cópia aqui — a memória é uma só e continua visível
+        # de todos os lados.
+        for v in views:
+            if v.db.exists_exact(text):
+                if v.name != active_scope:
+                    log.info(
+                        f"LT: duplicata exata encontrada no escopo '{v.name}' "
+                        f"(escrita em '{active_scope}' ignorada): {text[:60]}"
+                    )
+                return False, "duplicate_exact", None, None
 
         embedding = await state.embed_engine.embed_passage_one(text)
 
-        hits = state.lt_index.search(embedding, top_k=1)
-        max_sim, nearest_id = (hits[0][1], hits[0][0]) if hits else (0.0, None)
+        # Candidata mais próxima ENTRE TODOS OS ESCOPOS (bi-encoder = recall).
+        max_sim, nearest_id, nearest_view = 0.0, None, None
+        for v in views:
+            hits = v.index.search(embedding, top_k=1)
+            if hits and hits[0][1] > max_sim:
+                max_sim, nearest_id, nearest_view = hits[0][1], hits[0][0], v
 
         # ── Bi-encoder = recall (achar candidato), reranker = decisão ────────
         # Só vale a pena checar o cross-encoder se existe um candidato
@@ -405,7 +447,7 @@ async def _store_long_term_text(
         # perto do piso de ruído do modelo, então é claramente um fato novo
         # e pulamos a chamada extra de rerank (mais rápido).
         if not allow_near and max_sim >= UPDATE_SIM_THRESHOLD and nearest_id is not None:
-            candidate_row = state.lt_db.get_by_id(nearest_id)
+            candidate_row = nearest_view.db.get_by_id(nearest_id)
             cross_score = None
             if candidate_row is not None:
                 cross_score = await state.rerank_engine.score_one(text, candidate_row["text"])
@@ -414,8 +456,11 @@ async def _store_long_term_text(
                 return False, f"duplicate_semantic:{max_sim:.3f}:rerank={cross_score:.3f}", None, None
 
             if cross_score is not None and cross_score >= RERANK_UPDATE_SCORE:
+                cand_id = candidate_row["id"]
+                if nearest_view.name != active_scope:
+                    cand_id = encode_ref(nearest_view.name, cand_id)
                 candidate = {
-                    "id":    candidate_row["id"],
+                    "id":    cand_id,
                     "text":  candidate_row["text"],
                     "score": round(max_sim, 4),
                     "rerank_score": round(cross_score, 4),
@@ -427,7 +472,7 @@ async def _store_long_term_text(
             # fato novo mesmo com cosine alto.
             if cross_score is not None:
                 log.info(
-                    f"LT: candidato #{nearest_id} descartado pelo reranker "
+                    f"LT: candidato #{nearest_id} ({nearest_view.name}) descartado pelo reranker "
                     f"(cosine={max_sim:.3f} mas cross_score={cross_score:.3f} < {RERANK_UPDATE_SCORE}) "
                     f"— gravando como fato novo: {text[:60]}"
                 )
@@ -471,17 +516,21 @@ async def _link_new_memory(new_id: int, target_id: int, link_type: str) -> None:
     Direção: updates = nova → antiga; temporal_precedence = `target_id` (veio
     antes) → nova; contradicts/co_activation são simétricas.
 
-    NEW (projetos): arestas nunca cruzam escopos — `target_id` composto
-    (memória do geral referenciada num /write feito com projeto ativo) é
-    recusado com warning (a memória nova está no escopo ativo)."""
+    NEW (projetos): o alvo pode estar em qualquer escopo (id composta). A
+    memória nova vive no escopo ativo; arestas continuam sendo dentro de um
+    grafo, então um alvo em OUTRO projeto é registrado só como aviso — a
+    recuperação cruzada já acontece pela busca agregada."""
     loop = asyncio.get_event_loop()
     try:
-        if is_general_ref(target_id):
+        owner_scope, real_target = decode_ref(target_id)
+        if owner_scope is not None and owner_scope != state.active_scope:
             log.warning(
-                f"link_to #{target_id} é do escopo GERAL (id composta) — arestas "
-                f"nunca cruzam escopos; ligação ignorada"
+                f"link_to #{target_id} pertence ao escopo '{owner_scope}' — aresta "
+                f"{link_type} não criada no grafo de '{state.active_scope}' "
+                f"(memórias continuam recuperáveis pelos dois projetos)"
             )
             return
+        target_id = real_target
         if await loop.run_in_executor(None, state.lt_db.get_by_id, target_id) is None:
             log.warning(f"link_to #{target_id} não existe — aresta {link_type} não criada")
             return
@@ -532,29 +581,28 @@ async def _link_memory_to_person(memory_id: int, person_id: int) -> None:
             )
             edge_db = state.lt_db   # nó criado agora, no escopo ativo
         else:
-            # Sonda o dono do nó de identidade: escopo ativo primeiro, geral
-            # depois (ids de cards são cruas — vêm do banco de pessoas).
-            if await loop.run_in_executor(None, state.lt_db.get_by_id, identity_id) is not None:
-                edge_db = state.lt_db
-            else:
-                gen = state.scopes.get(GENERAL_SCOPE)
-                if gen is not None and await loop.run_in_executor(
-                    None, gen.lt_db.get_by_id, identity_id
-                ) is not None:
-                    if state.active_scope == GENERAL_SCOPE:
-                        edge_db = gen.lt_db
+            # Sonda o dono do nó de identidade em TODOS os escopos abertos
+            # (ids de cards são cruas — vêm do banco de pessoas). A aresta só
+            # pode nascer no grafo do escopo ativo, onde a memória nova vive.
+            edge_db = None
+            for sc in state.scopes.values():
+                if await loop.run_in_executor(None, sc.lt_db.get_by_id, identity_id) is not None:
+                    if sc.lt_db is state.lt_db:
+                        edge_db = sc.lt_db
                     else:
                         log.warning(
                             f"people: nó de identidade #{identity_id} do card #{person_id} está "
-                            f"no escopo GERAL — aresta não criada (arestas nunca cruzam escopos)"
+                            f"no escopo '{sc.name}' — aresta não criada no grafo ativo "
+                            f"(memória continua recuperável entre projetos)"
                         )
                         return
-                else:
-                    log.warning(
-                        f"people: nó de identidade #{identity_id} do card #{person_id} não "
-                        f"encontrado em nenhum escopo — memória gravada sem vínculo"
-                    )
-                    return
+                    break
+            if edge_db is None:
+                log.warning(
+                    f"people: nó de identidade #{identity_id} do card #{person_id} não "
+                    f"encontrado em nenhum escopo — memória gravada sem vínculo"
+                )
+                return
         await loop.run_in_executor(
             None, edge_db.upsert_edge, memory_id, identity_id,
             EDGE_LEARNING_RATE, time.time(), EDGE_CO_ACTIVATION,
@@ -631,6 +679,9 @@ async def _process_write_request(req: WriteRequest) -> WriteResponse:
 async def write_memory(req: WriteRequest):
     # NEW (multi-chat): a escrita resolve os artefatos pelo escopo ativo;
     # `scoped_scope` troca o ponteiro só durante a requisição (e restaura).
+    # Abre todos os escopos ANTES do lock (scoped_scope o segura a requisição
+    # inteira) para o dedup/update cruzar projetos.
+    await ensure_all_scopes()
     async with scoped_scope(req.scope):
         return await _process_write_request(req)
 
@@ -649,6 +700,7 @@ async def write_memory_batch(req: WriteBatchRequest):
     batch_scope = req.scope
     if not batch_scope:
         batch_scope = next((it.scope for it in req.items if it.scope), None)
+    await ensure_all_scopes()
     async with scoped_scope(batch_scope):
         results: list[WriteResponse] = []
         loop = asyncio.get_event_loop()
@@ -659,19 +711,19 @@ async def write_memory_batch(req: WriteBatchRequest):
             resp = await _process_write_request(item)
             results.append(resp)
             # ── NEW: batch sequencial → aresta temporal_precedence (anterior → seguinte)
-            # NEW (projetos): aresta só quando AMBAS as ids são do MESMO escopo —
-            # ids compostas (offset) indicam memória do geral (update em modo
-            # projeto); arestas nunca cruzam escopos.
+            # NEW (projetos): aresta só quando AMBAS as memórias vivem no MESMO
+            # escopo (o grafo é por escopo). Ids compostas de outro projeto
+            # indicam update fora do escopo ativo — sem aresta.
             if (req.sequential and not req.dry_run and not item.dry_run
                     and resp.stored and resp.memory_id is not None):
-                if (
-                    prev_id is not None and prev_id != resp.memory_id
-                    and not is_general_ref(prev_id) and not is_general_ref(resp.memory_id)
-                ):
-                    await loop.run_in_executor(
-                        None, state.lt_db.upsert_edge, prev_id, resp.memory_id,
-                        EDGE_LEARNING_RATE, time.time(), EDGE_TEMPORAL,
-                    )
+                if prev_id is not None and prev_id != resp.memory_id:
+                    prev_scope = decode_ref(prev_id)[0] or state.active_scope
+                    cur_scope = decode_ref(resp.memory_id)[0] or state.active_scope
+                    if prev_scope == cur_scope == state.active_scope:
+                        await loop.run_in_executor(
+                            None, state.lt_db.upsert_edge, prev_id, resp.memory_id,
+                            EDGE_LEARNING_RATE, time.time(), EDGE_TEMPORAL,
+                        )
                 prev_id = resp.memory_id
         stored_count = sum(1 for r in results if r.stored)
         log.info(f"write_batch: {stored_count}/{len(results)} memórias gravadas")
@@ -771,13 +823,13 @@ async def read_short_term(req: ReadSTRequest):
 async def read_memory(req: ReadRequest):
     """Leitura mesclada — pipeline completo do /read.
 
-    NEW (projetos): `lt_views()` devolve o escopo ATIVO primeiro e, com um
-    projeto ativo, o GERAL ao final (leitura mesclada). Cada estágio roda
-    POR VIEW com os MESMOS embeddings (calculados uma vez — sem custo extra
-    de ONNX): busca LT estratégica, PPR, VS, IF. ST é global (busca única).
-    Entradas do escopo geral saem com id composta (offset +10^12) e tag
-    `scope` — escrita/update resolve de volta (ref_real_id). Com escopo
-    geral ativo há uma view só e o comportamento é idêntico ao de antes.
+    NEW (projetos): `lt_views()` devolve o escopo pedido primeiro e depois
+    TODOS os demais escopos conhecidos (geral + outros projetos) — projetos
+    são marcadores de grupo, não fronteiras. Cada estágio roda POR VIEW com
+    os MESMOS embeddings (calculados uma vez — sem custo extra de ONNX):
+    busca LT estratégica, PPR, VS, IF. ST é global (busca única). Toda view
+    não-primária sai com id composta (faixa do escopo) e tag `scope` —
+    escrita/update decodifica de volta para o DB dono (decode_ref).
     """
     query = req.query.strip()
     if not query:
@@ -786,7 +838,7 @@ async def read_memory(req: ReadRequest):
     loop = asyncio.get_event_loop()
     effective_strategy = "none"
 
-    views = lt_views(req.scope)
+    views = await lt_views(req.scope)
     merged = len(views) > 1
     # Escopo ativo é sempre views[0]; state.scopes dá acesso a vs/if_index/if_db.
     scope_states = [state.scopes[v.name] for v in views]

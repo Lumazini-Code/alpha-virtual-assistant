@@ -433,3 +433,107 @@ def create_agent_skill(
     )
     _atomic_write(skill_dir / SKILL_MD_NAME, front + body + "\n")
     return skill_dir
+
+
+def update_agent_skill(
+    skill_dir,
+    description: Optional[str] = None,
+    content: Optional[str] = None,
+    files: Optional[dict[str, str]] = None,
+    remove_files: Optional[list[str]] = None,
+) -> Path:
+    """Edita uma skill JÁ existente no lugar (sem apagar a pasta).
+
+    Atualização PARCIAL: só os campos informados mudam — `description` e
+    `content` ausentes preservam o frontmatter/corpo atuais, `files` são
+    gravados/sobrescritos e `remove_files` apaga arquivos extras. O nome
+    (slug) NUNCA muda: é a identidade da skill no índice semântico e no
+    grafo. Mesmas validações de create_agent_skill (description útil, corpo
+    não-vazio, caminho relativo seguro) e a mesma escrita atômica — extras
+    primeiro, SKILL.md por último, então o scan nunca vê a skill pela metade.
+    """
+    base_real = Path(os.path.realpath(skill_dir))
+    if not base_real.is_dir():
+        raise SkillCreateError(f"skill não encontrada: {skill_dir}", status=404)
+    skill_md = base_real / SKILL_MD_NAME
+    if not skill_md.is_file():
+        raise SkillCreateError(
+            f"pasta sem {SKILL_MD_NAME} (não é uma skill): {base_real}", status=404
+        )
+    if description is None and content is None and not files and not remove_files:
+        raise SkillCreateError(
+            "nada para atualizar — informe description, content, files ou remove_files"
+        )
+    try:
+        raw = skill_md.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        raise SkillCreateError(f"falha ao ler {SKILL_MD_NAME}: {e}")
+    meta, old_body = parse_frontmatter(raw)
+    slug = slugify_skill_name(str(meta.get("name") or base_real.name)) or base_real.name
+
+    desc = (
+        description if description is not None
+        else str(meta.get("description") or "")
+    ).strip()
+    if len(desc) < MIN_SKILL_DESCRIPTION_CHARS:
+        raise SkillCreateError(
+            "description muito curta — a seleção semântica usa SÓ ela: diga "
+            "O QUE a skill faz e QUANDO usar (1-2 linhas)"
+        )
+    if len(desc) > MAX_SKILL_DESCRIPTION_CHARS:
+        desc = desc[:MAX_SKILL_DESCRIPTION_CHARS].rstrip()
+
+    body = (content if content is not None else old_body).strip()
+    if not body:
+        raise SkillCreateError("content vazio — o corpo do playbook é obrigatório")
+    if len(body) > MAX_SKILL_BODY_CHARS:
+        raise SkillCreateError(
+            f"content muito grande ({len(body)} chars; máx {MAX_SKILL_BODY_CHARS})"
+        )
+
+    extras: list[tuple[Path, str]] = []
+    for rel, text in (files or {}).items():
+        if not isinstance(text, str):
+            raise SkillCreateError(f"arquivo extra {rel!r} deve ser texto (str)")
+        rel_path = _clean_extra_file_path(str(rel))
+        if not text.strip():
+            raise SkillCreateError(f"arquivo extra vazio: {rel!r}")
+        if len(text) > MAX_SKILL_EXTRA_FILE_CHARS:
+            raise SkillCreateError(
+                f"arquivo extra muito grande ({rel!r}: {len(text)} chars; "
+                f"máx {MAX_SKILL_EXTRA_FILE_CHARS})"
+            )
+        extras.append((rel_path, text))
+    if len(extras) > MAX_SKILL_EXTRA_FILES:
+        raise SkillCreateError(
+            f"máximo de {MAX_SKILL_EXTRA_FILES} arquivos extras (recebi {len(extras)})"
+        )
+    removals = [_clean_extra_file_path(str(r)) for r in (remove_files or [])]
+
+    def _atomic_write(target: Path, text: str) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f".{target.name}.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, target)
+
+    for rel_path, text in extras:
+        target = base_real / rel_path
+        if base_real not in Path(os.path.realpath(target)).parents:
+            raise SkillCreateError(f"caminho escapa da pasta da skill: {rel_path!r}")
+        _atomic_write(target, text)
+    for rel_path in removals:
+        target = base_real / rel_path
+        if base_real not in Path(os.path.realpath(target)).parents:
+            raise SkillCreateError(f"caminho escapa da pasta da skill: {rel_path!r}")
+        if target.is_file():
+            target.unlink()
+
+    front = (
+        "---\n"
+        f"name: {slug}\n"
+        "description: |-\n"
+        + "".join(f"  {line}\n" for line in desc.splitlines())
+        + "---\n\n"
+    )
+    _atomic_write(skill_md, front + body + "\n")
+    return base_real

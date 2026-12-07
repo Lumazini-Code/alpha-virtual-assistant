@@ -148,37 +148,51 @@ async def episode_write(req: EpisodeWriteRequest) -> EpisodeWriteResponse:
 async def episode_search(req: EpisodeSearchRequest) -> EpisodeSearchResponse:
     if not EPISODES_ENABLED or not (req.query or "").strip():
         return EpisodeSearchResponse(episodes=[])
-    db = _db_for(req.scope)
+    # Projetos são marcadores: a autobiografia de um projeto também pode
+    # esclarecer outro. Consulta o escopo pedido primeiro e os demais abertos.
+    from memory_state import ensure_all_scopes, known_scope_names
+    await ensure_all_scopes(known_scope_names())
+    primary = (req.scope or "").strip() or state.active_scope
+    names = [primary] + [n for n in known_scope_names() if n != primary]
     top_k = max(1, min(int(req.top_k or EPISODE_TOP_K), 20))
-    hits: list[tuple[int, float]] = []
     try:
         emb = await state.embed_engine.embed_query_one(req.query)
-        idx = _index_for(req.scope)
-        if idx is not None:
-            hits = idx.search(emb, top_k)
     except Exception as e:
         log.debug(f"Busca de episódios: embedding falhou ({type(e).__name__}: {e})")
+        emb = None
 
     episodes: list[EpisodeResponse] = []
-    seen: set[int] = set()
-    for episode_id, score in hits:
-        if score < EPISODE_MIN_SCORE:
+    seen: set[tuple[str, int]] = set()
+    for name in names:
+        sc = state.scopes.get(name)
+        if sc is None:
             continue
-        row = db.episode_get(int(episode_id))
-        if row is None:
-            continue
-        seen.add(int(episode_id))
-        episodes.append(_row_to_episode(row, scope=req.scope, score=round(float(score), 4)))
-
-    # Continuidade: episódios recentes da mesma sessão entram mesmo sem match
-    # semântico forte — o fio da conversa importa.
-    if req.session_id:
-        for row in db.episode_recent(req.session_id, limit=3):
-            eid = int(row["id"])
-            if eid in seen:
+        hits: list[tuple[int, float]] = []
+        try:
+            if emb is not None and sc.ep_index is not None:
+                hits = sc.ep_index.search(emb, top_k)
+        except Exception as e:
+            log.debug(f"Busca de episódios [{name}]: {type(e).__name__}: {e}")
+        for episode_id, score in hits:
+            if score < EPISODE_MIN_SCORE:
                 continue
-            seen.add(eid)
-            episodes.append(_row_to_episode(row, scope=req.scope, score=0.0))
+            key = (name, int(episode_id))
+            if key in seen:
+                continue
+            row = sc.lt_db.episode_get(int(episode_id))
+            if row is None:
+                continue
+            seen.add(key)
+            episodes.append(_row_to_episode(row, scope=name, score=round(float(score), 4)))
+        # Continuidade: episódios recentes da mesma sessão entram mesmo sem
+        # match semântico forte — o fio da conversa importa.
+        if req.session_id:
+            for row in sc.lt_db.episode_recent(req.session_id, limit=3):
+                key = (name, int(row["id"]))
+                if key in seen:
+                    continue
+                seen.add(key)
+                episodes.append(_row_to_episode(row, scope=name, score=0.0))
 
     episodes.sort(key=lambda e: (e.score or 0.0, e.created_at or 0.0), reverse=True)
     return EpisodeSearchResponse(episodes=episodes[:top_k])
