@@ -205,6 +205,9 @@ MEMORY_EXTRACTOR_CANDIDATES_MAX = min(
 # Opt-out (AVA_MEMORY_TRIAGE_LOG=0 desliga). O probe NUNCA grava memórias:
 # serve só para rotular segmentos que o orçamento de produção suprimiu.
 MEMORY_TRIAGE_LOG = os.getenv("AVA_MEMORY_TRIAGE_LOG", "1") != "0"
+# Shadow da Fase 2: a rede roda em paralelo e grava shadow_pred, sem autoridade
+# de escrita. Depende do log da Fase 1 (casa as linhas por turn_id).
+MEMORY_TRIAGE_SHADOW = os.getenv("AVA_MEMORY_TRIAGE_SHADOW", "1") != "0"
 MEMORY_TRIAGE_PROBE = os.getenv("AVA_MEMORY_TRIAGE_PROBE", "1") != "0"
 MEMORY_TRIAGE_PROBE_RATE = float(os.getenv("AVA_MEMORY_TRIAGE_PROBE_RATE", "0.08"))
 # Randomização do orçamento (Fase 1 §5.2.5): uma fração dos turnos roda o
@@ -2199,6 +2202,8 @@ async def _extract_and_save_memories(
     turn_id: Optional[str] = None,
     probe: Optional[str] = None,
     propensity: float = 1.0,
+    teacher_variant_override: Optional[str] = None,
+    origin_override: Optional[str] = None,
 ) -> dict:
     """
     Roda o modelo extractor (MEMORY_EXTRACTOR_MODEL) sobre a dupla
@@ -2763,8 +2768,17 @@ async def _extract_and_save_memories(
 
                 tri = _triage_module()
                 segments = tri.split_segments(user_input, assistant_response)
-                variant = _TRIAGE_VARIANT_NAME.get(probe or "", "base")
-                origin = _TRIAGE_ORIGIN.get(probe or "", "live")
+                variant = (teacher_variant_override
+                           or _TRIAGE_VARIANT_NAME.get(probe or "", "base"))
+                # Override explicito tem precedencia. Sem ele, um turno
+                # reprocessado (probe != vazio, ou turn_id injetado de fora)
+                # NAO pode sair como "live": o split e por sessao e o replay
+                # precisa ser separavel do trafego real, senao o modelo treina
+                # em cima do proprio reprocessamento.
+                _explicit_probe = (probe or "").strip()
+                origin = (origin_override
+                          or _TRIAGE_ORIGIN.get(_explicit_probe)
+                          or ("replay" if _explicit_probe else "live"))
                 base_ctx = {
                     "turn_id": effective_turn_id,
                     "session_id": session_id,
@@ -2885,6 +2899,30 @@ async def _extract_and_save_memories(
                     ),
                     "samples": samples,
                 })
+
+                # ── Shadow da Fase 2 ─────────────────────────────────────
+                # Roda DEPOIS do log da Fase 1 (precisa das linhas gravadas
+                # para casar turn_id + segmento + candidato) e nunca aplica
+                # nada: so grava shadow_pred. Falha aqui e silenciosa.
+                if MEMORY_TRIAGE_SHADOW:
+                    try:
+                        from memory_triage_shadow import run_shadow
+                    except ImportError:
+                        try:
+                            from Modules.memory.memory_triage_shadow import run_shadow  # type: ignore
+                        except ImportError:
+                            run_shadow = None  # type: ignore
+                    if run_shadow is not None:
+                        try:
+                            await run_shadow(
+                                turn_id=effective_turn_id,
+                                scope=scope,
+                                segments=segments,
+                                candidates=candidates,
+                            )
+                        except Exception as e:  # noqa: BLE001
+                            log.info(f"[MEMORY-TRIAGE] shadow ignorado: "
+                                     f"{type(e).__name__}: {e}")
             except Exception as e:
                 log.info(f"[MEMORY-TRIAGE] finalize ignorado: {type(e).__name__}: {e}")
 
@@ -4128,6 +4166,17 @@ class MemoryExtractionRequest(BaseModel):
     # política e NÃO grava memórias — usado para recuperar fatos suprimidos
     # por token (Fase 1 §5.2). "replay" marca origem de reprocessamento.
     probe: Optional[str] = Field(default=None)
+    # Sobrescreve o teacher_variant derivado de `probe`. Sem isto o backfill de
+    # cobertura nao consegue PREENCHER a linha vazia: o upsert casa por
+    # (turn_id, segment_hash, candidate_id, teacher_variant), e probe="relaxed"
+    # grava com variant "relaxed", criando linha nova ao lado da "base" vazia.
+    # Usar variant "base" com o mesmo turn_id faz o upsert preencher.
+    teacher_variant: Optional[str] = Field(default=None)
+    # Origem das linhas gravadas. Turno reprocessado em lote NUNCA pode
+    # aparecer como "live": o split do dataset e por sessao e o replay tem
+    # que ser separavel do trafego real, senao o modelo treina em cima do
+    # proprio replay e a metrica vira ficcao.
+    origin: Optional[str] = Field(default=None)
     propensity: float = Field(default=1.0, ge=0.0, le=1.0)
     # Memórias de LT que entraram no recall do turno. O extrator as marca com
     # used_in_answer=True — feature da cabeça B e o negativo duro do reranker
@@ -4155,6 +4204,8 @@ async def memories_extract(req: MemoryExtractionRequest):
         turn_id=req.turn_id,
         probe=req.probe,
         propensity=req.propensity,
+        teacher_variant_override=req.teacher_variant,
+        origin_override=req.origin,
         recall_memories=req.recall_memories,
     )
     # Caminhos de erro do extrator devolvem [] (sem provider, sem texto,
