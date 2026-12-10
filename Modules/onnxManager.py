@@ -610,6 +610,11 @@ async def lifespan(app: FastAPI):
     _ = state.embed_model.embed(["warmup text"])
     log.info("Reranker fica LAZY — carrega na 1ª chamada de rerank (economia de ~35MB)")
 
+    # Triagem: pre-aquecimento em background. Artefato ausente NAO e erro de
+    # boot -- a rede e shadow e o sistema funciona sem ela.
+    threading.Thread(target=_triage_warmup, name="triage-warmup",
+                     daemon=True).start()
+
     # Watchdog de memória: devolve heap glibc ao OS a cada minuto.
     _malloc_trim_watchdog()
 
@@ -818,6 +823,346 @@ async def score(req: ScoreRequest):
     return ScoreResponse(
         scores     = scores.tolist(),
         latency_ms = round(latency, 2),
+    )
+
+
+# ── Triagem de memoria (Fase 2) ───────────────────────────────────────────────
+# A rede de triagem NAO tem autoridade de escrita: em shadow mode ela so
+# registra o que faria. Por isso o load e lazy e a ausencia do artefato degrada
+# para "sem triagem" -- nunca _fatal_exit, que e reservado ao embed.
+
+TRIAGE_MODEL_DIR = Path(os.getenv(
+    "AVA_TRIAGE_MODEL_DIR",
+    str(Path(__file__).resolve().parent / "memory" / "models"),
+))
+TRIAGE_MODEL_VERSION = os.getenv("AVA_TRIAGE_MODEL_VERSION", "triage_v1")
+TRIAGE_ENABLED = os.getenv("AVA_MEMORY_TRIAGE", "1") != "0"
+
+
+class TriageModel:
+    """Wrapper lazy do ONNX de triagem + metadados do artefato.
+
+    O artefato e um par: <version>.onnx (o grafo) e <version>.json (dimensoes,
+    ordem das classes, fingerprint das features). Ler o JSON e obrigatorio --
+    assumir PAIR_CLASSES completo quando o treino viu 4 de 6 classes faria o
+    servico nomear as probabilidades erradas.
+    """
+
+    def __init__(self, model_dir: Path, version: str):
+        self.model_dir = Path(model_dir)
+        self.version = version
+        self.onnx_path = self.model_dir / f"{version}.onnx"
+        self.meta_path = self.model_dir / f"{version}.json"
+        self.session: Optional[ort.InferenceSession] = None
+        self.meta: dict = {}
+        self.error: str = ""
+        self.loaded_at: float = 0.0
+
+    @property
+    def available(self) -> bool:
+        return self.session is not None
+
+    def load(self) -> bool:
+        """Carrega o artefato. Devolve False (sem excecao) se indisponivel."""
+        if self.session is not None:
+            return True
+        if not TRIAGE_ENABLED:
+            self.error = "disabled_by_flag"
+            return False
+        if not self.onnx_path.is_file():
+            self.error = f"modelo ausente: {self.onnx_path}"
+            return False
+        try:
+            import json as _json
+            if self.meta_path.is_file():
+                self.meta = _json.loads(self.meta_path.read_text("utf-8"))
+            else:
+                self.meta = {}
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = 1
+            opts.inter_op_num_threads = 1
+            self.session = ort.InferenceSession(
+                str(self.onnx_path), sess_options=opts,
+                providers=["CPUExecutionProvider"],
+            )
+            self.loaded_at = time.time()
+            self.error = ""
+            log.info(
+                f"[TRIAGE] modelo {self.version} carregado "
+                f"({self.onnx_path.name}, classes={self.meta.get('pair_classes')})"
+            )
+            return True
+        except Exception as e:  # noqa: BLE001
+            self.session = None
+            self.error = f"{type(e).__name__}: {e}"
+            log.warning(f"[TRIAGE] falha ao carregar {self.onnx_path}: {self.error}")
+            return False
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        """Probabilidades (n, k) na ordem de meta['pair_classes']."""
+        if self.session is None:
+            raise RuntimeError("modelo de triagem nao carregado")
+        return self.session.run(None, {"input": X.astype(np.float32)})[0]
+
+
+_triage_model: Optional[TriageModel] = None
+_triage_lock = threading.Lock()
+
+
+def _ensure_triage_model() -> Optional[TriageModel]:
+    """Lazy-load com lock. None quando indisponivel (degradacao limpa)."""
+    global _triage_model
+    if _triage_model is not None and _triage_model.available:
+        return _triage_model
+    with _triage_lock:
+        if _triage_model is None:
+            _triage_model = TriageModel(TRIAGE_MODEL_DIR, TRIAGE_MODEL_VERSION)
+        if _triage_model.load():
+            return _triage_model
+        return None
+
+
+def _triage_warmup() -> None:
+    """Pre-aquecimento em background: nao bloqueia o boot."""
+    try:
+        m = _ensure_triage_model()
+        if m is not None:
+            log.info("[TRIAGE] pre-aquecido")
+    except Exception as e:  # noqa: BLE001
+        log.info(f"[TRIAGE] warmup ignorado: {type(e).__name__}: {e}")
+
+
+class TriageSegment(BaseModel):
+    id: int
+    text: str = ""
+    role: str = "user"
+    embedding: Optional[list[float]] = None
+
+
+class TriageCandidate(BaseModel):
+    id: int
+    text: str = ""
+    embedding: Optional[list[float]] = None
+
+
+class TriageRequest(BaseModel):
+    segments: list[TriageSegment] = Field(..., min_length=1, max_length=64)
+    candidates: list[TriageCandidate] = Field(default_factory=list,
+                                              max_length=256)
+    # Vetores ja calculados dos segmentos, na ordem de segments. Quando vem
+    # preenchido, nao ha custo de embed.
+    embeddings: Optional[list[list[float]]] = None
+    compute_cross_encoder: bool = True
+    priority: int = Field(0, ge=0, le=1)
+
+
+class TriagePair(BaseModel):
+    segment_id: int
+    candidate_id: int
+    cosine: float
+    ce_score: Optional[float] = None
+    probs: dict[str, float] = Field(default_factory=dict)
+    label: str = ""
+    confidence: float = 0.0
+    abstain: bool = False
+
+
+class TriageResponse(BaseModel):
+    pairs: list[TriagePair]
+    model_version: str = ""
+    feature_fingerprint: str = ""
+    degraded: bool = False
+    reason: str = ""
+    latency_ms: float = 0.0
+
+
+def _cosine(a: np.ndarray, b: np.ndarray) -> float:
+    na, nb = float(np.linalg.norm(a)), float(np.linalg.norm(b))
+    if na <= 1e-9 or nb <= 1e-9:
+        return 0.0
+    return float(np.dot(a, b) / (na * nb))
+
+
+@app.post("/v1/triage", response_model=TriageResponse)
+async def triage(req: TriageRequest):
+    """Score de pares (segmento, candidato) pela rede de triagem.
+
+    Uma passada, tudo de uma vez: o chamador manda o turno inteiro e recebe
+    todas as probabilidades. priority=0 sempre -- triagem e background e
+    nunca disputa pool com o recall interativo.
+    """
+    t0 = time.perf_counter()
+    model = _ensure_triage_model()
+    if model is None:
+        # Degradacao explicita: o chamador precisa saber que nao houve score,
+        # nao receber zeros que pareceriam "confianca baixa".
+        return TriageResponse(
+            pairs=[], model_version=TRIAGE_MODEL_VERSION, degraded=True,
+            reason=(_triage_model.error if _triage_model else "unavailable"),
+            latency_ms=round((time.perf_counter() - t0) * 1000, 2),
+        )
+
+    if not req.candidates:
+        return TriageResponse(pairs=[], model_version=model.version,
+                              feature_fingerprint=model.meta.get(
+                                  "feature_fingerprint", ""),
+                              latency_ms=round((time.perf_counter() - t0) * 1000, 2))
+
+    loop = asyncio.get_event_loop()
+
+    # ── Embeddings dos segmentos ─────────────────────────────────────────────
+    if req.embeddings and len(req.embeddings) == len(req.segments):
+        seg_embs = np.asarray(req.embeddings, dtype=np.float32)
+    else:
+        texts = [s.text for s in req.segments]
+        seg_embs = await loop.run_in_executor(
+            state.embed_pool, state.embed_model.embed, texts, "query")
+        seg_embs = np.asarray(seg_embs, dtype=np.float32)
+
+    # ── Embeddings dos candidatos ────────────────────────────────────────────
+    cand_embs = np.zeros((len(req.candidates), EMBED_DIM), dtype=np.float32)
+    missing = []
+    for i, c in enumerate(req.candidates):
+        if c.embedding and len(c.embedding) == EMBED_DIM:
+            cand_embs[i] = np.asarray(c.embedding, dtype=np.float32)
+        else:
+            missing.append(i)
+    if missing:
+        got = await loop.run_in_executor(
+            state.embed_pool, state.embed_model.embed,
+            [req.candidates[i].text for i in missing], "passage")
+        got = np.asarray(got, dtype=np.float32)
+        for j, i in enumerate(missing):
+            cand_embs[i] = got[j]
+
+    # ── Cross-encoder (opcional) ─────────────────────────────────────────────
+    ce_scores: dict[tuple[int, int], float] = {}
+    ce_failed = False
+    if req.compute_cross_encoder:
+        try:
+            rmodel = _ensure_rerank_model()
+            for s in req.segments:
+                passages = [c.text for c in req.candidates]
+                if not any(passages):
+                    continue
+                scores = await loop.run_in_executor(
+                    state.rerank_pool, rmodel.score, s.text, passages)
+                for c, sc in zip(req.candidates, scores):
+                    ce_scores[(s.id, c.id)] = float(sc)
+        except Exception as e:  # noqa: BLE001
+            # NUNCA substituir por 0: isso muda a distribuicao vista no treino.
+            ce_failed = True
+            log.info(f"[TRIAGE] cross-encoder indisponivel: {type(e).__name__}: {e}")
+
+    # ── Features + inferencia ────────────────────────────────────────────────
+    try:
+        from memory.memory_triage_features import build_batch, feature_fingerprint
+    except ImportError:  # execucao standalone fora do pacote
+        from Modules.memory.memory_triage_features import (  # type: ignore
+            build_batch, feature_fingerprint)
+
+    # Trava de contrato: o artefato carrega o fingerprint das features com que
+    # foi treinado. Se o builder mudou (ex.: v1 com 1552 dims -> v2 com 20) sem
+    # o ONNX ser retreinado, o modelo receberia um vetor de outra dimensao e a
+    # inferencia falharia por linha, no meio do turno. Degradar com motivo
+    # explicito e a unica saida segura -- shadow e observabilidade, nao
+    # caminho critico.
+    want_fp = model.meta.get("feature_fingerprint")
+    got_fp = feature_fingerprint()
+    if want_fp and want_fp != got_fp:
+        log.warning(
+            f"[TRIAGE] artefato {model.version} treinado com features "
+            f"{want_fp}, builder atual e {got_fp}: servico degradado ate "
+            f"retreinar")
+        return TriageResponse(
+            pairs=[], model_version=model.version, feature_fingerprint=got_fp,
+            degraded=True,
+            reason=f"feature_mismatch:{want_fp}!={got_fp}",
+            latency_ms=round((time.perf_counter() - t0) * 1000, 2),
+        )
+
+    rows, es, ec = [], [], []
+    keys: list[tuple[int, int]] = []
+    n_candidates = len(req.candidates)
+    cosines: list[float] = []
+    for si, s in enumerate(req.segments):
+        for ci, c in enumerate(req.candidates):
+            ce = ce_scores.get((s.id, c.id))
+            # A cosine e calculada aqui e passada explicitamente: o builder a
+            # usaria de row["cosine"] e renormalizaria de novo se o campo
+            # estivesse ausente. Calcular uma vez mantem o custo O(n*m) em uma
+            # passada e o numero identico ao do treino.
+            cos = _cosine(seg_embs[si], cand_embs[ci])
+            cosines.append(cos)
+            rows.append({
+                "cosine": cos,
+                "cross_encoder_score": ce,
+                "used_in_answer": 0,
+                "rank": ci + 1,
+                "role": s.role,
+                "n_chars": len(s.text or ""),
+                "has_deictic": 0,
+                "segment_index": si,
+                "weight": 1.0,
+                # Contexto do turno: mesmo numero que o treino reconstroi a
+                # partir das linhas do segmento. Sem isso a feature entra
+                # sempre como ausente e o modelo ve uma distribuicao que
+                # nunca viu.
+                "n_candidates": n_candidates,
+                "candidate_text_snapshot": c.text or "",
+            })
+            es.append(seg_embs[si])
+            ec.append(cand_embs[ci])
+            keys.append((s.id, c.id))
+
+    X = build_batch(rows, es, ec, cosines=cosines)
+    probs = await loop.run_in_executor(None, model.predict, X)
+
+    classes = model.meta.get("pair_classes") or []
+    # NUNCA inferir os nomes pelo prefixo de PAIR_CLASSES. O treino remapeia as
+    # classes presentes para 0..k-1 e exporta o nome na ordem EXATA das colunas;
+    # quando uma classe nao aparece no dataset (hoje CONFLICT), o sklearn
+    # renumera e o prefixo nomeia as probabilidades erradas -- o modelo "parece
+    # funcionar" e rotula tudo trocado. Sem metadado, a saida e degradada.
+    if not classes:
+        return TriageResponse(
+            pairs=[], degraded=True, reason="pair_classes_missing",
+            model_version=model.version,
+            feature_fingerprint=model.meta.get("feature_fingerprint", ""),
+        )
+    if len(classes) != probs.shape[1]:
+        return TriageResponse(
+            pairs=[], degraded=True,
+            reason=f"pair_classes_mismatch:{len(classes)}!={probs.shape[1]}",
+            model_version=model.version,
+            feature_fingerprint=model.meta.get("feature_fingerprint", ""),
+        )
+
+    out: list[TriagePair] = []
+    for i, (sid, cid) in enumerate(keys):
+        p = probs[i]
+        named = {classes[j]: round(float(p[j]), 6) for j in range(len(classes))}
+        best_j = int(np.argmax(p))
+        out.append(TriagePair(
+            segment_id=sid,
+            candidate_id=cid,
+            cosine=round(rows[i]["cosine"], 6),
+            ce_score=rows[i]["cross_encoder_score"],
+            probs=named,
+            label=classes[best_j],
+            confidence=round(float(p[best_j]), 6),
+            # Sem cross-encoder a decisao e abstain: a feature mais forte do
+            # par esta ausente e o modelo foi treinado com ela presente.
+            abstain=bool(ce_failed or rows[i]["cross_encoder_score"] is None),
+        ))
+
+    return TriageResponse(
+        pairs=out,
+        model_version=model.version,
+        feature_fingerprint=model.meta.get("feature_fingerprint", ""),
+        degraded=False,
+        reason="cross_encoder_unavailable" if ce_failed else "",
+        latency_ms=round((time.perf_counter() - t0) * 1000, 2),
     )
 
 

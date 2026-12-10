@@ -200,6 +200,40 @@ async def triage_labels(limit: int = 500, since: Optional[float] = None,
     )
 
 
+@app.post("/triage/classify")
+async def triage_classify(req: dict):
+    """Ponte para o /v1/triage do onnxManager.
+
+    O LLM.py nao fala ONNX direto (so a API de memoria), entao esta rota
+    repassa. Devolve degraded=True quando o artefato nao esta carregado --
+    o chamador trata como "sem triagem", nunca como erro.
+    """
+    from memory_triage_shadow import run_shadow  # noqa: F401  (import check)
+    import httpx
+
+    onnx_url = os.getenv("AVA_ONNX_URL", "http://127.9.12.22:2002")
+    token = os.getenv("AVA_INTERNAL_TOKEN", "")
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            resp = await client.post(f"{onnx_url}/v1/triage", json=req,
+                                     headers=headers)
+            resp.raise_for_status()
+            return resp.json()
+    except Exception as e:  # noqa: BLE001
+        return {"pairs": [], "degraded": True,
+                "reason": f"{type(e).__name__}: {e}", "latency_ms": 0.0}
+
+
+@app.get("/triage/shadow")
+async def triage_shadow_stats(scope: Optional[str] = None):
+    """Concordancia teacher x rede no shadow. Vazio antes do primeiro treino."""
+    from memory_triage_shadow import shadow_summary
+    return shadow_summary(scope=scope)
+
+
 @app.get("/triage/stats", response_model=mem.TriageStatsResponse)
 async def triage_stats(scope: Optional[str] = None):
     return await mem.triage_stats(scope=scope)

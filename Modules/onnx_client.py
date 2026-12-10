@@ -36,7 +36,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] [ONN
 log = logging.getLogger("ava.onnx_client")
 
 # Default ONNX serving endpoint
-DEFAULT_ONNX_BASE_URL = "http://127.9.12.22:2002"
+# AVA_ONNX_URL permite apontar para outra instancia (teste, porta alternativa,
+# segundo host). Sem isso o client sempre fala com o servico de producao e nao
+# ha como exercitar o caminho novo sem reiniciar o stack inteiro.
+DEFAULT_ONNX_BASE_URL = os.environ.get("AVA_ONNX_URL",
+                                       "http://127.9.12.22:2002")
 
 
 def _auth_headers() -> dict[str, str]:
@@ -250,6 +254,73 @@ class RerankerClient:
         return results
 
     # ── Lifecycle ────────────────────────────────────────────────────────────
+
+    async def close(self):
+        await self._client.aclose()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        await self.close()
+
+
+class TriageClient:
+    """Client async do /v1/triage (rede de triagem de memoria, Fase 2).
+
+    Uso:
+        client = TriageClient()
+        resp = await client.classify(segments=[...], candidates=[...])
+
+    O endpoint devolve degraded=True quando o artefato ONNX nao esta
+    carregado. Isso NAO e excecao: e o estado normal antes do primeiro treino
+    e o chamador deve tratar como "sem triagem", nunca como erro do turno.
+    """
+
+    def __init__(
+        self,
+        base_url: str = DEFAULT_ONNX_BASE_URL,
+        timeout: float = 60.0,
+        max_connections: int = 8,
+    ):
+        self._base_url = base_url.rstrip("/")
+        self._client = httpx.AsyncClient(
+            base_url=self._base_url,
+            timeout=httpx.Timeout(timeout, connect=5.0),
+            limits=httpx.Limits(
+                max_connections=max_connections,
+                max_keepalive_connections=max_connections // 2,
+            ),
+            headers={"Content-Type": "application/json", **_auth_headers()},
+        )
+
+    async def classify(
+        self,
+        segments: list[dict],
+        candidates: list[dict],
+        embeddings: Optional[list[list[float]]] = None,
+        compute_cross_encoder: bool = True,
+    ) -> dict:
+        """Classifica todos os pares (segmento, candidato) numa passada.
+
+        segments: [{id, text, role, embedding?}]
+        candidates: [{id, text, embedding?}]
+
+        Devolve o JSON cru do /v1/triage. Nunca levanta por degradacao --
+        so por falha de transporte, que o chamador trata como best-effort.
+        """
+        payload = {
+            "segments": segments,
+            "candidates": candidates,
+            "compute_cross_encoder": bool(compute_cross_encoder),
+            # Triagem e background: nunca disputa pool com o recall do turno.
+            "priority": 0,
+        }
+        if embeddings is not None:
+            payload["embeddings"] = embeddings
+        resp = await self._client.post("/v1/triage", json=payload)
+        resp.raise_for_status()
+        return resp.json()
 
     async def close(self):
         await self._client.aclose()

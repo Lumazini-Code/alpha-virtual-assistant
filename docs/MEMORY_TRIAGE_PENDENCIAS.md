@@ -364,8 +364,76 @@ segmentos (58,7%) não têm rótulo em nenhuma variante. Contradição `probe` v
 | 1 | Corrigir o `sample_id` do gold (chave por banco) | **feito e verificado** |
 | 2 | Inverter o desempate do `dedupe`: linha rotulada vence `live` vazio | **feito e verificado** |
 | 3 | Recuperar os segmentos sem rótulo (re-rodar extração em batch por `turn_id`+`scope`) | **feito e verificado** (§4.3) — replay cobre segmento, não preenche linha |
-| 4 | Fazer o `relaxed_random` disparar de verdade (sortear por segmento, 5,7% medido vs 10% configurado) | pendente |
-| 5 | Decidir o destino de `CONFLICT` (0 exemplos: sintetizar ou remover da cabeça) | pendente |
+| 4 | Fazer o `relaxed_random` disparar de verdade (sortear por segmento, 5,7% medido vs 10% configurado) | **feito e verificado** (§4.4) — o 5,7% era artefato de medição; o bug real era a escrita perdida |
+| 5 | Decidir o destino de `CONFLICT` (0 exemplos: sintetizar ou remover da cabeça) | **feito e verificado** (§4.5) — fica no domínio, sai da cabeça B |
+
+### 4.1 Passo 1 — `sample_id` do gold (aplicado)
+
+Era o bloqueio de integridade: com o gold trocado entre escopos, toda
+calibração estava suspeita. Detalhe medido e prova de regressão na §2.1.
+
+Resumo do dano, medido agora nos 4 bancos vivos:
+
+- 518 golds, 72 `sample_id` com gold em mais de um banco, 37 com rótulos
+  **diferentes** entre bancos.
+- Chave antiga: dict com 444 chaves (74 sobrescritas) e **1360** linhas
+  rotuladas por gold após o dedupe.
+- Chave composta `(realpath(banco), sample_id)`: **391** linhas rotuladas, que
+  é o número correto, com 518/518 golds resolvíveis.
+
+Falta depois disto: **retreinar** — nenhum número de calibração anterior a esta
+correção vale.
+
+**Resultado do batch (84 turnos, 1303 s, 0 falhas):**
+
+                         linhas  rotuladas        segmentos  cobertos
+    antes (4 bancos) ...   5280   2132 (40,4%)        741        274 (37,0%)
+    depois .............   7628   3238 (42,4%)        868        422 (48,6%)
+
+**369 segmentos cobertos a mais** (+36,8% relativo), 422 de 868. As linhas de
+replay entram sem `cross_encoder_score` (412 do `ava_memory.db` + 226 do
+`borealis_ii` + 3112 do `lumazini_tech` + 585 no escopo geral estavam NULL), o
+que derrubou a cobertura da feature para 43,1% e fez o audit reprovar com
+"precisa de backfill". Rodado `scripts/triage_backfill_ce.py --all` (idempotente,
+sem LLM, so `/v1/score`): **4335 linhas preenchidas, 0 falhas**, e o veredito do
+audit voltou para `O banco SERVE`.
+
+Pendências que o batch **cria** e que o audit já sinaliza:
+
+- **32 pares (segmento, candidato) existem como `live` e `replay`** —
+  deduplicar antes do treino (o `dedupe` do `train_memory_triage.py` prefere a
+  linha rotulada, mas o par precisa ser único no split);
+- `CONFLICT` continua com 0 exemplos — decidido em §4.5: fica no domínio e sai da cabeça B;
+- 4390 linhas seguem `unlabeled`: são os **834 sem turno no session store**
+  (sessões compactadas/não persistidas) e o que o orçamento relaxado ainda
+  suprimiu.
+
+### 4.2 Passo 2 — desempate do `dedupe` (aplicado)
+
+Entre linhas do MESMO par, agora vale: **linha com rótulo de par vence linha
+sem rótulo**; só quando as duas têm (ou as duas não têm) é que a origem decide
+(`live` > `probe` > `probe_thinking` > `replay`). A chave também passou a
+incluir o banco de origem, porque `candidate_id` é local a ele.
+
+Medido nos 4 bancos, depois do passo 1:
+
+```
+                       total   rotulados   ADD  UPDATE  NOOP  DISCARD  MERGE
+antes do passo 2 ....  4692      1675      1114   293    217     26      25
+depois do passo 2 ...  4692      1732      1124   293    230     59      26
+```
+
+**57 pares recuperaram rótulo, nenhum perdeu** — e o conjunto de pares é
+idêntico (mesmas 4692 chaves), então não há vazamento novo no split. O ganho
+está em `NOOP` (+13) e `DISCARD` (+33), exatamente as classes raras.
+
+Eu tinha estimado 40 pares na análise anterior; o número real é 57. A
+diferença vem de pares que eu não contei naquele recorte (o `_fill_n_candidates`
+roda antes do dedupe e muda o conjunto de linhas candidatas).
+
+Teste: `TestDedupePrefersLabeled`, 5 casos, incluindo o invariante "nunca
+descartar um rótulo em favor de linha vazia" e o de dois bancos com o mesmo
+par.
 
 ### 4.3 Passo 3 — cobertura: o que o replay pode e nao pode fazer (medido)
 
@@ -424,70 +492,84 @@ O plano completo cobre **84 turnos** (1212 linhas candidatas em 3148 vazias).
 834 linhas nao tem turno correspondente no session store (sessoes compactadas ou
 nunca persistidas) — essas nao sao recuperaveis por replay e ficam como estao.
 
-### 4.2 Passo 2 — desempate do `dedupe` (aplicado)
+### 4.4 Passo 4 — o sorteio do orçamento e a escrita perdida (aplicado)
 
-Entre linhas do MESMO par, agora vale: **linha com rótulo de par vence linha
-sem rótulo**; só quando as duas têm (ou as duas não têm) é que a origem decide
-(`live` > `probe` > `probe_thinking` > `replay`). A chave também passou a
-incluir o banco de origem, porque `candidate_id` é local a ele.
+O enunciado do passo estava errado em duas frentes.
 
-Medido nos 4 bancos, depois do passo 1:
+**O 5,7% não era bug de sorteio.** A taxa só é medível depois que a feature
+existe; a contagem anterior misturava linhas antigas com o sorteio novo. Com a
+feature em produção a contagem foi `normal=13`, `relaxed_random=2` (15 turnos,
+13,3%). Para `p=0.10`, `P(X<=2 | n=15) = 0,816` — ruído, não desvio. Nada a
+corrigir no sorteio em si; e ele continua **por turno**, não por segmento: o
+turno é a unidade do `recall_gap` e do IPW.
 
-```
-                       total   rotulados   ADD  UPDATE  NOOP  DISCARD  MERGE
-antes do passo 2 ....  4692      1675      1114   293    217     26      25
-depois do passo 2 ...  4692      1732      1124   293    230     59      26
-```
+**O bug real: o turno sorteado não gravava nada.** `relaxed_random` caía no
+mesmo `no_write` dos probes de replay:
 
-**57 pares recuperaram rótulo, nenhum perdeu** — e o conjunto de pares é
-idêntico (mesmas 4692 chaves), então não há vazamento novo no split. O ganho
-está em `NOOP` (+13) e `DISCARD` (+33), exatamente as classes raras.
+    no_write = is_probe_mode or is_relaxed
 
-Eu tinha estimado 40 pares na análise anterior; o número real é 57. A
-diferença vem de pares que eu não contei naquele recorte (o `_fill_n_candidates`
-roda antes do dedupe e muda o conjunto de linhas candidatas).
+Como o sorteio acontece depois, `is_relaxed` vira `True` também para turno de
+produção — e cerca de 10% dos turnos reais deixavam de gravar fato e episódio,
+em silêncio. Perda de memória do usuário disfarçada de instrumentação.
 
-Teste: `TestDedupePrefersLabeled`, 5 casos, incluindo o invariante "nunca
-descartar um rótulo em favor de linha vazia" e o de dois bancos com o mesmo
-par.
-### 4.1 Passo 1 — `sample_id` do gold (aplicado)
+Correção em `Modules/LLM.py`:
 
-Era o bloqueio de integridade: com o gold trocado entre escopos, toda
-calibração estava suspeita. Detalhe medido e prova de regressão na §2.1.
+    sampled_budget = False
+    if (... sorteio ...):
+        is_relaxed = True
+        budget_variant = "relaxed_random"
+        propensity = MEMORY_TRIAGE_BUDGET_RANDOM_RATE
+        sampled_budget = True
+    no_write = (is_probe_mode or is_relaxed) and not sampled_budget
 
-Resumo do dano, medido agora nos 4 bancos vivos:
+Só o probe explícito (`replay`, `segment`, `contrastive`, `synthetic`, `thinking`)
+e o `probe="relaxed"` de debug continuam somente-leitura — é o que protege o
+passado de ser reescrito por reprocessamento.
 
-- 518 golds, 72 `sample_id` com gold em mais de um banco, 37 com rótulos
-  **diferentes** entre bancos.
-- Chave antiga: dict com 444 chaves (74 sobrescritas) e **1360** linhas
-  rotuladas por gold após o dedupe.
-- Chave composta `(realpath(banco), sample_id)`: **391** linhas rotuladas, que
-  é o número correto, com 518/518 golds resolvíveis.
+**Verificado depois do restart** (container `ava`, 2026-12-10 23:03), forçando a
+taxa do sorteio para 100% num escopo de diagnóstico:
 
-Falta depois disto: **retreinar** — nenhum número de calibração anterior a esta
-correção vale.
+    rate: 1.0  log: True  shadow: True
+    [MEMORY-EXTRACT] 2 fato(s) processado(s) (adds=1, discards=1)
+    [MEMORY] write_batch: 1/1 memórias gravadas em 1 round-trip
+    triage_turn: [('relaxed_random', 1.0, 'diag-sampled-write-2', n_facts=2, status='ok')]
+    memories:    [(1, 'The user has a new Hakko FX-888D soldering iron, purchased in December 2026.')]
 
-**Resultado do batch (84 turnos, 1303 s, 0 falhas):**
+Ou seja: o turno sorteado é gravado e o log continua registrando
+`budget_variant='relaxed_random'` com `propensity` — a base do IPW não se perde.
+O escopo de diagnóstico (`triage_diag`) foi apagado depois do teste. O incidente
+de CPU do §3 não reapareceu.
 
-                         linhas  rotuladas        segmentos  cobertos
-    antes (4 bancos) ...   5280   2132 (40,4%)        741        274 (37,0%)
-    depois .............   7628   3238 (42,4%)        868        422 (48,6%)
+### 4.5 Passo 5 — destino do `CONFLICT` (decidido: sai da cabeça B)
 
-**369 segmentos cobertos a mais** (+36,8% relativo), 422 de 868. As linhas de
-replay entram sem `cross_encoder_score` (412 do `ava_memory.db` + 226 do
-`borealis_ii` + 3112 do `lumazini_tech` + 585 no escopo geral estavam NULL), o
-que derrubou a cobertura da feature para 43,1% e fez o audit reprovar com
-"precisa de backfill". Rodado `scripts/triage_backfill_ce.py --all` (idempotente,
-sem LLM, so `/v1/score`): **4335 linhas preenchidas, 0 falhas**, e o veredito do
-audit voltou para `O banco SERVE`.
+Medições de 2026-12-10, em todos os bancos e variantes: **0 exemplos de
+`CONFLICT`** em ~4400 linhas. O teacher nunca o emite; o diagnóstico explícito
+de contradição (`diag-conflict-1`) devolveu `UPDATE=5`, `ADD=10`,
+`unlabeled=15`, **nenhum CONFLICT**. O teacher classifica contradição como
+`UPDATE` ("mesmo sujeito, valor mudou"), que é o rótulo certo.
 
-Pendências que o batch **cria** e que o audit já sinaliza:
+Decisão: **não sintetizar.** Inventar exemplos de CONFLICT ensinaria a cabeça a
+prever uma classe que o extrator de produção não usa, e gastaria capacidade em
+algo que nunca aparece.
 
-- **32 pares (segmento, candidato) existem como `live` e `replay`** —
-  deduplicar antes do treino (o `dedupe` do `train_memory_triage.py` prefere a
-  linha rotulada, mas o par precisa ser único no split);
-- `CONFLICT` continua com 0 exemplos;
-- 4390 linhas seguem `unlabeled`: são os **834 sem turno no session store**
-  (sessões compactadas/não persistidas) e o que o orçamento relaxado ainda
-  suprimiu.
+`CONFLICT` continua em `PAIR_CLASSES` como classe do **domínio** (o schema do
+extrator ainda a admite, e `applied_reason="conflict_add_plus_update"` existe),
+mas fica **fora do aprendizado**: o treino remapeia as classes presentes para
+`0..k-1` e exporta `pair_classes` só com elas.
 
+A consequência de inferência é o ponto perigoso e foi fechada em
+`Modules/onnxManager.py`. Antes, sem metadado, o código inferia os nomes pelo
+prefixo de `PAIR_CLASSES` — com uma classe ausente o sklearn renumera e o
+prefixo nomeia as probabilidades **trocadas**: o modelo "parece funcionar" e
+rotula tudo errado. Agora a inferência degrada em vez de adivinhar:
+
+- `pair_classes` ausente no JSON → `degraded=True`, `reason="pair_classes_missing"`, `pairs=[]`;
+- tamanho divergente da saída → `degraded=True`, `reason="pair_classes_mismatch:<k>!=<colunas>"`.
+
+O `triage_v1.json` é, por isso, **obrigatório** ao lado do `.onnx`: o JSON
+carrega o nome das colunas na ordem exata da exportação.
+
+Testes (`tests/test_memory_triage_phase2.py`): `TestBudgetSamplingKeepsWriting`
+(o sorteio não implica `no_write`; probe explícito continua read-only) e
+`TestPairClassesNeverGuessed` (sem metadado degrada, nunca infere nome). Suíte
+completa depois do restart: **36 testes, OK**.

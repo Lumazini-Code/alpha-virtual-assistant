@@ -2247,17 +2247,26 @@ async def _extract_and_save_memories(
     # usado e `propensity` a probabilidade de ter caído nele — é o que
     # permite inverse-propensity weighting no treino.
     budget_variant = "relaxed" if is_relaxed else "normal"
+    # is_relaxed significa apenas "orcamento maior". Ele NAO implica descartar
+    # a escrita: o turno sorteado para orcamento relaxado e um turno REAL do
+    # usuario, e antes ele caia no mesmo no_write dos probes -- cerca de 10%
+    # dos turnos de producao deixavam de gravar fato e episodio, perdendo
+    # memoria em silencio. O sorteio existe para estimar o recall_gap por IPW,
+    # nao para jogar o turno fora; a escrita segue o fluxo normal.
+    sampled_budget = False
     if (not is_relaxed and probe is None and MEMORY_TRIAGE_BUDGET_RANDOM
             and MEMORY_TRIAGE_BUDGET_RANDOM_RATE > 0
             and random.random() < MEMORY_TRIAGE_BUDGET_RANDOM_RATE):
         is_relaxed = True
         budget_variant = "relaxed_random"
         propensity = MEMORY_TRIAGE_BUDGET_RANDOM_RATE
+        sampled_budget = True
     # Todo variant de instrumentação é somente leitura: replay de turnos
-    # antigos nunca pode reescrever memórias já corrigidas (§4). Apenas o
-    # variant `relaxed` muda orçamento/prompt; os demais usam o fluxo normal.
+    # antigos nunca pode reescrever memórias já corrigidas (§4).
+    # Turno sorteado para orcamento relaxado e trafego real: escreve normal.
+    # So o probe explicito e o probe="relaxed" (debug/replay) sao read-only.
     is_probe_mode = probe in _TRIAGE_PROBE_VARIANTS
-    no_write = is_probe_mode or is_relaxed
+    no_write = (is_probe_mode or is_relaxed) and not sampled_budget
     effective_turn_id = (turn_id or "").strip() or hashlib.sha1(
         f"{session_id or ''}\n{user_input}\n{assistant_response}".encode()
     ).hexdigest()[:20]
