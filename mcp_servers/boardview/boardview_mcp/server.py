@@ -17,6 +17,7 @@ from mcp.server.fastmcp import FastMCP, Image
 from . import analysis as A
 from .gencad import parse_gencad
 from .index import BoardIndex
+from .hypotheses import HypothesisStore
 from .measurements import KINDS, STATES, MeasurementStore, check_measurements
 from .render import render_region as _render
 from .render import resolve_center
@@ -116,6 +117,7 @@ def _load(path: str) -> BoardIndex:
     ix = BoardIndex(parse_gencad(p))
     _STATE["ix"] = ix
     _STATE["store"] = MeasurementStore(str(p))
+    _STATE["hyp"] = HypothesisStore(str(p))
     return ix
 
 
@@ -270,19 +272,61 @@ def add_measurement(target: str, kind: Literal["voltage", "resistance_to_gnd", "
                     value: str, unit: str | None = None,
                     state: Literal["unpowered", "adapter_only", "battery_only", "power_button_pressed",
                                    "running", "unknown"] = "unknown",
-                    note: str = "") -> dict:
+                    note: str = "",
+                    mode: Literal["vdc", "diode", "ohm", "cont", "amp", "hz", "unknown"] | None = None,
+                    confidence: Literal["ok", "suspect", "invalid"] = "ok",
+                    probe_side: Literal["top", "bottom"] | None = None) -> dict:
     """Registra uma medição do técnico. `target`: rede ('3D3V_S5'), pino ('U8.8') ou refdes. `state` = condição da
     placa na medição (resistência/diodo só valem 'unpowered'). `value` aceita 'OL' no modo diodo. Persistida por
-    arquivo de placa."""
-    item = _store().add(target, kind, value, unit, state, note)
+    arquivo de placa.
+
+    `mode` é o modo do INSTRUMENTO (vdc/diode/ohm/cont/amp/hz) e é o que permite detectar leitura feita no modo
+    errado — informe sempre que não for o óbvio do `kind`. `confidence` marca leitura duvidosa ('suspect') ou
+    descartada ('invalid'); leituras 'invalid' não entram em conclusões. `probe_side` registra o lado da placa."""
+    item = _store().add(target, kind, value, unit, state, note, mode, confidence, probe_side)
     return {"saved": item, "total": len(_store().items)}
 
 
 @mcp.tool()
 @guard
-def list_measurements() -> dict:
-    """Lista as medições registradas para a placa ativa."""
-    return {"measurements": _store().items}
+def edit_measurement(id: int, target: str | None = None, kind: str | None = None, value: str | None = None,
+                     unit: str | None = None, state: str | None = None, note: str | None = None,
+                     mode: str | None = None, confidence: str | None = None,
+                     probe_side: str | None = None) -> dict:
+    """Corrige uma medição existente no lugar (sem criar duplicata). Só os campos informados mudam."""
+    fields = {k: v for k, v in {
+        "target": target, "kind": kind, "value": value, "unit": unit, "state": state,
+        "note": note, "mode": mode, "confidence": confidence, "probe_side": probe_side,
+    }.items() if v is not None}
+    if not fields:
+        raise ValueError("nada para editar: informe ao menos um campo")
+    return {"saved": _store().edit(id, **fields)}
+
+
+@mcp.tool()
+@guard
+def mark_measurement(id: int, confidence: Literal["ok", "suspect", "invalid"], reason: str = "") -> dict:
+    """Marca a confiança de uma leitura. 'suspect' rebaixa o peso dela; 'invalid' a retira das conclusões
+    (ex.: mediu no modo diodo achando que era tensão). O histórico é preservado."""
+    return {"saved": _store().mark(id, confidence, reason)}
+
+
+@mcp.tool()
+@guard
+def supersede_measurement(old_id: int, new_id: int) -> dict:
+    """Liga uma leitura nova à antiga que ela substitui: a antiga vira 'invalid' com referência à nova."""
+    return {"superseded": _store().supersede(old_id, new_id)}
+
+
+@mcp.tool()
+@guard
+def list_measurements(include_invalid: bool = False, kind: str | None = None,
+                      target: str | None = None, net: str | None = None) -> dict:
+    """Lista as medições da placa ativa. Por padrão omite as invalidadas. `net` filtra pela rede resolvida
+    (exige que check_measurements_vs_board já tenha rodado)."""
+    items = _store().select(include_invalid, net, kind, target)
+    return {"measurements": items, "total": len(items),
+            "hidden_invalid": len(_store().items) - len(items) if not include_invalid else 0}
 
 
 @mcp.tool()
@@ -301,6 +345,139 @@ def check_measurements_vs_board(only_problems: bool = False) -> dict:
 def clear_measurements(ids: list[int] | None = None) -> dict:
     """Apaga medições por id (lista) ou TODAS se ids for omitido."""
     return {"removed": _store().remove(ids)}
+
+
+@mcp.tool()
+@guard
+def check_physics(only_contradictions: bool = True) -> dict:
+    """Aplica REGRAS DE CIRCUITO às medições cruzadas com o netlist — não compara com o nome da rede, compara as
+    leituras entre si. Detecta conjuntos fisicamente impossíveis (ex.: LX chaveando + indutor contínuo + saída sem
+    curto, mas saída em ~0 V), bootstrap descarregado (BST != LX + VCC), divisor de realimentação fora do esperado,
+    LDO habilitado sem saída, e leitura feita no modo errado do multímetro (valor na faixa de queda de diodo num
+    rail alto). Cada achado traz a regra, a explicação e o teste que discrimina. Use SEMPRE depois de registrar
+    medições e antes de condenar um componente."""
+    from .physics import check_physics as _cp
+    return _cp(_ix(), _store().items, only_contradictions)
+
+
+def _hyp() -> HypothesisStore:
+    _ix()
+    return _STATE["hyp"]
+
+
+@mcp.tool()
+@guard
+def add_hypothesis(claim: str, test: str = "", prediction: str = "",
+                   measurement_id: int | None = None, note: str = "") -> dict:
+    """Registra uma hipótese de diagnóstico com o teste que a discrimina. `claim` = o que se suspeita;
+    `test` = a medição que distingue; `prediction` = o que se espera medir SE a hipótese for verdadeira.
+    Registre ANTES de medir — a previsão é o que impede a interpretação conveniente do resultado."""
+    return {"saved": _hyp().add(claim, test, prediction, measurement_id, note),
+            "total": len(_hyp().items)}
+
+
+@mcp.tool()
+@guard
+def resolve_hypothesis(id: int, measured: str,
+                       verdict: Literal["open", "supported", "refuted", "inconclusive"],
+                       note: str = "") -> dict:
+    """Fecha uma hipótese com o valor medido e o veredito. 'refuted' é resultado útil: registre e siga."""
+    return {"saved": _hyp().resolve(id, measured, verdict, note)}
+
+
+@mcp.tool()
+@guard
+def list_hypotheses(status: Literal["all", "open", "closed"] = "all") -> dict:
+    """Lista as hipóteses. `open` mostra só as não resolvidas — é o que importa antes de pedir a próxima
+    medição."""
+    items = _hyp().select(None if status == "all" else status)
+    return {"hypotheses": items, "total": len(items),
+            "open": len([i for i in _hyp().items if i["verdict"] == "open"])}
+
+
+@mcp.tool()
+@guard
+def clear_hypotheses(ids: list[int] | None = None) -> dict:
+    """Apaga hipóteses por id (lista) ou TODAS se ids for omitido."""
+    return {"removed": _hyp().remove(ids)}
+
+
+@mcp.tool()
+@guard
+def sync_hypotheses_to_task_state(session_id: str) -> dict:
+    """Espelha o ledger de hipóteses no estado da tarefa da sessão (orchestrator).
+
+    O ledger do boardview é a fonte autoritativa, mas ele só é lido quando alguém
+    chama list_hypotheses. O task_state é injetado no system prompt a cada turno,
+    então este espelho é o que impede uma hipótese já refutada de voltar como
+    viva depois de uma compactação de contexto. Chame depois de resolver uma
+    hipótese.
+    """
+    import urllib.request
+
+    base = os.environ.get("AVA_ORCHESTRATOR_URL", "http://127.0.0.1:9000").rstrip("/")
+    token = os.environ.get("AVA_INTERNAL_TOKEN", "")
+    items = _hyp().items
+    payload = {
+        "refuted": [i["claim"] for i in items if i["verdict"] == "refuted"],
+        "supported": [i["claim"] for i in items if i["verdict"] == "supported"],
+        "open": [i["claim"] for i in items if i["verdict"] == "open"],
+    }
+    req = urllib.request.Request(
+        f"{base}/session/{session_id}/hypotheses",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return {"synced": True, "mirrored": payload, "response": json.loads(resp.read() or b"{}")}
+    except Exception as e:
+        return {"synced": False, "error": f"{type(e).__name__}: {e}", "mirrored": payload,
+                "hint": "o ledger local continua válido; o espelho é conveniência"} 
+
+
+@mcp.tool()
+@guard
+def trace_net(net: str, up_hops: int = 6, down_hops: int = 4, max_loads: int = 40) -> dict:
+    """Caminho de ENERGIA de uma rede: sobe até a fonte (atravessando indutores, ferrites, fusíveis, jumpers e o
+    próprio regulador) e desce até as cargas, com a direção inferida por topologia e nome. Devolve `source_chain`
+    (de onde vem), `downstream` (o que alimenta via elementos de série) e `direct_consumers` (ICs/conectores ligados
+    direto). Use quando precisar saber a montante de um rail morto em vez de encadear get_net à mão."""
+    from .trace import trace_net as _tn
+    return _tn(_ix(), net, up_hops, down_hops, max_loads)
+
+
+@mcp.tool()
+@guard
+def schematic_block(net: str, schematic_path: str | None = None) -> dict:
+    """Bloco de circuito em volta de uma rede, montado do NETLIST (exato): CIs com as redes do outro lado, passivos
+    com valor decodificado e a rede oposta (marcando os que vão para GND), conectores e redes vizinhas. Com
+    `schematic_path` aponta para o texto extraído do PDF, anexa linhas de contexto bruto (posicional, não confiável
+    para associação). Substitui encadear get_net + get_part à mão."""
+    from .schematic import schematic_block as _sb
+    return _sb(_ix(), net, schematic_path)
+
+
+@mcp.tool()
+@guard
+def suggest_next_test(limit: int = 8) -> dict:
+    """Ranqueia as PRÓXIMAS medições por poder de discriminação, dado o que já foi medido, as contradições de física
+    e as hipóteses abertas do ledger. Foca na área do problema (não sugere medir o rail de 1,8 V para achar defeito
+    no de 5 V). Use quando não souber o que pedir ao técnico em seguida."""
+    from .suggest import suggest_next_test as _snt
+    return _snt(_ix(), _store().items, _hyp().items, limit)
+
+
+@mcp.tool()
+@guard
+def data_quality(refdes: str | None = None, region_mm: float | None = None) -> dict:
+    """Diz em que dados do boardview se pode confiar. Sem argumentos: visão geral (testpoints sintéticos, cobertura
+    de valores decodificados, inconsistências geométricas). Com `refdes`: veredito daquele componente.
+    Use ANTES de mandar o técnico medir por coordenada — se a geometria não for confiável, localize pela serigrafia
+    da placa e use o netlist só para conectividade."""
+    from .quality import data_quality as _dq
+    return _dq(_ix(), refdes, region_mm)
 
 
 @mcp.resource("boardview://skill")

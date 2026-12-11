@@ -152,25 +152,31 @@ def _has_pair_label(row: dict) -> bool:
             in _PAIR_LABELS)
 
 
-def dedupe(rows: list[dict]) -> list[dict]:
+def dedupe(rows: list[dict], gold: Optional[dict] = None) -> list[dict]:
     """Um exemplo por (segmento, candidato).
 
     Preferencia, nesta ordem:
 
-    1. **linha com rotulo de par vence linha sem rotulo.** Nao e desempate
+    1. **linha com gold vence tudo.** O gold e o unico rotulo humano; a linha
+       que o carrega e a unica que pode representar aquele par. Sem esta regra
+       o dedupe escolhia por origem e jogava fora 125 dos 518 gold (medido em
+       2026-12-10: 393 de 518 chegavam ao treino), porque o gold vive numa
+       linha `replay`/`probe` e a `live` do mesmo par vencia o desempate.
+    2. **linha com rotulo de par vence linha sem rotulo.** Nao e desempate
        cosmetico: a variante `relaxed` costuma emitir o fato que a `base`
        suprimiu por budget. Medido em 2026-12-10: 40 pares tinham `live.base`
        com `teacher_emitted=0` e `live.relaxed`/probe com rotulo (26 DISCARD,
        9 KEEP, 5 ADD). Sem esta regra o dedupe jogava o rotulo fora e mantinha o
        vazio -- que o treino descarta, encolhendo o dataset por nada.
-    2. **gold > live > probe > probe_thinking > replay.** O mesmo par entra
+    3. **gold > live > probe > probe_thinking > replay.** O mesmo par entra
        varias vezes (medido: 18 pares live+replay); sem isso o split vaza.
-    3. **banco de origem entra na chave.** Hoje o `segment_hash` e sha1 do
+    4. **banco de origem entra na chave.** Hoje o `segment_hash` e sha1 do
        texto e ja separa escopos (medido: 0 colisoes), mas `candidate_id` e
        local ao banco. Se dois escopos tiverem o mesmo texto e o mesmo id, a
        chave sem o banco fundiria as duas amostras em silencio.
     """
     rank = {"live": 0, "probe": 1, "probe_thinking": 2, "replay": 3}
+    gold = gold or {}
     best: dict[tuple, dict] = {}
     for r in rows:
         key = (r.get("_gold_key", (None, 0))[0],
@@ -179,14 +185,21 @@ def dedupe(rows: list[dict]) -> list[dict]:
         if cur is None:
             best[key] = r
             continue
-        # Regra 1: rotulo proprio vence ausencia, antes de qualquer ranking.
+        # Regra 1: gold vence qualquer outra linha do mesmo par.
+        novo_gold = r.get("_gold_key") in gold
+        cur_gold = cur.get("_gold_key") in gold
+        if novo_gold != cur_gold:
+            if novo_gold:
+                best[key] = r
+            continue
+        # Regra 2: rotulo proprio vence ausencia, antes de qualquer ranking.
         novo_rot = _has_pair_label(r)
         cur_rot = _has_pair_label(cur)
         if novo_rot != cur_rot:
             if novo_rot:
                 best[key] = r
             continue
-        # Regra 2 (mesma condicao de rotulo): desempate por origem.
+        # Regra 3 (mesma condicao de rotulo): desempate por origem.
         if rank.get(r.get("origin") or "live", 9) < rank.get(
                 cur.get("origin") or "live", 9):
             best[key] = r
@@ -398,9 +411,16 @@ def fit_temperature(model, scaler, X: np.ndarray, y: np.ndarray,
     """
     from scipy.optimize import minimize_scalar
 
-    logits = model.decision_function(scaler.transform(X))
-    if logits.ndim == 1:
-        logits = np.stack([-logits, logits], axis=1)
+    Xs = scaler.transform(X)
+    if hasattr(model, "decision_function"):
+        logits = model.decision_function(Xs)
+        if logits.ndim == 1:
+            logits = np.stack([-logits, logits], axis=1)
+    else:
+        # MLPClassifier nao expoe decision_function. log(predict_proba) e o
+        # logit equivalente (a saida do softmax ja e a probabilidade), entao a
+        # temperatura age sobre a mesma quantidade que o ONNX exporta.
+        logits = np.log(np.clip(model.predict_proba(Xs), 1e-12, 1.0))
 
     def nll(t: float) -> float:
         z = logits / max(t, 1e-3)
@@ -526,7 +546,18 @@ def _layers_of(model) -> list[tuple[np.ndarray, np.ndarray]]:
             W = W.reshape(1, -1)
         if b.ndim == 0:
             b = b.reshape(1)
-        # Logistico binario usa 1 coluna com sigmoid; multiclasse usa k linhas.
+        # Logistico binario usa 1 linha de coeficientes, mas a saida do
+        # artefato e sempre k colunas (softmax). Exportar a linha unica
+        # produzia um grafo de 1 coluna que o Softmax axis=1 normalizava para
+        # 1.0 -- paridade quebrada e argmax sempre na mesma classe.
+        #
+        # A duplicacao precisa do fator 1/2: softmax([-z/2, z/2]) e
+        # sigmoid(z) na segunda coluna, enquanto softmax([-z, z]) daria
+        # sigmoid(2z) -- medido, max|diff|=0.15 com argmax igual, o que
+        # passaria pelo teste de paridade e serviria probabilidade errada.
+        if W.shape[0] == 1 and len(getattr(model, "classes_", [])) == 2:
+            W = np.concatenate([-0.5 * W, 0.5 * W], axis=0)
+            b = np.concatenate([-0.5 * b, 0.5 * b], axis=0)
         return [(W.T, b)]
     raise TypeError(f"modelo nao suportado para exportacao: {type(model)}")
 
@@ -699,7 +730,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     # dedupe e uma por par, e o professor via todos os candidatos daquele
     # segmento no turno -- inclusive os que o dedupe descartou.
     _fill_n_candidates(rows)
-    rows = dedupe(rows)
+    rows = dedupe(rows, gold)
     print(f"  {len(rows)} apos dedupe (segmento, candidato)")
     n_missing = sum(1 for r in rows if r.get("n_candidates") is None)
     if n_missing:
@@ -787,14 +818,34 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     scaler_sel, models_sel = _fit_head(X[sel_idx], y_b[sel_idx], w[sel_idx],
                                        len(out_classes), 31)
+    # Um candidato que preve uma unica classe na validacao nao aprendeu a
+    # separar: ele acerta a majoritaria e o macro-F1 dele e ruido. Medido em
+    # 2026-12-10: o MLP marcou val acc=0.811 e macro_f1=0.224 prevendo so ADD,
+    # venceu a selecao e no holdout reproduziu o baseline majoritario (0.147).
+    # Colapso na validacao desclassifica o candidato antes do macro-F1.
     best_name, best_f1 = None, -1.0
     for name, m in models_sel.items():
         pred = m.predict(scaler_sel.transform(X[val_idx]))
         f1 = _macro_f1(y_b[val_idx], pred, len(out_classes))
         acc = float(np.mean(pred == y_b[val_idx]))
-        print(f"  {name:8s} val acc={acc:.3f} macro_f1={f1:.3f}")
+        n_pred = int(len(set(pred.tolist())))
+        flag = "  COLAPSADO" if n_pred < 2 else ""
+        print(f"  {name:8s} val acc={acc:.3f} macro_f1={f1:.3f} "
+              f"classes={n_pred}{flag}")
+        if n_pred < 2:
+            continue
         if f1 > best_f1:
             best_name, best_f1 = name, f1
+    if best_name is None:
+        # Todos colapsaram: escolhe o de maior macro-F1 mesmo assim, mas o
+        # artefato sai marcado como colapsado e nao pode ser promovido.
+        print("  AVISO: todos os candidatos colapsaram na validacao; "
+              "mantendo o de maior macro-F1 para diagnostico.")
+        for name, m in models_sel.items():
+            pred = m.predict(scaler_sel.transform(X[val_idx]))
+            f1 = _macro_f1(y_b[val_idx], pred, len(out_classes))
+            if f1 > best_f1:
+                best_name, best_f1 = name, f1
     print(f"  escolhido: {best_name} (macro_f1 val={best_f1:.3f})")
     temp = fit_temperature(models_sel[best_name], scaler_sel,
                            X[val_idx], y_b[val_idx], len(out_classes))
@@ -807,7 +858,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     cal_te = _softmax(raw_te, temp)
     ece_before = expected_calibration_error(raw_te, y_b[te])
     ece_after = expected_calibration_error(cal_te, y_b[te])
-    print(f"  temperatura T={temp:.3f}  ECE {ece_before:.3f} -> {ece_after:.3f}")
+    # A temperatura e ajustada na validacao interna; se ela PIORA o ECE no
+    # holdout, o ajuste nao generalizou e o artefato fica sem calibracao
+    # (T=1.0). Medido em 2026-12-10: T=0.69 subiu o ECE de 0.095 para 0.142 --
+    # servir uma confianca pior que a crua e pior que nao calibrar.
+    if ece_after > ece_before:
+        print(f"  temperatura T={temp:.3f} piorou o ECE "
+              f"({ece_before:.3f} -> {ece_after:.3f}); mantendo T=1.0")
+        temp = 1.0
+        cal_te = raw_te
+        ece_after = ece_before
+    else:
+        print(f"  temperatura T={temp:.3f}  ECE {ece_before:.3f} -> {ece_after:.3f}")
 
     # ── Avaliacao ────────────────────────────────────────────────────────────
     # O criterio e macro-F1, nao acuracia. Com ~69% de ADD, a acuracia premia
@@ -863,7 +925,19 @@ def main(argv: Optional[list[str]] = None) -> int:
               f"acc {cv['acc_mean']:.3f} +- {cv['acc_std']:.3f}")
         print(f"    por fold: {cv['macro_f1_by_fold']}")
 
-    beats = model_f1 > base_f1
+    # Vitoria exige margem E nao-colapso. Medido em 2026-12-10: o MLP escolhido
+    # previu ADD em 100% dos casos e o criterio antigo (model_f1 > base_f1)
+    # marcou beats_baseline=true com 0.1474 contra 0.1472 -- diferenca de ruido
+    # entre dois modelos que fazem a MESMA coisa (chutar a majoritaria). Um
+    # modelo que so acerta a classe majoritaria nao aprendeu nada: o numero de
+    # classes com recall > 0 tem que ser >= 2.
+    classes_previstas = int(sum(1 for c in range(len(out_classes))
+                                if np.any(pred_te == c)))
+    colapsou = classes_previstas < 2
+    beats = (model_f1 > base_f1 + 0.02) and not colapsou
+    if colapsou:
+        print(f"  COLAPSO: o modelo previu so {classes_previstas} classe(s) "
+              f"no holdout -- nao aprendeu a separar, so a chutar a majoritaria.")
     if not beats:
         print("  AVISO: o modelo nao bate o baseline majoritario em macro-F1. "
               "Em shadow isso e aceitavel (serve para medir), mas nao "
@@ -898,6 +972,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         # a v1 tinha 0.62 vs 0.68 e macro-F1 de 0.25.
         "beats_baseline": bool(beats),
         "beats_baseline_by": "macro_f1",
+        # Diagnostico do colapso: quantas classes o modelo realmente previu no
+        # holdout. 1 significa "chutou a majoritaria" e invalida qualquer
+        # leitura de macro-F1 como aprendizado.
+        "classes_predicted": classes_previstas,
+        "collapsed": bool(colapsou),
         "baseline_majority_macro_f1": round(base_f1, 4),
         "macro_f1_holdout": round(model_f1, 4),
         "per_class": per_class,

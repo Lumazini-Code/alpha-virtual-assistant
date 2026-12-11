@@ -285,6 +285,7 @@ try:
         SessionStore,
         build_recall_turns,
         build_working_context,
+        clean_list,
         estimate_tokens,
         format_task_state,
         get_task_state,
@@ -303,6 +304,7 @@ except ImportError:  # execução fora da raiz do projeto (CWD diferente)
         SessionStore,
         build_recall_turns,
         build_working_context,
+        clean_list,
         estimate_tokens,
         format_task_state,
         get_task_state,
@@ -1838,6 +1840,11 @@ class TaskStateRequest(BaseModel):
     open_questions: Optional[list[str]] = None
     next_steps:     Optional[list[str]] = None
     constraints:    Optional[list[str]] = None
+
+class HypothesesMirrorRequest(BaseModel):
+    refuted:   list[str] = []
+    supported: list[str] = []
+    open:      list[str] = []
 
 class StepResult(BaseModel):
     step: int; executor: str; action: str; success: bool
@@ -8665,6 +8672,31 @@ async def put_session_task_state(session_id: str, req: TaskStateRequest):
         return {"task_state": None}
     data = {k: v for k, v in req.model_dump().items() if v is not None}
     return {"task_state": set_task_state(store, session_id, data)}
+
+
+@app.post("/session/{session_id}/hypotheses")
+async def post_session_hypotheses(session_id: str, req: HypothesesMirrorRequest):
+    """Espelha o ledger de hipóteses do boardview no estado da tarefa.
+
+    O ledger autoritativo vive no MCP boardview (por placa); este espelho existe
+    porque o `task_state` é o único canal injetado no system prompt a cada
+    turno — sem ele, o que já foi refutado volta como hipótese viva depois de uma
+    compactação de contexto.
+    """
+    store = _session_store()
+    if store is None:
+        return {"task_state": None}
+    previous = get_task_state(store, session_id) or {}
+    decisions = [d for d in clean_list(previous.get("decisions")) if not d.startswith("[hip] ")]
+    questions = [q for q in clean_list(previous.get("open_questions")) if not q.startswith("[hip] ")]
+    for line in req.refuted:
+        decisions.append(f"[hip] REFUTADA: {line}")
+    for line in req.supported:
+        decisions.append(f"[hip] CONFIRMADA: {line}")
+    for line in req.open:
+        questions.append(f"[hip] ABERTA: {line}")
+    data = {"decisions": decisions, "open_questions": questions}
+    return {"task_state": merge_task_state(store, session_id, data)}
 
 
 @app.get("/session/{session_id}/usage")

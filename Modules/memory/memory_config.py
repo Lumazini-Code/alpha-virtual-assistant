@@ -660,7 +660,7 @@ MEMORY_TRIAGE_PROBE_MAX      = int(os.getenv("AVA_MEMORY_TRIAGE_PROBE_MAX", "3")
 MEMORY_TRIAGE_PU             = os.getenv("AVA_MEMORY_TRIAGE_PU", "1") != "0"
 MEMORY_TRIAGE_RENDER_LABELS  = os.getenv("AVA_MEMORY_TRIAGE_RENDER_LABELS", "1") != "0"
 MEMORY_TRIAGE_RETENTION_DAYS = int(os.getenv("AVA_MEMORY_TRIAGE_RETENTION_DAYS", "90"))
-MEMORY_TRIAGE_SHADOW         = os.getenv("AVA_MEMORY_TRIAGE_SHADOW", "0") != "0"
+MEMORY_TRIAGE_SHADOW         = os.getenv("AVA_MEMORY_TRIAGE_SHADOW", "1") != "0"
 # Alvo de "dataset em tamanho adequado" para a Fase 2 (LightGBM/MLP): a few
 # thousand rótulos. A WebUI lê este número em /triage/stats para a barra.
 MEMORY_TRIAGE_TARGET_SAMPLES = max(1, int(os.getenv("AVA_MEMORY_TRIAGE_TARGET_SAMPLES", "2000")))

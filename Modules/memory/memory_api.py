@@ -240,8 +240,10 @@ async def triage_stats(scope: Optional[str] = None):
 
 
 @app.get("/triage/gold/candidates", response_model=mem.TriageLabelsResponse)
-async def triage_gold_candidates(limit: int = 300, scope: Optional[str] = None):
-    return await mem.triage_gold_candidates(limit=limit, scope=scope)
+async def triage_gold_candidates(limit: int = 300, scope: Optional[str] = None,
+                                orphans_only: bool = False):
+    return await mem.triage_gold_candidates(
+        limit=limit, scope=scope, orphans_only=orphans_only)
 
 
 @app.get("/triage/gold", response_model=mem.TriageGoldListResponse)

@@ -2,6 +2,11 @@
 
 Permite à IA cruzar o que foi medido (tensão, resistência/diodo ao GND,
 continuidade) com a topologia da placa.
+
+Cada medição carrega metadados que dizem COMO foi medida e QUANTO se confia
+nela. Sem eles, uma leitura feita no modo errado do multímetro vira premissa
+de diagnóstico — foi assim que uma queda de diodo de 0,55 V foi lida como
+tensão de saída de um buck.
 """
 from __future__ import annotations
 
@@ -15,8 +20,21 @@ from .index import BoardIndex
 
 KINDS = ("voltage", "resistance_to_gnd", "diode_to_gnd", "continuity", "current", "frequency", "note")
 STATES = ("unpowered", "adapter_only", "battery_only", "power_button_pressed", "running", "unknown")
+
+# Modo do instrumento. "unknown" existe para medições antigas, gravadas antes
+# deste campo, e é tratado como suspeito pelas regras de física.
+MODES = ("vdc", "diode", "ohm", "cont", "amp", "hz", "unknown")
+CONFIDENCE = ("ok", "suspect", "invalid")
+PROBE_SIDES = ("top", "bottom")
+
 UNIT_DEFAULT = {"voltage": "V", "resistance_to_gnd": "ohm", "diode_to_gnd": "V", "current": "A",
                 "frequency": "Hz", "continuity": "", "note": ""}
+
+# Modo esperado por tipo de medição; usado quando o técnico não informa.
+MODE_FOR_KIND = {"voltage": "vdc", "resistance_to_gnd": "ohm", "diode_to_gnd": "diode",
+                 "continuity": "cont", "current": "amp", "frequency": "hz", "note": "unknown"}
+
+EDITABLE = ("target", "kind", "value", "unit", "state", "note", "mode", "confidence", "probe_side")
 
 
 def data_dir() -> Path:
@@ -35,28 +53,111 @@ class MeasurementStore:
                 self.items = json.loads(self.path.read_text())
             except Exception:
                 self.items = []
+        # Normaliza itens gravados antes dos campos novos existirem.
+        for it in self.items:
+            it.setdefault("mode", MODE_FOR_KIND.get(it.get("kind", ""), "unknown"))
+            it.setdefault("confidence", "ok")
+            it.setdefault("superseded_by", None)
+            it.setdefault("probe_side", None)
 
     def _save(self) -> None:
         self.path.write_text(json.dumps(self.items, ensure_ascii=False, indent=1))
 
-    def add(self, target: str, kind: str, value, unit: str | None, state: str, note: str) -> dict:
+    def _next_id(self) -> int:
+        return max((i["id"] for i in self.items), default=0) + 1
+
+    def add(self, target: str, kind: str, value, unit: str | None, state: str, note: str,
+            mode: str | None = None, confidence: str = "ok", probe_side: str | None = None) -> dict:
         if kind not in KINDS:
             raise ValueError(f"kind inválido '{kind}'. Use: {', '.join(KINDS)}")
         if state not in STATES:
             raise ValueError(f"state inválido '{state}'. Use: {', '.join(STATES)}")
-        nid = (max((i["id"] for i in self.items), default=0)) + 1
-        item = {"id": nid, "target": target, "kind": kind, "value": value,
+        mode = mode or MODE_FOR_KIND.get(kind, "unknown")
+        if mode not in MODES:
+            raise ValueError(f"mode inválido '{mode}'. Use: {', '.join(MODES)}")
+        if confidence not in CONFIDENCE:
+            raise ValueError(f"confidence inválida '{confidence}'. Use: {', '.join(CONFIDENCE)}")
+        if probe_side is not None and probe_side not in PROBE_SIDES:
+            raise ValueError(f"probe_side inválido '{probe_side}'. Use: {', '.join(PROBE_SIDES)}")
+        item = {"id": self._next_id(), "target": target, "kind": kind, "value": value,
                 "unit": unit if unit is not None else UNIT_DEFAULT[kind], "state": state,
-                "note": note, "ts": time.strftime("%Y-%m-%d %H:%M:%S")}
+                "note": note, "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "mode": mode, "confidence": confidence, "superseded_by": None,
+                "probe_side": probe_side}
         self.items.append(item)
         self._save()
         return item
+
+    def get(self, mid: int) -> dict:
+        for it in self.items:
+            if it["id"] == mid:
+                return it
+        raise KeyError(f"medição {mid} não existe")
+
+    def edit(self, mid: int, **fields) -> dict:
+        """Corrige uma medição no lugar. Campos desconhecidos são rejeitados."""
+        bad = [k for k in fields if k not in EDITABLE]
+        if bad:
+            raise ValueError(f"campos não editáveis: {', '.join(bad)}. Use: {', '.join(EDITABLE)}")
+        it = self.get(mid)
+        if "kind" in fields and fields["kind"] not in KINDS:
+            raise ValueError(f"kind inválido '{fields['kind']}'")
+        if "state" in fields and fields["state"] not in STATES:
+            raise ValueError(f"state inválido '{fields['state']}'")
+        if "mode" in fields and fields["mode"] not in MODES:
+            raise ValueError(f"mode inválido '{fields['mode']}'")
+        if "confidence" in fields and fields["confidence"] not in CONFIDENCE:
+            raise ValueError(f"confidence inválida '{fields['confidence']}'")
+        if "probe_side" in fields and fields["probe_side"] not in PROBE_SIDES + (None,):
+            raise ValueError(f"probe_side inválido '{fields['probe_side']}'")
+        for k, v in fields.items():
+            it[k] = v
+        it["edited_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        self._save()
+        return it
+
+    def mark(self, mid: int, confidence: str, reason: str = "") -> dict:
+        """Marca a confiança de uma leitura. 'invalid' a retira das conclusões."""
+        if confidence not in CONFIDENCE:
+            raise ValueError(f"confidence inválida '{confidence}'. Use: {', '.join(CONFIDENCE)}")
+        it = self.get(mid)
+        it["confidence"] = confidence
+        if reason:
+            it["confidence_reason"] = reason
+        it["marked_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        self._save()
+        return it
+
+    def supersede(self, old_id: int, new_id: int) -> dict:
+        """Liga uma leitura nova à antiga que ela substitui (histórico preservado)."""
+        old = self.get(old_id)
+        self.get(new_id)
+        old["superseded_by"] = new_id
+        old["confidence"] = "invalid"
+        old["confidence_reason"] = f"substituída pela medição #{new_id}"
+        self._save()
+        return old
 
     def remove(self, ids: list[int] | None) -> int:
         before = len(self.items)
         self.items = [] if ids is None else [i for i in self.items if i["id"] not in ids]
         self._save()
         return before - len(self.items)
+
+    def select(self, include_invalid: bool = False, net: str | None = None,
+               kind: str | None = None, target: str | None = None) -> list[dict]:
+        out = []
+        for it in self.items:
+            if not include_invalid and it.get("confidence") == "invalid":
+                continue
+            if kind and it.get("kind") != kind:
+                continue
+            if target and it.get("target") != target:
+                continue
+            if net and it.get("resolved_net") != net:
+                continue
+            out.append(it)
+        return out
 
 
 def _to_float(v) -> float | None:
@@ -90,6 +191,11 @@ def check_measurements(ix: BoardIndex, items: list[dict]) -> list[dict]:
         sev = "info"
         v = _to_float(it["value"])
         kind, state = it["kind"], it["state"]
+        conf = it.get("confidence", "ok")
+        if conf == "invalid":
+            out.append({**it, "resolved_net": net, "severity": "info",
+                        "flags": ["medição invalidada: não entra em conclusões"]})
+            continue
         if info and info.kind == "ground" and kind in ("resistance_to_gnd", "diode_to_gnd"):
             flags.append("alvo é a própria rede de GND: a medição ao GND não tem significado (meça num pino/rede de sinal ou rail)")
             out.append({**it, "resolved_net": net, "severity": "warn", "flags": flags})
@@ -143,5 +249,8 @@ def check_measurements(ix: BoardIndex, items: list[dict]) -> list[dict]:
             flags.append("continuidade registrada" if str(it["value"]).lower() in ("1", "true", "yes", "sim") else "SEM continuidade registrada")
         if net and info and info.kind == "power" and not flags:
             flags.append(f"rail {net} (~{info.voltage_hint if info.voltage_hint else '?'} V, {info.state_hint or 'estado desconhecido'})")
+        if conf == "suspect":
+            flags.append("LEITURA SUSPEITA: confirme o modo do instrumento antes de usar em diagnóstico")
+            sev = "info"
         out.append({**it, "resolved_net": net, "severity": sev, "flags": flags})
     return out

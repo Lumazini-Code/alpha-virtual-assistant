@@ -331,10 +331,141 @@ def feature_fingerprint() -> str:
     return hashlib.sha1(payload.encode()).hexdigest()[:16]
 
 
+# ── Unidade de decisao: SEGMENTO (v3) ────────────────────────────────────────
+#
+# Medido em 2026-12-11 sobre os 4 bancos de producao (7786 linhas, 3212 pares
+# rotulados, 543 segmentos): 72,8% dos segmentos tem o MESMO rotulo em todos os
+# candidatos. Treinar por par ensina o modelo a ignorar o candidato -- a
+# informacao que a tarefa pede -- e infla o desbalanceamento (62,5% ADD por
+# segmento contra 58,2% por par).
+#
+# O vetor de segmento agrega os pares do segmento (max + media do bloco
+# escalar). O max e o que carrega o sinal de dedup: max(cosine) e a melhor
+# correspondencia que o segmento encontrou, max(ce_score) o melhor score do
+# cross-encoder. A media diz o quanto o segmento inteiro "parece conhecido".
+#
+# Este layout NAO substitui o de par: o artefato declara qual unidade usa, e
+# os dois convivem. Mudar aqui exige bump de SEGMENT_FEATURE_VERSION.
+SEGMENT_FEATURE_VERSION = "triage_seg_v1"
+
+# Agregadores aplicados a cada escalar do par. Ordem fixa.
+SEGMENT_AGGREGATORS: tuple[str, ...] = ("max", "mean")
+# Escalares que so fazem sentido no nivel do segmento (nao existem no par).
+SEGMENT_EXTRA_NAMES: tuple[str, ...] = (
+    "n_pairs_norm",     # quantos pares o segmento tem, /16
+    "has_candidate",    # 1.0 se ao menos um par tem candidato real
+)
+SEGMENT_SCALAR_NAMES: tuple[str, ...] = tuple(
+    f"{agg}_{name}" for agg in SEGMENT_AGGREGATORS for name in SCALAR_NAMES
+) + SEGMENT_EXTRA_NAMES
+SEGMENT_INPUT_DIM = len(SEGMENT_SCALAR_NAMES)
+
+
+def segment_block(rows: Sequence[dict], *, now: Optional[float] = None,
+                  same_scope_hint: float = 0.0) -> np.ndarray:
+    """Vetor de SEGMENTO (SEGMENT_INPUT_DIM,) agregando os pares do segmento.
+
+    rows: as linhas de memory_triage_sample daquele segmento (uma por
+    candidato). Lista vazia e erro de programacao -- um segmento sem par nao
+    tem decisao a tomar.
+
+    A agregacao e max + media por escalar. Nao ha embedding aqui: a cosine de
+    cada par ja foi calculada pelo builder de par, e o max dela e a melhor
+    correspondencia do segmento.
+    """
+    if not rows:
+        raise ValueError("segment_block precisa de ao menos uma linha")
+    X = np.vstack([scalar_block(r, now=now, same_scope_hint=same_scope_hint)
+                   for r in rows])
+    n_pairs = float(len(rows))
+    has_cand = 1.0 if any(r.get("candidate_id") is not None for r in rows) else 0.0
+    extras = np.asarray([min(n_pairs, 16.0) / 16.0, has_cand], dtype=np.float32)
+    return np.concatenate([X.max(axis=0), X.mean(axis=0), extras]).astype(np.float32)
+
+
+def build_segment_batch(groups: Iterable[Sequence[dict]], *,
+                        now: Optional[float] = None,
+                        same_scope_hints: Optional[Sequence[float]] = None,
+                        ) -> np.ndarray:
+    """Empilha segment_block para um lote de segmentos. Ordem preservada."""
+    groups = list(groups)
+    hints = (list(same_scope_hints) if same_scope_hints is not None
+             else [0.0] * len(groups))
+    if len(hints) != len(groups):
+        raise ValueError("same_scope_hints precisa do mesmo tamanho de groups")
+    out = np.empty((len(groups), SEGMENT_INPUT_DIM), dtype=np.float32)
+    for i, rows in enumerate(groups):
+        out[i] = segment_block(rows, now=now, same_scope_hint=hints[i])
+    return out
+
+
+def segment_fingerprint() -> str:
+    """Hash do layout de segmento -- vai para o JSON do artefato."""
+    payload = "|".join((SEGMENT_FEATURE_VERSION, ",".join(SEGMENT_SCALAR_NAMES),
+                        ",".join(SEGMENT_AGGREGATORS)))
+    return hashlib.sha1(payload.encode()).hexdigest()[:16]
+
+
+# Rotulos que a cabeca de SEGMENTO aprende. Estagio 1 e binario: o segmento
+# vira memoria (ADD) ou nao (DISCARD). NOOP/UPDATE/MERGE ficam FORA do estagio
+# 1 -- "ja sei disso" nao e nem guardar nem descartar, e misturar os tres
+# ensina a cabeca a confundir redundancia com irrelevancia.
+SEGMENT_STAGE1_CLASSES: tuple[str, ...] = ("DISCARD", "ADD")
+# Estagio 2: "e novo ou atualiza o que?". Medido AUC 0,564 +- 0,074 no nivel do
+# segmento -- acima do acaso, longe de autoridade. O artefato so promove o
+# estagio 2 se ele bater o limiar; caso contrario o caminho e abstencao.
+SEGMENT_STAGE2_CLASSES: tuple[str, ...] = ("ADD", "EXISTS")
+
+
+def segment_stage1_label(labels: Sequence[str]) -> Optional[int]:
+    """Indice em SEGMENT_STAGE1_CLASSES a partir dos rotulos dos pares.
+
+    Usa o rotulo MAJORITARIO do segmento. Segmento sem rotulo (ou so com
+    NOOP/UPDATE/MERGE) devolve None: nao e exemplo do estagio 1.
+    """
+    from collections import Counter
+    clean = [(l or "").strip().upper() for l in labels]
+    clean = [l for l in clean if l in SEGMENT_STAGE1_CLASSES]
+    if not clean:
+        return None
+    maj = Counter(clean).most_common(1)[0][0]
+    return SEGMENT_STAGE1_CLASSES.index(maj)
+
+
+def segment_stage2_label(labels: Sequence[str]) -> Optional[int]:
+    """Indice em SEGMENT_STAGE2_CLASSES: ADD(0) vs EXISTS(1).
+
+    EXISTS agrupa UPDATE/NOOP/MERGE -- tudo que significa "o fato ja existe em
+    alguma forma". DISCARD fica de fora: descartar nao e "atualizar o que".
+    """
+    from collections import Counter
+    clean = [(l or "").strip().upper() for l in labels]
+    add = sum(1 for l in clean if l == "ADD")
+    exists = sum(1 for l in clean if l in ("UPDATE", "NOOP", "MERGE"))
+    if add == 0 and exists == 0:
+        return None
+    return 0 if add >= exists else 1
+
+
+def segment_purity(labels: Sequence[str]) -> float:
+    """Fracao dos pares que concordam com o rotulo majoritario (0..1)."""
+    from collections import Counter
+    clean = [(l or "").strip().upper() for l in labels if (l or "").strip()]
+    if not clean:
+        return 0.0
+    return Counter(clean).most_common(1)[0][1] / float(len(clean))
+
+
 __all__ = [
     "FEATURE_VERSION", "EMB_DIM", "N_BLOCKS", "PROJ_DIM", "N_SCALARS",
     "INPUT_DIM", "SCALAR_NAMES", "PAIR_CLASSES", "KEEP_CLASSES",
     "FACT_TYPES", "VALIDITIES", "build_input", "build_batch", "scalar_block",
     "head_a_label", "head_b_label", "head_c_label", "head_d_target",
     "feature_fingerprint", "cosine_from_embeddings",
+    # unidade de segmento (v3)
+    "SEGMENT_FEATURE_VERSION", "SEGMENT_SCALAR_NAMES", "SEGMENT_INPUT_DIM",
+    "SEGMENT_AGGREGATORS", "SEGMENT_EXTRA_NAMES", "SEGMENT_STAGE1_CLASSES",
+    "SEGMENT_STAGE2_CLASSES", "segment_block", "build_segment_batch",
+    "segment_fingerprint", "segment_stage1_label", "segment_stage2_label",
+    "segment_purity",
 ]

@@ -43,9 +43,32 @@ Outros transportes: `--transport streamable-http|sse`.
 
 ## Tools
 
-`load_board`, `board_info`, `list_power_rails`, `search_parts`, `get_part`, `search_nets`, `get_net`,
-`trace_connectivity`, `neighbors`, `power_rail_analysis`, `render_region`, `add_measurement`, `list_measurements`,
-`check_measurements_vs_board`, `clear_measurements`. O recurso `boardview://skill` serve o `SKILL.md`.
+**Exploração:** `load_board`, `board_info`, `list_power_rails`, `search_parts`, `get_part`, `search_nets`,
+`get_net`, `trace_connectivity`, `neighbors`, `power_rail_analysis`, `render_region`.
+
+**Caminho de energia e bloco:** `trace_net` (sobe até a fonte e desce até as cargas, com direção inferida),
+`schematic_block` (bloco em volta de uma rede, montado do netlist).
+
+**Medições:** `add_measurement` (com `mode`, `confidence`, `probe_side`), `edit_measurement`,
+`mark_measurement`, `supersede_measurement`, `list_measurements`, `clear_measurements`.
+
+**Análise:** `check_physics` (regras de circuito: contradições físicas, bootstrap, divisor, LDO, modo
+errado do multímetro), `check_measurements_vs_board` (cruzamento com o nome das redes), `data_quality`
+(em que dados confiar), `suggest_next_test` (o que medir em seguida).
+
+**Ledger de hipóteses:** `add_hypothesis`, `resolve_hypothesis`, `list_hypotheses`, `clear_hypotheses`,
+`sync_hypotheses_to_task_state` (espelha no estado da tarefa do orchestrator).
+
+O recurso `boardview://skill` serve o `SKILL.md`.
+
+### Por que `check_physics` existe
+
+`check_measurements_vs_board` compara a leitura com o **nome** da rede — útil, mas cego para
+incompatibilidades entre leituras. `check_physics` compara as leituras **entre si** pela topologia:
+`BST ≈ LX + VCC`, `Vout ≈ LX` com indutor contínuo e saída sem curto, divisor
+`Vout = Vref·(1+Rtop/Rbot)`, limiar de enable, e a sanidade da própria medição (valor na faixa de
+queda de diodo num rail alto = provável modo errado do instrumento). Cada achado traz a regra violada, a
+explicação e o teste que discrimina.
 
 ## Limites
 

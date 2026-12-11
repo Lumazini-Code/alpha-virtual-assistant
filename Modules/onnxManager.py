@@ -837,6 +837,12 @@ TRIAGE_MODEL_DIR = Path(os.getenv(
 ))
 TRIAGE_MODEL_VERSION = os.getenv("AVA_TRIAGE_MODEL_VERSION", "triage_v1")
 TRIAGE_ENABLED = os.getenv("AVA_MEMORY_TRIAGE", "1") != "0"
+# Limiar de abstencao por confianca. O run_shadow aplica o mesmo valor
+# (AVA_MEMORY_TRIAGE_SHADOW_MIN_CONF); ler a MESMA env var aqui evita que
+# /v1/triage responda abstain=false num caso que o shadow trataria como
+# abstenção -- era o bug de contrato da §5.8 do documento de pendencias.
+TRIAGE_MIN_CONFIDENCE = float(
+    os.getenv("AVA_MEMORY_TRIAGE_SHADOW_MIN_CONF", "0.55"))
 
 
 class TriageModel:
@@ -967,8 +973,23 @@ class TriagePair(BaseModel):
     abstain: bool = False
 
 
+class TriageSegmentDecision(BaseModel):
+    """Decisao no nivel do SEGMENTO (artefato com unit='segment')."""
+    segment_id: int
+    label: str = ""
+    confidence: float = 0.0
+    abstain: bool = False
+    probs: dict[str, float] = Field(default_factory=dict)
+
+
 class TriageResponse(BaseModel):
     pairs: list[TriagePair]
+    # Preenchido so quando o artefato carregado tem unit='segment'. Os dois
+    # layouts nao sao intercambiaveis: o de par decide por candidato, o de
+    # segmento decide se o segmento vira memoria. Manter os dois campos
+    # explicitos impede que um chamador leia 'pairs' vazio como "sem decisao".
+    segments: list[TriageSegmentDecision] = Field(default_factory=list)
+    unit: str = "pair"
     model_version: str = ""
     feature_fingerprint: str = ""
     degraded: bool = False
@@ -981,6 +1002,119 @@ def _cosine(a: np.ndarray, b: np.ndarray) -> float:
     if na <= 1e-9 or nb <= 1e-9:
         return 0.0
     return float(np.dot(a, b) / (na * nb))
+
+
+async def _triage_segment(req: "TriageRequest", model: "TriageModel",
+                         ce_scores: dict, ce_failed: bool,
+                         t0: float, *, seg_embs: np.ndarray,
+                         cand_embs: np.ndarray) -> "TriageResponse":
+    """Inferencia com artefato de SEGMENTO (unit='segment').
+
+    Uma linha por segmento: o builder agrega os pares daquele segmento
+    (max + media do bloco escalar). O modelo responde "este segmento vira
+    memoria?" -- ADD vs DISCARD -- e o limiar vem do artefato, calibrado sob
+    custo assimetrico no treino.
+
+    O estagio 2 (novo vs ja existe) NAO e previsto aqui: medido AUC 0,564 no
+    nivel do segmento e a cosine invertida (o "ja existe" tem cosine maior).
+    Quando o artefato declara stage2.trained=false, a resposta marca
+    abstain=True para tudo que nao for DISCARD -- o chamador manda ao LLM.
+    """
+    try:
+        from memory.memory_triage_features import (
+            build_segment_batch, segment_fingerprint)
+    except ImportError:
+        from Modules.memory.memory_triage_features import (  # type: ignore
+            build_segment_batch, segment_fingerprint)
+
+    want_fp = model.meta.get("feature_fingerprint")
+    got_fp = segment_fingerprint()
+    if want_fp and want_fp != got_fp:
+        log.warning(
+            f"[TRIAGE] artefato de segmento {model.version} treinado com "
+            f"features {want_fp}, builder atual e {got_fp}: degradado")
+        return TriageResponse(
+            pairs=[], segments=[], unit="segment",
+            model_version=model.version, feature_fingerprint=got_fp,
+            degraded=True, reason=f"feature_mismatch:{want_fp}!={got_fp}",
+            latency_ms=round((time.perf_counter() - t0) * 1000, 2),
+        )
+
+    classes = model.meta.get("classes") or []
+    if not classes:
+        return TriageResponse(
+            pairs=[], segments=[], unit="segment",
+            model_version=model.version, feature_fingerprint=got_fp,
+            degraded=True, reason="classes_missing",
+            latency_ms=round((time.perf_counter() - t0) * 1000, 2),
+        )
+
+    threshold = float(model.meta.get("threshold") or 0.5)
+    stage2_trained = bool((model.meta.get("stage2") or {}).get("trained"))
+    add_idx = classes.index("ADD") if "ADD" in classes else 1
+
+    groups: list[list[dict]] = []
+    for si, s in enumerate(req.segments):
+        rows = []
+        for ci, c in enumerate(req.candidates):
+            ce = ce_scores.get((s.id, c.id))
+            rows.append({
+                # Embeddings ja calculados pelo chamador (o endpoint calcula
+                # uma vez, com fallback para o embedder). Usar s.embedding
+                # aqui daria cosine 0 sempre que o cliente nao mandasse o
+                # vetor -- e o cliente nao manda.
+                "cosine": _cosine(seg_embs[si], cand_embs[ci]),
+                "cross_encoder_score": ce,
+                "used_in_answer": 0,
+                "rank": ci + 1,
+                "role": s.role,
+                "n_chars": len(s.text or ""),
+                "has_deictic": 0,
+                "segment_index": 0,
+                "weight": 1.0,
+                "n_candidates": len(req.candidates),
+                "candidate_id": c.id,
+                "candidate_text_snapshot": c.text or "",
+            })
+        groups.append(rows)
+
+    X = build_segment_batch(groups)
+    probs = await asyncio.get_event_loop().run_in_executor(
+        None, model.predict, X)
+
+    out: list[TriageSegmentDecision] = []
+    for i, s in enumerate(req.segments):
+        p = probs[i]
+        named = {classes[j]: round(float(p[j]), 6) for j in range(len(classes))}
+        # A decisao vem do LIMIAR calibrado no treino, nao do argmax. O limiar
+        # saiu da varredura do custo assimetrico (perder ADD vale 5x gravar
+        # duplicata) e pode ser bem diferente de 0,5 -- medido, 0,29 no
+        # artefato atual. Usar argmax aqui ignoraria a calibracao inteira.
+        p_add = float(p[add_idx])
+        label = "ADD" if p_add >= threshold else "DISCARD"
+        conf = p_add if label == "ADD" else (1.0 - p_add)
+        # Abstenção: sem cross-encoder, abaixo do limiar de confianca, ou
+        # quando o estagio 2 nao existe e o segmento NAO foi descartado --
+        # nesse caso "vira memoria" e tudo que a rede sabe dizer, e quem
+        # decide novo-vs-existente e o LLM.
+        abstain = bool(
+            ce_failed
+            or conf < TRIAGE_MIN_CONFIDENCE
+            or (not stage2_trained and label != "DISCARD")
+        )
+        out.append(TriageSegmentDecision(
+            segment_id=s.id, label=label, confidence=round(conf, 6),
+            abstain=abstain, probs=named,
+        ))
+
+    return TriageResponse(
+        pairs=[], segments=out, unit="segment",
+        model_version=model.version,
+        feature_fingerprint=model.meta.get("feature_fingerprint", ""),
+        degraded=False,
+        reason="cross_encoder_unavailable" if ce_failed else "",
+        latency_ms=round((time.perf_counter() - t0) * 1000, 2),
+    )
 
 
 @app.post("/v1/triage", response_model=TriageResponse)
@@ -1067,6 +1201,14 @@ async def triage(req: TriageRequest):
     # inferencia falharia por linha, no meio do turno. Degradar com motivo
     # explicito e a unica saida segura -- shadow e observabilidade, nao
     # caminho critico.
+    # ── Artefato de SEGMENTO (unit='segment') ────────────────────────────────
+    # Layout diferente do de par: uma linha por segmento, agregando os pares.
+    # Despacha antes da trava de fingerprint de par, porque os dois builders
+    # tem hashes distintos por construcao.
+    if (model.meta.get("unit") or "pair") == "segment":
+        return await _triage_segment(req, model, ce_scores, ce_failed, t0,
+                                     seg_embs=seg_embs, cand_embs=cand_embs)
+
     want_fp = model.meta.get("feature_fingerprint")
     got_fp = feature_fingerprint()
     if want_fp and want_fp != got_fp:
@@ -1153,7 +1295,17 @@ async def triage(req: TriageRequest):
             confidence=round(float(p[best_j]), 6),
             # Sem cross-encoder a decisao e abstain: a feature mais forte do
             # par esta ausente e o modelo foi treinado com ela presente.
-            abstain=bool(ce_failed or rows[i]["cross_encoder_score"] is None),
+            #
+            # O limiar de confianca entra AQUI tambem, nao so no run_shadow.
+            # Antes, /v1/triage devolvia abstain=false com confianca 0.444 e
+            # quem chamasse o endpoint direto (fora do shadow) recebia uma
+            # decisao que o caminho real trataria como abstenção. Os dois
+            # lados leem a MESMA env var para nao divergirem.
+            abstain=bool(
+                ce_failed
+                or rows[i]["cross_encoder_score"] is None
+                or float(p[best_j]) < TRIAGE_MIN_CONFIDENCE
+            ),
         ))
 
     return TriageResponse(

@@ -6,6 +6,15 @@ artefato instalado. Revisado e **aplicado** no mesmo dia: os itens 1 a 5 da
 
 Ordem: primeiro o que está errado no modelo, depois o incidente de CPU.
 
+> **Aplicado em 2026-12-11 (§5.6 e §5.8).** A unidade de decisão passou de par
+> para segmento, com dois estágios e custo assimétrico explícito. Duas
+> afirmações da §5.6 **não se sustentaram na medição** e foram corrigidas na
+> §5.10: o `gate_score` não tem sinal aproveitável (existe em 11 de 1144
+> segmentos, e só nos suprimidos) e a camada determinística por cosine
+> **inverte** a decisão (o "já existe" tem cosine maior que o novo). O
+> resultado honesto: o estágio 1 tem AUC 0,90 mas **não bate o "sempre ADD"
+> sob o custo 5x** — `authority=none` no artefato.
+
 ---
 
 ## 0. O que mudou nesta revisão
@@ -573,3 +582,296 @@ Testes (`tests/test_memory_triage_phase2.py`): `TestBudgetSamplingKeepsWriting`
 (o sorteio não implica `no_write`; probe explícito continua read-only) e
 `TestPairClassesNeverGuessed` (sem metadado degrada, nunca infere nome). Suíte
 completa depois do restart: **36 testes, OK**.
+
+---
+
+## 5. A unidade de decisão está errada (medido, 2026-12-11)
+
+Investigação feita depois do treino de 2026-12-11 (`logreg_C0.05`, 5 classes,
+holdout n=371, acc 0,329 / macro-F1 0,279 contra 0,582 / 0,147 do "sempre ADD").
+O modelo bate o baseline no critério declarado do artefato e **perde em
+acurácia**, com custo assimétrico: **72,7% dos ADD reais viram não-ADD**
+(memória perdida) contra 12,3% de falso ADD.
+
+> **Correção de 2026-12-11 00:50.** A primeira versão desta seção trazia números
+> de uma bateria de experimentos que **não se reproduzem** com o código e o banco
+> atuais (não há script versionado que os gere). Os valores abaixo foram
+> remedidos com `scripts/triage_diagnose.py` sobre os 4 bancos de produção
+> (7786 linhas, 3212 pares rotulados, 552 segmentos, 31 sessões). Onde a versão
+> anterior divergia, o texto foi reescrito e a divergência está anotada — em
+> especial `role_is_user`, que **não** é feature morta.
+
+### 5.1 O rótulo é do segmento, não do par
+
+Base: 3212 pares rotulados em 552 segmentos (**5,82 pares por segmento**).
+
+**72,8% dos segmentos têm o MESMO rótulo em todos os candidatos** (402 de 552).
+O modelo é treinado por par `(segmento, candidato)`, mas o rótulo não depende do
+candidato na maioria dos casos: o mesmo segmento entra ~6 vezes com rótulo
+idêntico, e o modelo aprende a **ignorar o candidato** — justamente a informação
+que a tarefa pede.
+
+O desbalanceamento também é artefato da contagem: **62,5% ADD por segmento**
+(345/552) contra **58,2% ADD por par** (1869/3212). A diferença é menor do que a
+versão anterior desta seção afirmava (64% vs 26%), mas a duplicação de rótulo
+continua real e é o argumento que importa.
+
+Testado e descartado: agregar as probabilidades dos pares por segmento
+(max/mean) **não** recupera o recall de ADD. Agregar depois do fato não conserta
+um modelo treinado na unidade errada.
+
+### 5.2 As features de dedup não carregam a informação que o rótulo exige
+
+Separação medida por AUC, no nível do par (n=3212):
+
+| feature | AUC ADD vs resto | AUC DISCARD vs resto |
+|---|---|---|
+| `cosine` | **0,442** | 0,684 |
+| `ce_score` | **0,495** | 0,473 |
+| `len_ratio` | 0,388 | **0,766** |
+| `role_is_user` | 0,401 | 0,684 |
+| `n_chars_norm` | 0,628 | 0,249 |
+| `position_norm` | 0,612 | 0,354 |
+
+Cosine média por classe: ADD 0,740 · UPDATE 0,740 · NOOP 0,772 · MERGE 0,820 ·
+DISCARD 0,844. ADD e UPDATE são **indistinguíveis** (0,740 nos dois), e o
+DISCARD — que deveria ser o mais distante — é o mais alto de todos. Ou seja: a
+feature que deveria decidir "isto já existe?" **não decide nada**, e a que
+deveria decidir "isto é lixo?" aponta para o lado errado.
+
+Isso é limite de informação, não de capacidade: nenhuma arquitetura conserta uma
+feature que não separa.
+
+### 5.3 Há sinal — mas só em uma das duas perguntas
+
+Medido com `logreg` (C=0,05, `class_weight=balanced`), features agregadas por
+segmento (max+mean), **CV group-by-session de 5 folds**:
+
+| estágio | n | AUC | F1 | acc |
+|---|---|---|---|---|
+| **1 — ADD vs DISCARD** | 388 (345/43) | **0,714 ± 0,190** | 0,778 | 0,690 |
+| **2 — ADD vs UPDATE/NOOP/MERGE** | 509 (345/164) | **0,511 ± 0,074** | 0,514 | 0,478 |
+
+O estágio 1 tem sinal real (AUC 0,71), mas com desvio enorme — uma sessão
+carrega quase todo o DISCARD, então o número depende de quem cai no teste. O
+estágio 2 está **no nível do acaso** (0,511): as features não separam "novo" de
+"já existe".
+
+> A versão anterior desta seção afirmava AUC 0,888 para ADD vs DISCARD e 0,667
+> para as 5 classes. **Nenhum dos dois se reproduz** — nem no nível do par, nem
+> no nível do segmento, nem com max/mean. O 0,888 não existe neste dataset.
+
+### 5.4 `role_is_user` NÃO é feature morta (correção)
+
+A versão anterior afirmava "0 em 100% das linhas". **Errado.** Medido: 2032
+user / 1180 assistant nos pares rotulados, e no gold 390 user / 128 assistant.
+Ela é uma das features **mais úteis** que existem hoje: AUC 0,684 para DISCARD
+(DISCARD é 93% user: 165 de 177 no gold). O bug que gerou o número errado não
+existe no caminho de treino — `role` chega correto do `select *` até
+`scalar_block`.
+
+### 5.5 Features constantes — o problema real de pipeline
+
+Quatro features entram no vetor e são **constantes em 100% das linhas**:
+
+| feature | valor | causa |
+|---|---|---|
+| `gate_score` | NULL | a coluna existe, ninguém a preenche no caminho de treino |
+| `gate_missing` | 1,0 | consequência do acima |
+| `attempt_index_norm` | 0,0 | `attempt_index` não existe na tabela |
+| `same_scope_hint` | 0,0 | o treino nunca passa `same_scope_hints` |
+
+Constantes não quebram o modelo (o scaler as zera), mas ocupam 4 de 20
+dimensões e escondem que o sinal do gate da Fase 1 **nunca chegou ao modelo**.
+Preencher `gate_score` é a correção de maior retorno por esforço.
+
+### 5.6 O que fazer (ordem de ataque)
+
+1. **Trocar a unidade de decisão de par para segmento.** Uma linha por segmento.
+   Elimina a duplicação de rótulo e o desbalanceamento artificial.
+2. **Decompor em dois estágios**, porque as features sustentam só um deles:
+   - **Estágio 1 — "este segmento vira memória?"** (ADD vs DISCARD). AUC 0,714.
+     É o único estágio com sinal; ainda instável (desvio 0,19).
+   - **Estágio 2 — "é novo ou atualiza o quê?"** (ADD vs UPDATE/MERGE/NOOP).
+     AUC 0,511 = acaso. **Não treinar modelo aqui.** Usar a busca vetorial como
+     camada determinística (top-1 acima de um limiar de cosine → UPDATE/MERGE;
+     abaixo → ADD) e deixar o modelo só para a faixa cinzenta.
+3. **Preencher `gate_score`** antes do retreino — é a única feature de dedup
+   que ainda não foi testada e tem fonte pronta (`scripts/triage_backfill_ce.py`).
+4. **Assimetria de custo explícita.** O critério do artefato é macro-F1, que
+   trata "perder memória" e "gravar duplicata" como iguais. Não são. Definir o
+   custo (perder ADD vale ~5x gravar duplicata) e otimizar isso.
+
+### 5.7 O que NÃO fazer
+
+Retreinar com mais dados ou mais features de embedding. O teto está na
+formulação: mais linhas de pares duplicados só reforçam o ruído. A §1.6
+recomendava "coletar mais rótulos raros" — continua válido para o estágio 2, mas
+não desbloqueia a Fase 3 sozinho, porque o estágio 2 precisa de **feature nova**
+(o `gate_score`), não de mais exemplos da mesma feature.
+
+### 5.8 Bug de contrato encontrado no caminho
+
+`/v1/triage` devolve `abstain: false` com confiança 0,444. O `abstain` do
+`onnxManager.py` só marca falha de cross-encoder; o limiar de confiança é
+aplicado depois, no `run_shadow` (`memory_triage_shadow.py`). Funciona no
+caminho real, mas quem chamar `/v1/triage` direto recebe `abstain=false` num
+caso que o shadow trataria como abstenção. Alinhar.
+
+### 5.9 Como reproduzir
+
+```bash
+docker exec -e PYTHONPATH=/app ava python /app/scripts/triage_diagnose.py
+```
+
+O script imprime: contagem e pureza de segmentos, AUC por feature (par e
+segmento), e a CV group-by-session dos dois estágios. É a fonte de todos os
+números desta seção — se um número aqui divergir do script, o script está certo.
+
+---
+
+## 5.10 Aplicação de 2026-12-11 — o que foi feito e o que a medição derrubou
+
+Os quatro itens da §5.6 e o bug da §5.8 foram atacados. Dois deles **não
+sobreviveram à medição** e estão registrados aqui para não serem retentados
+como se fossem boa ideia.
+
+### 5.10.1 Item 1 — unidade de decisão: par → segmento (aplicado)
+
+`Modules/memory/memory_triage_features.py` ganhou o layout de segmento
+(`SEGMENT_FEATURE_VERSION = "triage_seg_v1"`, `SEGMENT_INPUT_DIM = 42`):
+max + média de cada um dos 20 escalares, mais `n_pairs_norm` e
+`has_candidate`. O layout de par continua existindo — os dois não são
+intercambiáveis e o artefato declara qual usa (`unit`).
+
+Medido nos 4 bancos (7786 linhas, 3212 pares rotulados, 543 segmentos):
+
+| unidade | estágio 1 (ADD vs DISCARD) | estágio 2 (ADD vs UPDATE/NOOP/MERGE) |
+|---|---|---|
+| par (antes) | AUC 0,714 ± 0,190 | AUC 0,511 ± 0,074 |
+| **segmento** | **AUC 0,848 ± 0,088** | AUC 0,564 ± 0,074 |
+
+A unidade de segmento é o ganho real: +0,13 de AUC no estágio 1 e o desvio
+cai pela metade. O estágio 2 continua perto do acaso.
+
+### 5.10.2 Item 3 — `gate_score`: NÃO tem sinal aproveitável (derrubado)
+
+A §5.5 dizia que preencher `gate_score` era "a correção de maior retorno por
+esforço". **Medido, não é.** A coluna existe em **11 de 1144 segmentos**, e
+todos os 11 são segmentos **suprimidos** — ou seja, sem rótulo de par. Não há
+um único segmento com `gate_score` e rótulo ao mesmo tempo, então a feature
+não pode ensinar nada à cabeça B: ela é constante em 100% das linhas de treino,
+exatamente como antes.
+
+O que existe de verdade é `gate_label` (o rótulo local do gate, não o score):
+**590 dos 601 segmentos sem rótulo** têm `gate_label`. Usá-lo como rótulo
+fraco (peso 0,6) é o que leva o estágio 1 de AUC 0,848 para **0,904 ± 0,046**.
+Isso está implementado em `train_memory_triage_segment.py`
+(`GATE_WEAK_WEIGHT`), mas com uma ressalva que a §5.10.4 explica.
+
+### 5.10.3 Item 2 — estágio 2 determinístico por cosine: INVERTE (derrubado)
+
+A §5.6 propunha "top-1 acima de um limiar de cosine → UPDATE/MERGE; abaixo →
+ADD". **A cosine está invertida para essa tarefa.** Medido, max(cosine) por
+segmento:
+
+| classe | max(cosine) médio |
+|---|---|
+| ADD | 0,833 |
+| UPDATE | 0,859 |
+| NOOP | 0,846 |
+| MERGE | 0,885 |
+| DISCARD | 0,875 |
+
+O "já existe" tem cosine **maior** que o novo — o oposto do que a regra
+assume. AUC de max(cosine) para ADD vs não-ADD: **0,475** (abaixo do acaso).
+Qualquer limiar que mandasse "cosine alta → UPDATE" mandaria todo ADD para
+UPDATE. A camada determinística não é implementável com esses dados.
+
+Consequência: o artefato declara `stage2.trained = false` com
+`reason = "auc_at_chance_and_cosine_inverted"`, e o caminho é abstenção → LLM.
+
+### 5.10.4 Item 4 — custo assimétrico: o modelo PERDE do baseline (medido)
+
+O critério passou a ser custo, não macro-F1: perder um ADD vale 5x gravar uma
+duplicata (`COST_FALSE_NEGATIVE = 5`). O limiar sai da varredura do custo
+esperado, não de 0,5.
+
+O resultado é o que importa e é desconfortável:
+
+| | custo médio (5 folds) | folds ganhos |
+|---|---|---|
+| modelo (limiar de custo) | 0,0747 ± 0,0248 | **0 / 5** |
+| baseline "sempre ADD" | 0,0721 ± 0,0240 | — |
+
+**O modelo empata ou perde.** A razão é aritmética: DISCARD é ~6% dos
+segmentos (58 de 923 out-of-fold). A 5x, o limiar ótimo é **0,01** — ou seja,
+"nunca descarte", que é o baseline. Varrendo a razão de custo:
+
+| razão | limiar ótimo | custo modelo | custo baseline | ganha? |
+|---|---|---|---|---|
+| 1x | 0,15 | 0,0531 | 0,0628 | sim |
+| 2x | 0,08 | 0,0607 | 0,0628 | sim |
+| 3x | 0,01 | 0,0628 | 0,0628 | empata |
+| 5x | 0,01 | 0,0628 | 0,0628 | empata |
+
+O sinal existe (AUC 0,90), mas **não há onde usá-lo**: com DISCARD raro e
+custo 5x, a decisão ótima é não decidir. O artefato carrega
+`authority = "none"` — a Fase 3 **não deve** dar poder de escrita a esta rede.
+
+A faixa em que o modelo é útil é estreita e mensurável: descartando quando
+P(ADD) < 0,10, pega 9 de 58 DISCARD e perde 4 de 865 ADD (precisão 0,69). É
+uma política de veto, não de escrita — e só compensa se o custo relativo for
+≤ 2x.
+
+### 5.10.5 §5.8 — abstain alinhado (aplicado)
+
+`/v1/triage` agora aplica `TRIAGE_MIN_CONFIDENCE` (mesma env var do shadow,
+`AVA_MEMORY_TRIAGE_SHADOW_MIN_CONF`) na própria resposta, em vez de deixar o
+limiar só no `run_shadow`. Quem chama o endpoint direto recebe a mesma
+abstenção que o caminho real aplicaria.
+
+### 5.10.6 Bug de exportação encontrado no caminho (corrigido)
+
+O exportador ONNX escrevia **1 coluna** para regressão logística binária
+(`coef_` com uma linha), mas o grafo termina em `Softmax(axis=1)` — que
+normaliza uma coluna para 1,0 e deixa o argmax preso na mesma classe. A
+paridade sklearn × ONNX falhava com `max|diff|=0,91` e argmax divergente.
+
+A correção duplica os coeficientes negados **pela metade**:
+`softmax([-z/2, z/2]) == sigmoid(z)`. Sem o fator ½ a paridade "passa"
+(`max|diff|=0,15`, argmax igual) servindo probabilidade errada — o teste de
+paridade só olhava argmax. Depois da correção: `max|diff|=1,9e-07`.
+
+### 5.10.7 O que fazer agora
+
+1. **Não promover a rede para escrita.** `authority=none` é o veredito
+   medido. A Fase 3 continua bloqueada por dado, não por código.
+2. **O gargalo é DISCARD raro, não arquitetura.** 58 DISCARD em 923 segmentos
+   não sustentam um limiar. Coletar DISCARD (o gold humano é a única fonte
+   confiável) é o que muda o número — mais linhas de ADD não mudam nada.
+3. **Se o custo real for ≤ 2x**, a política de veto já é viável hoje: limiar
+   0,10, precisão 0,69, perde 0,5% dos ADD. Isso é decisão de produto, não de
+   modelo.
+4. **O estágio 2 precisa de feature nova.** Cosine e cross-encoder não separam
+   novo de existente (AUC 0,475 e 0,522). Sem uma feature que olhe o conteúdo
+   do candidato contra o segmento, não há o que treinar.
+
+### 5.10.8 Como reproduzir
+
+```bash
+# diagnóstico (fonte dos números de AUC)
+docker exec -e PYTHONPATH=/app ava python /app/scripts/triage_diagnose.py
+
+# treino da unidade de segmento (dry-run mede, não exporta)
+docker exec -e PYTHONPATH=/app ava \
+  python /app/scripts/train_memory_triage_segment.py --dry-run
+
+# treino real + artefato
+docker exec -e PYTHONPATH=/app ava \
+  python /app/scripts/train_memory_triage_segment.py --out Modules/memory/models
+```
+
+Testes: `tests/test_memory_triage_segment.py` (18 casos). A suíte completa
+fica em 94 testes com 1 falha pré-existente de `test_memory_triage.py`
+(confirmada com `git stash`).

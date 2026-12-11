@@ -80,6 +80,11 @@ def set_task_state(store: SessionStore, session_id: str,
     return payload
 
 
+def clean_list(value: Any) -> list[str]:
+    """Normaliza uma lista de strings do task state (dedupe, strip, limite de 12)."""
+    return _clean_list(value)
+
+
 def _clean_list(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []

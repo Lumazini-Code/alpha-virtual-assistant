@@ -171,6 +171,28 @@ async def run_shadow(turn_id: str, scope: Optional[str],
         if float(p.get("confidence") or 0.0) < SHADOW_MIN_CONFIDENCE:
             p["abstain"] = True
 
+    # Artefato de SEGMENTO: a decisao e por segmento, nao por par. Grava a
+    # mesma decisao em todas as linhas daquele segmento (a chave de escrita e
+    # (turn_id, segment_index, candidate_id), e o segmento tem N candidatos).
+    # Sem isso, um artefato de segmento rodaria e nao gravaria nada -- o
+    # shadow ficaria cego justamente para o modelo novo.
+    if (resp.get("unit") or "pair") == "segment":
+        seg_decisions = resp.get("segments") or []
+        if not seg_decisions:
+            return {"ran": True, "pairs": 0, "written": 0,
+                    "reason": "no_segment_decisions"}
+        pairs = []
+        for d in seg_decisions:
+            for c in cands:
+                pairs.append({
+                    "segment_id": d.get("segment_id"),
+                    "candidate_id": c["id"],
+                    "label": d.get("label"),
+                    "confidence": d.get("confidence"),
+                    "abstain": bool(d.get("abstain")),
+                    "probs": d.get("probs") or {},
+                })
+
     db_path = _db_for(scope)
     if not db_path:
         return {"ran": True, "pairs": len(pairs), "written": 0,

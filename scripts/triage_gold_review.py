@@ -352,7 +352,8 @@ def _prompt_targets(n: int):
 
 
 def _review_groups(client: httpx.Client, scope: Optional[str], groups_n: int,
-                   reviewer: str, notes_enabled: bool) -> None:
+                   reviewer: str, notes_enabled: bool,
+                   orphans_only: bool = False) -> None:
     """Revisão agrupada por segmento.
 
     Semântica do gold por par:
@@ -366,9 +367,11 @@ def _review_groups(client: httpx.Client, scope: Optional[str], groups_n: int,
     `contrastive_no_cue`, `contrastive_cue`) são colapsadas em uma única
     entrada; o rótulo escolhido vale para todas as variantes.
     """
-    fetch = min(1000, max(groups_n * 10, 40))
-    data = _get(client, "/triage/gold/candidates",
-                {"limit": fetch, **({"scope": scope} if scope else {})})
+    fetch = min(5000, max(groups_n * 10, 40))
+    params = {"limit": fetch, **({"scope": scope} if scope else {})}
+    if orphans_only:
+        params["orphans_only"] = "true"
+    data = _get(client, "/triage/gold/candidates", params)
     candidates = data.get("samples") or []
     groups = _group_candidates(candidates)[:groups_n]
     if not groups:
@@ -450,9 +453,12 @@ def _review_groups(client: httpx.Client, scope: Optional[str], groups_n: int,
     _print_stats(client)
 
 
-def _list(client: httpx.Client, scope: Optional[str], limit: int) -> None:
-    data = _get(client, "/triage/gold/candidates",
-                {"limit": limit, **({"scope": scope} if scope else {})})
+def _list(client: httpx.Client, scope: Optional[str], limit: int,
+          orphans_only: bool = False) -> None:
+    params = {"limit": limit, **({"scope": scope} if scope else {})}
+    if orphans_only:
+        params["orphans_only"] = "true"
+    data = _get(client, "/triage/gold/candidates", params)
     candidates = data.get("samples") or []
     if not candidates:
         print("Nenhum candidato pendente.")
@@ -492,6 +498,8 @@ def main() -> int:
     p_list.add_argument("--limit", type=int, default=20)
     p_list.add_argument("--scope", default=None,
                         help="limita a um escopo (default: todos)")
+    p_list.add_argument("--orphans", action="store_true",
+                        help="só segmentos sem rótulo nenhum (nem teacher, nem gold)")
 
     p_rev = sub.add_parser("review", parents=[common],
                            help="revisão interativa do gold set")
@@ -507,6 +515,8 @@ def main() -> int:
                        help="revisão agrupada por segmento (recomendado)")
     p_rev.add_argument("--groups", type=int, default=10,
                        help="nº de segmentos no modo agrupado")
+    p_rev.add_argument("--orphans", action="store_true",
+                       help="só segmentos sem rótulo nenhum (nem teacher, nem gold)")
 
     p_write = sub.add_parser("write", parents=[common],
                              help="grava uma revisão única (não interativo)")
@@ -527,12 +537,14 @@ def main() -> int:
         if args.cmd == "stats":
             _print_stats(client)
         elif args.cmd == "list":
-            _list(client, args.scope, args.limit)
+            _list(client, args.scope, args.limit,
+                  orphans_only=getattr(args, "orphans", False))
         elif args.cmd == "review":
             _print_stats(client)
             if args.group:
                 _review_groups(client, args.scope, args.groups, args.reviewer,
-                               notes_enabled=not args.no_notes)
+                               notes_enabled=not args.no_notes,
+                               orphans_only=getattr(args, "orphans", False))
             else:
                 _review(client, args.scope, args.limit, args.reviewer,
                         notes_enabled=not args.no_notes)

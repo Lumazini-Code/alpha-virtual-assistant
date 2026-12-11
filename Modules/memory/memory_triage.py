@@ -1029,11 +1029,19 @@ async def triage_gold_list(limit: int = 300,
 
 
 async def triage_gold_candidates(limit: int = 300,
-                                 scope: Optional[str] = None) -> TriageLabelsResponse:
+                                 scope: Optional[str] = None,
+                                 orphans_only: bool = False) -> TriageLabelsResponse:
     """Amostra estratificada para revisão, agregando todos os escopos.
 
     Nunca devolve rótulos já revisados. Cada candidato recebe `owner_scope`
     (o DB onde a amostra vive), que deve ser ecoado no POST /triage/gold.
+
+    Com `orphans_only`, devolve só segmentos SEM rótulo nenhum — nem
+    `applied_label` do teacher, nem revisão humana no gold. A ausência é
+    propriedade do SEGMENTO, não da linha: um segmento pode ter o rótulo em
+    outra linha do mesmo `segment_hash`, então o filtro é por `NOT EXISTS`
+    sobre o hash, não por `sample_id`. Sem isso, o `ORDER BY teacher_emitted
+    DESC` empurra os suprimidos para fora do LIMIT e eles nunca aparecem.
     """
     cap = max(1, min(int(limit or 300), 5000))
     explicit = (scope or "").strip()
@@ -1042,18 +1050,37 @@ async def triage_gold_candidates(limit: int = 300,
         "(s.teacher_emitted = 1 OR (s.teacher_emitted = 0 AND s.n_chars >= ?))",
     ]
     params: list[object] = [int(MEMORY_TRIAGE_SEGMENT_MIN_CHARS)]
+    if orphans_only:
+        # Segmento órfão = nenhuma linha do mesmo hash tem rótulo de par e
+        # nenhuma foi revisada no gold. O filtro de n_chars acima é relaxado:
+        # o alvo aqui é justamente o que a supressão escondeu.
+        clauses = [
+            "NOT EXISTS (SELECT 1 FROM memory_triage_sample x "
+            "WHERE x.segment_hash = s.segment_hash "
+            "AND TRIM(UPPER(COALESCE(x.applied_label, ''))) IN "
+            "('ADD','NOOP','UPDATE','CONFLICT','MERGE','DISCARD','KEEP'))",
+            "NOT EXISTS (SELECT 1 FROM memory_triage_sample y "
+            "WHERE y.segment_hash = s.segment_hash "
+            "AND y.sample_id IN (SELECT sample_id FROM memory_triage_gold))",
+        ]
+        params = []
     if explicit:
         clauses.append("s.scope = ?")
         params.append(explicit)
 
     all_rows: list[dict] = []
     has_more = False
+    # A unidade de revisão é o SEGMENTO: um segmento gera uma linha por
+    # candidato, e revisar o mesmo texto N vezes só gasta tempo do revisor.
+    # Deduplica por (escopo, hash) mantendo a primeira linha, que já vem
+    # ordenada por teacher_emitted/created_at.
+    seen: set[tuple[str, str]] = set()
     for name, db, holder in _scope_db_sources(scope):
         try:
             rows = db._conn.execute(
                 "SELECT s.* FROM memory_triage_sample s WHERE " + " AND ".join(clauses) +
                 " ORDER BY s.teacher_emitted DESC, s.created_at DESC LIMIT ?",
-                [*params, cap + 1],
+                [*params, (cap * 4 + 1) if orphans_only else (cap + 1)],
             ).fetchall()
         except sqlite3.Error as e:
             log.debug(f"[MEMORY-TRIAGE] candidatos de '{name}' ignorados: {e}")
@@ -1061,10 +1088,12 @@ async def triage_gold_candidates(limit: int = 300,
         finally:
             if holder is not None:
                 holder.close()
-        if len(rows) > cap:
-            has_more = True
-        for row in rows[:cap]:
+        for row in rows:
             item = dict(row)
+            key = (name, str(item.get("segment_hash") or item.get("sample_id")))
+            if key in seen:
+                continue
+            seen.add(key)
             item["owner_scope"] = name
             all_rows.append(item)
 

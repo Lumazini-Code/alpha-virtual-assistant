@@ -39,6 +39,7 @@ from .runner import (
 )
 from .store import SessionStore
 from .task_state import (
+    clean_list,
     format_task_state,
     get_task_state,
     merge_task_state,
@@ -78,6 +79,7 @@ __all__ = [
     "MODE_CONVERSATIONAL",
     "MODE_EXECUTION",
     "build_recall_turns",
+    "clean_list",
     "build_working_context",
     "normalize_mode",
     "split_turns",
