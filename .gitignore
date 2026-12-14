@@ -114,3 +114,22 @@ scraping_client.py
 tests
 
 .conda
+
+# Artefatos gerados da triagem v1 (dataset contem texto do usuario; nao versionar)
+Modules/memory/models/triage_episodes.jsonl
+Modules/memory/models/triage_v1_slice_report.json
+Modules/memory/models/triage_v1_cached_report.json
+Modules/memory/models/triage_learning_curve.json
+Modules/memory/models/triage_v1_hardonly_report.json
+Modules/memory/models/triage_v1_hardonly_v2_report.json
+Modules/memory/models/triage_v1_hardonly_v3_report.json
+Modules/memory/models/triage_v1_binary_report.json
+Modules/memory/models/triage_sweep_drop0_report.json
+Modules/memory/models/triage_sweep_ptr2_report.json
+Modules/memory/models/triage_v1_drop0_v2_report.json
+Modules/memory/models/triage_v1_allsources_es_report.json
+Modules/memory/models/gold_review_queue.jsonl
+Modules/memory/models/encoder_cache/
+Modules/memory/models/*.pt
+Modules/TTS/bench/vulkan-sdk/
+Modules/TTS/bench/out/

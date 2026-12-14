@@ -48,6 +48,13 @@ header{display:flex;align-items:center;gap:8px;padding:10px 16px;min-height:52px
 #chat{flex:1;overflow:auto;scroll-behavior:smooth}
 .col{max-width:760px;margin:0 auto;padding:8px 20px 24px}
 .m{display:flex;gap:12px;margin:22px 0}.m.u{justify-content:flex-end;margin:18px 0}
+/* Compactação de contexto: cartão centralizado, nem usuário nem agente. */
+.m.sys{justify-content:center;margin:26px 0}
+.syscard{width:100%;max-width:640px;border:1px dashed var(--ln);border-radius:14px;padding:12px 16px;background:var(--sf)}
+.syshd{display:flex;align-items:center;gap:6px;font:500 11.5px Geist,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:var(--mu);margin-bottom:8px}
+.syscard .txt{font:15px/1.6 Newsreader,Georgia,serif;color:var(--ink);opacity:.9}
+.syscard .txt h2,.syscard .txt h3,.syscard .txt h4{font:600 .95em Geist,sans-serif;margin:1em 0 .35em}
+.syscard .err{font-size:13px;margin-top:6px}
 .bub{background:var(--sb);border:1px solid var(--ln);padding:9px 14px;border-radius:18px 18px 4px 18px;max-width:82%;white-space:pre-wrap;word-break:break-word}
 .chip{display:inline-block;font-size:12.5px;color:var(--mu);margin-bottom:4px}
 .av{width:22px;height:22px;display:grid;place-items:center;flex:none;margin-top:2px}
@@ -882,7 +889,7 @@ function msgToUi(m){
   const flat=v=>typeof v==='string'?v:Array.isArray(v)
     ? v.map(p=>p&&p.type==='text'?(p.text||''):(p&&p.type==='image_url'?'[imagem]':'')).join('\n')
     : '';
-  if(m.type==='compaction')return {role:'a',text:flat(content),compacted:true};
+  if(m.type==='compaction')return {role:'sys',text:flat(content)};
   // Notificações internas de subagente (prefixo injetado no próximo turno)
   // não são fala do usuário — aparecem no drawer, não como bolha.
   if(m.role==='user'&&m.metadata&&m.metadata.subagent)return null;
@@ -951,6 +958,34 @@ async function*sse(body){
   if(b.trim()){const f=fr(b);if(f)yield f}
 }
 const pj=r=>{try{return JSON.parse(r)}catch{return r}};
+/* Cartão de compactação: fica entre a pergunta do usuário e a bolha do
+   assistente, então é uma mensagem própria (role 'sys'), não um item da
+   timeline. `m._compaction` guarda a referência para os deltas seguintes. */
+function compactionBubble(m,ch,reason){
+  if(m._compaction)return m._compaction;
+  const b={role:'sys',text:'',streaming:true,reason:reason||''};
+  if(ch&&Array.isArray(ch.ms)){
+    const i=ch.ms.indexOf(m);
+    let at=i<0?ch.ms.length:i;
+    // A compactação feita antes do request resume o histórico ANTERIOR a esta
+    // pergunta: o cartão fica acima dela, como no ledger persistido. A de
+    // overflow acontece no meio do turno e pertence ao ponto atual.
+    if(reason!=='overflow'){
+      for(let k=at-1;k>=0;k--){if(ch.ms[k]&&ch.ms[k].role==='u'){at=k;break}}
+    }
+    ch.ms.splice(at,0,b);
+  }
+  m._compaction=b;
+  return b;
+}
+/* O draw() só repinta a última bolha; o cartão de compactação está antes dela
+   e muda a cada delta. Repinta só o nó dele pelo índice, sem refazer o chat. */
+function patchCompaction(ch,b){
+  if(!ch||ch.id!==S.active)return;
+  const box=$('#ms');if(!box)return;
+  const i=(ch.ms||[]).indexOf(b);const el=box.children[i];
+  if(el&&el.dataset&&el.dataset.compaction)el.outerHTML=html(b);
+}
 function frame(m,{event:e,raw},ch){
   const d=pj(raw),o=d&&typeof d==='object'?d:null;
   const plan=dyn=>m.plan||(m.plan={dyn,steps:[]});
@@ -987,6 +1022,14 @@ function frame(m,{event:e,raw},ch){
   else if(e==='restarting'){m.restarting=true;m.streaming=false}
   else if(e==='error'){if(!m.restarting){m.err=o?o.error:raw}m.streaming=false}
   else if(e==='skill_loaded'&&o){const skills=(o.skills||[]).filter(s=>s&&s.name);if(skills.length)m.skills=skills}
+  else if(e==='compaction_start'||e==='compaction_delta'||e==='compaction_done'||e==='compaction_error'){
+    const b=compactionBubble(m,ch,o&&o.reason);
+    if(e==='compaction_start'){b.text='';b.streaming=true;if(o&&o.reason)b.reason=o.reason}
+    else if(e==='compaction_delta'){b.text+=(o&&o.text)||'';b.streaming=true}
+    else if(e==='compaction_done'){if(o&&o.text)b.text=o.text;b.streaming=false}
+    else{b.streaming=false;b.err=(o&&o.error)||raw||'falha na compactação'}
+    patchCompaction(ch,b);
+  }
   else if(e==='done'){m.streaming=false;if(o?.final_response)m.text=o.final_response;if(o?.usage)m.usage=o.usage;if(o?.total_latency_ms!=null)m.latency=o.total_latency_ms}
   /* audio_start / audio / audio_end / result: ignorados nesta versão */
 }
@@ -1231,25 +1274,35 @@ function toolHtml(s){
 }
 function statsHtml(m){
   const u=m.usage||{};
-  const hasTok=(Number(u.input_tokens)||0)>0||(Number(u.output_tokens)||0)>0;
+  const prompt=Number(u.prompt_tokens)||0;
+  const hasTok=prompt>0||(Number(u.input_tokens)||0)>0||(Number(u.output_tokens)||0)>0;
   if(!hasTok&&m.latency==null)return '';
   const approx=u.estimated?'≈ ':'';
   const parts=[];
-  if(hasTok){
-    parts.push(`<span>${approx}↑ <b>${nf(u.input_tokens)}</b> tokens in</span>`);
-    parts.push(`<span>${approx}↓ <b>${nf(u.output_tokens)}</b> out</span>`);
+  const ctx=prompt||Number(u.input_tokens)||0;
+  if(hasTok&&ctx>0){
+    const win=Number(u.context_window)||0;
+    const pct=win?` · <b>${(ctx/win*100).toFixed(1)}%</b> da janela`:'';
+    parts.push(`<span title="contexto efetivo do último step${win?` de ${nf(win)}`:''} · cache read: ${nf(u.cache_read)} · write: ${nf(u.cache_write)}">contexto ${approx}<b>${nf(ctx)}</b> tok${pct}</span>`);
   }
-  if(hasTok&&u.cache_read!=null)parts.push(`<span title="cache read: ${nf(u.cache_read)} · write: ${nf(u.cache_write)}">cache <b>${((u.cache_read_ratio||0)*100).toFixed(1)}%</b></span>`);
   if(hasTok&&u.cost!=null)parts.push(`<span><b>$${Number(u.cost).toFixed(4)}</b></span>`);
   if(m.latency!=null)parts.push(`<span><b>${Math.round(m.latency)}</b> ms</span>`);
   return parts.length?`<div class="stats">${parts.join('')}</div>`:'';
 }
 function html(m){
+  if(m.role==='sys'){
+    // Compactação de contexto: cartão centralizado com o rótulo ACIMA do
+    // texto. Durante a geração mostra o caret/dots; o resumo chega por
+    // compaction_delta e é curado pelo compaction_done.
+    const head='<div class="syshd">📦 compactação</div>';
+    const body=m.streaming&&!m.text
+      ?'<div class="dots"><i></i><i></i><i></i></div>'
+      :`<div class="txt${m.streaming&&m.text?' caret':''}">${md(m.text||'')}</div>`;
+    const err=m.err?`<div class="err">⚠ ${esc(m.err)}</div>`:'';
+    return `<div class="m sys" data-compaction="1"><div class="syscard">${head}${body}${err}</div></div>`;
+  }
   if(m.role==='u')return`<div class="m u"><div class="bub">${m.att?`<div class="chip">📎 ${esc(m.att)}</div>`:''}${esc(m.text)}</div></div>`;
   let h='<div class="m a"><span class="av"><img src="/assets/alpha-icon.svg" alt=""></span><div class="body">';
-  if(m.compacted){
-    return h+`<div class="skillbadge">📦 contexto compactado — resumo do histórico anterior</div><div class="txt">${md(m.text||'')}</div>`+'</div></div>';
-  }
   if(m.timeline&&m.timeline.length){
     // A timeline preserva a ORDEM real do turno: pensamento, tool, texto,
     // tool, texto... Cada item de texto é um bloco separado, não um rodapé
@@ -1886,7 +1939,7 @@ async function loadUsage(c){
   c=c||chat();if(!c)return;
   if(cfg.demo||!c.sid){c.usage=null;if(c.id===S.active){renderSbar();renderDrawer()}return}
   try{
-    const d=await jf('orch','/session/'+encodeURIComponent(c.sid)+'/usage');
+    const d=await jf('orch','/session/'+encodeURIComponent(c.sid)+'/usage'+(c.model?('?model='+encodeURIComponent(c.model)):''));
     c.usage=d.usage&&(d.usage.input_tokens||d.usage.output_tokens)?d.usage:null;
   }catch(e){/* mantém o último uso conhecido */}
   if(c.id===S.active){renderSbar();renderDrawer()}
@@ -1923,8 +1976,13 @@ function renderSbar(){
   let extra='';
   if(c.usage){
     const u=c.usage;
-    const cache=u.input_tokens?((u.cache_read||0)/u.input_tokens*100):0;
-    extra=` · ${nf(u.input_tokens)} in / ${nf(u.output_tokens)} out · cache ${cache.toFixed(0)}% · $${Number(u.cost||0).toFixed(4)}`;
+    const ctx=Number(u.last_input_tokens)||0, win=Number(u.context_window)||0;
+    if(ctx>0){
+      extra=` · contexto${win?` <b>${(ctx/win*100).toFixed(1)}%</b>`:''} · ${nf(ctx)} tok`;
+    }else{
+      extra=` · ${nf(u.input_tokens)} in / ${nf(u.output_tokens)} out`;
+    }
+    extra+=` · $${Number(u.cost||0).toFixed(4)}`;
   }
   if(jobs)extra+=` · ⚡${jobs} subagente${jobs>1?'s':''}`;
   $('#sbSid').textContent+=extra;
@@ -1934,13 +1992,13 @@ function renderDrawer(){
   const c=chat();
   if(!c){box.innerHTML='<div class="empty">sem chat ativo</div>';return}
   const u=c.usage||{};
-  const ratio=u.input_tokens?((u.cache_read||0)/u.input_tokens*100):0;
+  const ctx=Number(u.last_input_tokens)||0, win=Number(u.context_window)||0;
   const rows=[
     ['Projeto',c.project==='general'?'Geral':c.project],
     ['Sessão',c.ms.length?`<span class="sid">${esc(c.sid)}</span>`:'nova (criada no 1º envio)'],
     ['Mensagens',String((c.ms||[]).length)],
-    ['Tokens in / out',`${nf(u.input_tokens||0)} / ${nf(u.output_tokens||0)}`],
-    ['Cache',`${ratio.toFixed(1)}%`],
+    ['Contexto atual',ctx?`${win?`${(ctx/win*100).toFixed(1)}% · `:''}${nf(ctx)} tok`:'—'],
+    ['Janela do modelo',win?`${nf(win)} tok`:'—'],
     ['Custo',`$${Number(u.cost||0).toFixed(4)}`],
   ];
   const jobs=(c.jobs||[]);
@@ -2024,15 +2082,25 @@ async function loadTriageStats(){
     const r=s.readiness||{},row=$('#m-triage');
     if(!row)return;
     row.hidden=false;
-    const pct=Math.max(0,Math.min(100,Number(r.progress||0)*100));
-    row.classList.toggle('wa',!r.ready&&pct>=60);
+    // Barra do plano v1: minimo entre segmentos/DISCARD/MERGE/gold (o
+    // gargalo e a classe rara, nao a contagem bruta de rotulos).
+    const hasV1=r.progress_v1!=null;
+    const pct=Math.max(0,Math.min(100,Number(hasV1?r.progress_v1:r.progress||0)*100));
+    row.classList.toggle('wa',!(hasV1?r.ready_v1:r.ready)&&pct>=60);
     row.classList.remove('er');
     $('#btri').style.width=pct+'%';
     $('#ttri').textContent=Math.round(pct)+'%';
     const byO=s.labelled_by_origin||{};
-    const title=`Dataset: ${r.labelled||0}/${r.target||0} rótulos efetivos (peso ${s.weighted_labelled_total||0}) · ${r.labelled_raw||0} linhas rotuladas · ao vivo ${byO.live||0} · replay ${byO.replay||0} · probe ${byO.probe||0} · ${s.samples_total||0} amostras · ${s.turns_total||0} turnos · gold ${s.gold_total||0}/${s.gold_target||0}`;
+    const v1txt=hasV1?` · segmentos ${r.segments||0}/${r.segments_target||0} · DISCARD ${r.discard_segments||0}/${r.discard_target||0} · MERGE ${r.merge_segments||0}/${r.merge_target||0} · gold ${r.gold_segments||0}/${r.gold_target_segments||0} segmentos`:'';
+    const title=`Dataset plano v1: ${Math.round(pct)}% do gate de sinal${v1txt} · ${r.labelled||0}/${r.target||0} rótulos efetivos (peso ${s.weighted_labelled_total||0}) · ${r.labelled_raw||0} linhas rotuladas · ao vivo ${byO.live||0} · replay ${byO.replay||0} · probe ${byO.probe||0} · ${s.samples_total||0} amostras · ${s.turns_total||0} turnos · gold ${s.gold_total||0}/${s.gold_target||0}`;
     row.title=title;$('#ttri').title=title;
-    if(r.ready){
+    if(hasV1&&r.ready_v1){
+      const key='ava-triage-v1-ready';
+      if(!localStorage.getItem(key)){
+        localStorage.setItem(key,'1');
+        showTriageNotice(`✓ Dataset no gate de sinal do plano v1: ${r.segments} segmentos, ${r.discard_segments} DISCARD, ${r.merge_segments} MERGE, ${r.gold_segments} gold.`);
+      }
+    }else if(r.ready){
       const key='ava-triage-ready-'+String(r.target||0);
       if(!localStorage.getItem(key)){
         localStorage.setItem(key,'1');
@@ -2199,7 +2267,7 @@ $('#c-w').onchange=async e=>{try{await jf('orch','/settings/watch-confidence','P
 $('#cs').onclick=()=>{$('#ds').close();loadProj();poll()};
 
 /* ---------- Provedores e modelos ---------- */
-const MODEL={catalog:null,config:null,favorites:new Set(),byKey:new Map(),default:''};
+const MODEL={catalog:null,config:null,profiles:[],favorites:new Set(),byKey:new Map(),default:''};
 const FAV_KEY='ava-model-favorites';
 const DEFAULT_MODEL_KEY='ava-model-default';
 try{MODEL.favorites=new Set(JSON.parse(localStorage.getItem(FAV_KEY)||'[]'))}catch{}
@@ -2217,6 +2285,14 @@ async function loadProviderCatalog(){
     }
   }
   return MODEL.catalog;
+}
+async function loadProfiles(){
+  try{const d=await jf('api','/providers/profiles');MODEL.profiles=(d&&d.profiles)||[]}
+  catch{MODEL.profiles=[]}
+  return MODEL.profiles;
+}
+function profileFor(pid){
+  return (MODEL.profiles||[]).find(p=>(p.provider_id||'custom')===(pid||'custom'))||null;
 }
 function providerInitial(name){
   return String(name||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]||'').join('').toUpperCase()||'?';
@@ -2297,7 +2373,10 @@ function spRender(q){
     ||p.id.toLowerCase().includes(qu)
     ||(p.env||[]).join(' ').toLowerCase().includes(qu)):list;
   const box=$('#sp-grid');
-  box.innerHTML=filtered.slice(0,150).map(p=>`<button class="sp-card${SP.pid===p.id?' on':''}" data-pid="${esc(p.id)}"><span class="sp-avatar">${esc(providerInitial(p.name))}</span><span><b>${esc(p.name)}</b><small>${esc((p.env||[])[0]||p.id)}</small></span></button>`).join('')
+  box.innerHTML=filtered.slice(0,400).map(p=>{
+    const prof=profileFor(p.id);
+    return `<button class="sp-card${SP.pid===p.id?' on':''}" data-pid="${esc(p.id)}"><span class="sp-avatar">${esc(providerInitial(p.name))}</span><span><b>${esc(p.name)}</b><small>${esc((p.env||[])[0]||p.id)}${prof?` · chave salva ${esc(prof.key_hint||'••••')}`:''}</small></span></button>`;
+  }).join('')
     ||'<div class="empty">Nenhum provedor encontrado.</div>';
 }
 function spShowForm(p){
@@ -2315,6 +2394,11 @@ function spShowForm(p){
   $('#sp-local').checked=spIsLocal(base);
   $('#sp-key').value='';
   $('#sp-key').placeholder=p&&(p.env||[]).length?`cole a chave (${p.env[0]})`:'cole a chave do provedor';
+  const prof=p?profileFor(p.id):null;
+  if(prof){
+    if(prof.model)SP.defaultModel=prof.model;
+    $('#sp-key').placeholder=`chave salva (${prof.key_hint||'••••'}) — deixe em branco para reutilizar`;
+  }
   $('#sp-key').focus();
 }
 function renderProviderInfo(c){
@@ -2332,7 +2416,7 @@ async function openSetup(){
   $('#sp-list').hidden=false;$('#sp-form').hidden=true;
   $('#sp-search').value='';SP.pid=null;SP.defaultModel='';
   if(!$('#setup').open)$('#setup').showModal();
-  try{await loadProviderCatalog();spRender('')}
+  try{await loadProviderCatalog();await loadProfiles();spRender('')}
   catch(e){$('#sp-grid').innerHTML=`<div class="empty">Falha ao carregar o catálogo: ${esc(e.message)}</div>`}
   void loadProviderInfo();
 }
@@ -2365,10 +2449,16 @@ $('#sp-save').onclick=async()=>{
     saveChats();
     try{const e=await jf('orch','/settings/reasoning-effort');if(e&&e.effort){cfg.effort=String(e.effort).toLowerCase();keep()}}catch{}
     ensureChatModel(chat());renderModelBar();
-    $('#sp-note').textContent='Provedor salvo. Reiniciando o ambiente para aplicar…';
-    await restartStack();
-    $('#setup').close();
-    toast('Provedor configurado.');
+    void loadProfiles();
+    if(c.llm_reloaded){
+      $('#setup').close();
+      toast('Provedor configurado e aplicado — sem reiniciar.');
+    }else{
+      $('#sp-note').textContent='Provedor salvo, mas a aplicação imediata falhou. Reiniciando o ambiente…';
+      await restartStack();
+      $('#setup').close();
+      toast('Provedor configurado.');
+    }
     loadProj();poll();
     if(!SP.defaultModel)setTimeout(openModels,350);
   }catch(e){$('#sp-note').textContent='✗ '+e.message}
@@ -2397,8 +2487,8 @@ function renderModels(){
   }
   const q=$('#mdl-search').value.trim().toLowerCase();
   const all=(p.models||[]).map(m=>modelInfo(`${p.id}:${m.id}`)).filter(Boolean);
-  // Favoritos/modelo atual podem ter saído da lista de 30 mais recentes do
-  // catálogo; mantém ambos visíveis para não "sumirem" do seletor.
+  // Favoritos/modelo atual podem ter saído do catálogo; mantém ambos
+  // visíveis para não "sumirem" do seletor.
   for(const key of MODEL.favorites){
     const info=modelInfo(key);
     if(info&&info.providerId===p.id&&!all.some(x=>x.key===key))all.unshift(info);

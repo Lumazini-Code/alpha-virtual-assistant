@@ -54,6 +54,37 @@ pub struct Config {
     /// Dica mascarada (nunca a chave inteira).
     pub key_hint: Option<String>,
     pub local: bool,
+    /// `true` quando o PUT recarregou o provider no LLM sem restart
+    /// (preenchido pelo handler; leituras de config vêm `false`).
+    #[serde(default)]
+    pub llm_reloaded: bool,
+}
+
+/// Credencial salva de um provedor (reuso ao trocar de volta, sem redigitar).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Profile {
+    pub provider_id: Option<String>,
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub local: bool,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProfileView {
+    pub provider_id: Option<String>,
+    pub base_url: String,
+    pub model: String,
+    pub local: bool,
+    pub key_set: bool,
+    pub key_hint: Option<String>,
+    pub updated_at: u64,
+    pub active: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,6 +102,107 @@ pub struct ConfigInput {
 
 fn env_path(project_root: &Path) -> PathBuf {
     project_root.join("Modules").join(".env")
+}
+
+fn profiles_path(project_root: &Path) -> PathBuf {
+    project_root.join("Modules").join("provider_profiles.json")
+}
+
+fn normalize_pid(provider_id: Option<String>) -> Option<String> {
+    provider_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn mask_hint(key: &str) -> Option<String> {
+    if key.is_empty() {
+        return None;
+    }
+    let tail: String = key.chars().rev().take(4).collect::<String>()
+        .chars().rev().collect();
+    Some(format!("••••{tail}"))
+}
+
+fn load_profiles(project_root: &Path) -> Vec<Profile> {
+    std::fs::read_to_string(profiles_path(project_root))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_profiles(project_root: &Path, profiles: &[Profile]) -> Result<(), String> {
+    let path = profiles_path(project_root);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("criar {}: {e}", parent.display()))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let content = serde_json::to_string(profiles)
+        .map_err(|e| format!("serializar perfis: {e}"))?;
+    std::fs::write(&tmp, content).map_err(|e| format!("gravar {}: {e}", tmp.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| format!("gravar {}: {e}", path.display()))
+}
+
+pub fn list_profiles(state: &SharedState) -> Vec<ProfileView> {
+    list_profiles_at(&state.project_root)
+}
+
+fn list_profiles_at(project_root: &Path) -> Vec<ProfileView> {
+    let current = read_config_at(project_root);
+    load_profiles(project_root)
+        .into_iter()
+        .map(|p| {
+            let hint = mask_hint(&p.api_key);
+            ProfileView {
+                active: current.base_url == p.base_url
+                    && current.provider_id == p.provider_id,
+                provider_id: p.provider_id,
+                base_url: p.base_url,
+                model: p.model,
+                local: p.local,
+                key_set: !p.api_key.is_empty(),
+                key_hint: hint,
+                updated_at: p.updated_at,
+            }
+        })
+        .collect()
+}
+
+pub fn delete_profile(state: &SharedState, provider_id: Option<String>, base_url: &str) -> bool {
+    delete_profile_at(&state.project_root, provider_id, base_url)
+}
+
+fn delete_profile_at(project_root: &Path, provider_id: Option<String>, base_url: &str) -> bool {
+    let pid = normalize_pid(provider_id);
+    let base = base_url.trim().trim_end_matches('/').to_string();
+    let mut profiles = load_profiles(project_root);
+    let before = profiles.len();
+    profiles.retain(|p| !(p.provider_id == pid && p.base_url == base));
+    if profiles.len() == before {
+        return false;
+    }
+    save_profiles(project_root, &profiles).is_ok()
+}
+
+/// Token interno gravado no `.env` (usado no reload do LLM pelo tray).
+pub fn internal_token_at(project_root: &Path) -> String {
+    read_value(&env_path(project_root), "AVA_INTERNAL_TOKEN")
+}
+
+/// Chave efetiva atual do `.env` (primária ou fallback legado).
+pub fn current_api_key_at(project_root: &Path) -> String {
+    let path = env_path(project_root);
+    let primary = read_value(&path, "LLM_API_KEY");
+    if primary.is_empty() {
+        read_value(&path, "OPENROUTER_API_KEY")
+    } else {
+        primary
+    }
 }
 
 fn read_lines(path: &PathBuf) -> Vec<String> {
@@ -138,17 +270,7 @@ fn read_config_at(project_root: &Path) -> Config {
         let saved = read_value(&path, "AVA_LLM_PROVIDER");
         (!saved.is_empty()).then_some(saved)
     };
-    let key_hint = (!key.is_empty()).then(|| {
-        let tail: String = key
-            .chars()
-            .rev()
-            .take(4)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect();
-        format!("••••{tail}")
-    });
+    let key_hint = mask_hint(&key);
 
     Config {
         configured: !base_url.is_empty() && (local || !key.is_empty()),
@@ -158,6 +280,7 @@ fn read_config_at(project_root: &Path) -> Config {
         key_set: !key.is_empty(),
         key_hint,
         local,
+        llm_reloaded: false,
     }
 }
 
@@ -182,23 +305,30 @@ fn write_config_at(project_root: &Path, input: ConfigInput) -> Result<Config, St
         .trim()
         .to_string();
     let local = input.local.unwrap_or(false) || url_is_local(&base_url);
-    let existing_key = {
-        let primary = read_value(&path, "LLM_API_KEY");
-        if primary.is_empty() {
-            read_value(&path, "OPENROUTER_API_KEY")
-        } else {
-            primary
-        }
-    };
-    if !local && api_key.is_empty() && existing_key.is_empty() {
-        return Err("Informe a API key do provedor (ou marque como provider local).".into());
-    }
-    // Em branco = mantém a chave já gravada (permite trocar só modelo/base).
-    let key_to_write = if api_key.is_empty() {
-        existing_key
-    } else {
+    let existing_key = current_api_key_at(project_root);
+    let provider_id = normalize_pid(input.provider_id.clone());
+    // Reuso sem redigitar: chave salva deste provedor+base. A chave do .env
+    // so e reaproveitada para a MESMA base (trocar de provedor com chave em
+    // branco nao pode vazar a credencial do anterior para o novo destino).
+    let mut profiles = load_profiles(project_root);
+    let profile_key = profiles
+        .iter()
+        .find(|p| p.provider_id == provider_id && p.base_url == base_url)
+        .map(|p| p.api_key.clone())
+        .unwrap_or_default();
+    let existing_base = read_value(&path, "LLM_BASE_URL");
+    let key_to_write = if !api_key.is_empty() {
         api_key.clone()
+    } else if !profile_key.is_empty() {
+        profile_key
+    } else if existing_base == base_url {
+        existing_key.clone()
+    } else {
+        String::new()
     };
+    if !local && key_to_write.is_empty() {
+        return Err("Informe a API key do provedor (ou cadastre o provedor uma vez para reutilizar a chave salva).".into());
+    }
 
     let mut lines: Vec<String> = read_lines(&path)
         .into_iter()
@@ -216,7 +346,7 @@ fn write_config_at(project_root: &Path, input: ConfigInput) -> Result<Config, St
     if !key_to_write.is_empty() {
         lines.push(format!("LLM_API_KEY={key_to_write}"));
     }
-    if let Some(provider_id) = input.provider_id.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+    if let Some(provider_id) = provider_id.as_deref() {
         lines.push(format!("AVA_LLM_PROVIDER={provider_id}"));
     }
     if local {
@@ -236,12 +366,34 @@ fn write_config_at(project_root: &Path, input: ConfigInput) -> Result<Config, St
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
 
+    // Salva/atualiza o perfil deste provedor para reuso sem redigitar a
+    // chave. Best-effort: a configuracao ativa ja foi gravada acima.
+    if !key_to_write.is_empty() || local {
+        let updated_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let profile = Profile {
+            provider_id: provider_id.clone(),
+            base_url: base_url.clone(),
+            api_key: key_to_write.clone(),
+            model: model.clone(),
+            local,
+            updated_at,
+        };
+        profiles.retain(|p| !(p.provider_id == profile.provider_id && p.base_url == profile.base_url));
+        profiles.push(profile);
+        if let Err(e) = save_profiles(project_root, &profiles) {
+            eprintln!("[providers] aviso: nao salvou o perfil do provedor: {e}");
+        }
+    }
+
     // Mantém o processo atual coerente para consumidores que leem env.
     let updates = [
         ("LLM_BASE_URL", base_url.as_str()),
         ("LLM_MODEL", model.as_str()),
         ("LLM_API_KEY", key_to_write.as_str()),
-        ("AVA_LLM_PROVIDER", input.provider_id.as_deref().unwrap_or("")),
+        ("AVA_LLM_PROVIDER", provider_id.as_deref().unwrap_or("")),
     ];
     for (key, value) in updates {
         if !value.is_empty() {
@@ -362,6 +514,70 @@ OPENROUTER_API_KEY=old
         assert_eq!(config.model, "glm-4.6");
         let content = std::fs::read_to_string(env_path(&root)).unwrap();
         assert!(content.contains("LLM_API_KEY=sk-keep-9999"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn profile_key_is_reused_without_leaking_between_providers() {
+        let root = temp_root("profile");
+        let a = ConfigInput {
+            provider_id: Some("zai".into()),
+            base_url: "https://api.z.ai/api/paas/v4".into(),
+            api_key: Some("sk-a-1111".into()),
+            model: Some("glm-5.3".into()),
+            local: None,
+        };
+        write_config_at(&root, a).unwrap();
+
+        // Trocar para outro provedor sem chave nao vaza a chave anterior.
+        let leaked = write_config_at(
+            &root,
+            ConfigInput {
+                provider_id: Some("groq".into()),
+                base_url: "https://api.groq.com/openai/v1".into(),
+                api_key: None,
+                model: None,
+                local: None,
+            },
+        );
+        assert!(leaked.is_err());
+
+        write_config_at(
+            &root,
+            ConfigInput {
+                provider_id: Some("groq".into()),
+                base_url: "https://api.groq.com/openai/v1".into(),
+                api_key: Some("sk-b-2222".into()),
+                model: Some("llama-3.3".into()),
+                local: None,
+            },
+        )
+        .unwrap();
+
+        // Voltar ao primeiro sem digitar a chave reutiliza o perfil salvo.
+        let back = write_config_at(
+            &root,
+            ConfigInput {
+                provider_id: Some("zai".into()),
+                base_url: "https://api.z.ai/api/paas/v4".into(),
+                api_key: None,
+                model: Some("glm-4.6".into()),
+                local: None,
+            },
+        )
+        .unwrap();
+        assert!(back.configured);
+        let content = std::fs::read_to_string(env_path(&root)).unwrap();
+        assert!(content.contains("LLM_API_KEY=sk-a-1111"));
+
+        let views = list_profiles_at(&root);
+        assert_eq!(views.len(), 2);
+        let zai = views.iter().find(|v| v.provider_id.as_deref() == Some("zai")).unwrap();
+        assert!(zai.active);
+        assert_eq!(zai.key_hint.as_deref(), Some("••••1111"));
+
+        assert!(delete_profile_at(&root, Some("zai".into()), "https://api.z.ai/api/paas/v4"));
+        assert_eq!(list_profiles_at(&root).len(), 1);
         let _ = std::fs::remove_dir_all(root);
     }
 

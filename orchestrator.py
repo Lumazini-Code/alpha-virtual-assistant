@@ -279,40 +279,68 @@ except ImportError:  # execução fora da raiz do projeto (CWD diferente)
 try:
     from Modules.session import (
         CONTINUE_AFTER_OUTPUT_LIMIT,
+        CONTEXT_BUDGET_ENABLED,
+        CONTEXT_RESERVE,
+        SHRINK_STEPS,
         CompactionManager,
         JobStore,
         OutputLimitTracker,
         SessionStore,
         build_recall_turns,
         build_working_context,
+        ceiling,
         clean_list,
+        error_kind,
+        estimate,
+        estimate_messages,
         estimate_tokens,
         format_task_state,
+        history_has_images,
+        input_window,
+        measured_metadata,
         get_task_state,
         is_output_limit,
+        last_user_window,
         message_text,
         merge_task_state,
         normalize_mode,
+        resolve,
         sanitize_for_model,
+        shrink_messages,
+        strip_all_images,
     )
 except ImportError:  # execução fora da raiz do projeto (CWD diferente)
     from session import (  # type: ignore
         CONTINUE_AFTER_OUTPUT_LIMIT,
+        CONTEXT_BUDGET_ENABLED,
+        CONTEXT_RESERVE,
+        SHRINK_STEPS,
         CompactionManager,
         JobStore,
         OutputLimitTracker,
         SessionStore,
         build_recall_turns,
         build_working_context,
+        ceiling,
         clean_list,
+        error_kind,
+        estimate,
+        estimate_messages,
         estimate_tokens,
         format_task_state,
+        history_has_images,
+        input_window,
+        measured_metadata,
         get_task_state,
         is_output_limit,
+        last_user_window,
         message_text,
         merge_task_state,
         normalize_mode,
+        resolve,
         sanitize_for_model,
+        shrink_messages,
+        strip_all_images,
     )
 
 try:
@@ -525,7 +553,8 @@ def _session_affinity(sid: str) -> str:
     return sid
 
 
-def _record_llm_usage(sid: str, usage: Optional[dict[str, Any]]) -> None:
+def _record_llm_usage(sid: str, usage: Optional[dict[str, Any]],
+                      message_id: Optional[str] = None) -> None:
     if not sid or not isinstance(usage, dict) or not usage:
         return
     store = _session_store()
@@ -533,6 +562,7 @@ def _record_llm_usage(sid: str, usage: Optional[dict[str, Any]]) -> None:
         return
     try:
         store.record_usage(sid, {
+            "message_id": message_id,
             "input_tokens": usage.get("prompt_tokens"),
             "output_tokens": usage.get("completion_tokens"),
             "cache_read": usage.get("prompt_tokens_cached") or usage.get("cached_tokens"),
@@ -553,7 +583,8 @@ def _usage_snapshot(sid: str) -> dict[str, Any]:
         return {}
 
 
-def _usage_delta(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+def _usage_delta(before: dict[str, Any], after: dict[str, Any],
+                 model: Optional[str] = None) -> dict[str, Any]:
     def diff(key: str) -> int:
         return int(after.get(key) or 0) - int(before.get(key) or 0)
 
@@ -562,6 +593,13 @@ def _usage_delta(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any
     cache_read = diff("cache_read")
     cache_write = diff("cache_write")
     cost = float(after.get("cost") or 0) - float(before.get("cost") or 0)
+    # Tokens efetivos no contexto: o prompt do último step (não a soma do
+    # turno), contra a janela utilizável do modelo do turno.
+    prompt_tokens = int(after.get("last_input_tokens") or 0) if input_tokens > 0 else 0
+    context_window = 0
+    if model:
+        provider = model.split("/", 1)[0] if "/" in model else ""
+        context_window = input_window(resolve(model, provider)) or 0
     return {
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
@@ -569,18 +607,21 @@ def _usage_delta(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any
         "cache_write": cache_write,
         "cost": round(cost, 6),
         "cache_read_ratio": round(cache_read / input_tokens, 4) if input_tokens > 0 else 0.0,
+        "prompt_tokens": prompt_tokens,
+        "context_window": context_window,
     }
 
 
-def _session_append(sid: str, message: dict[str, Any]) -> None:
+def _session_append(sid: str, message: dict[str, Any]) -> Optional[str]:
     """Dual-write de UMA mensagem. Best-effort: nunca quebra o loop."""
     store = _session_store()
     if store is None or not sid:
-        return
+        return None
     try:
-        store.append_message(sid, message)
+        return store.append_message(sid, message)
     except Exception as e:
         log.warning(f"[session] falha ao gravar mensagem ({sid[:8]}): {type(e).__name__}: {e}")
+        return None
 
 
 def _codemode_runtime() -> Optional[CodeModeRuntime]:
@@ -821,17 +862,15 @@ def _with_compaction_summary(system_prompt: str, sid: str) -> str:
 
 
 def _is_context_overflow(error: BaseException) -> bool:
-    text = str(error).lower()
-    return any(
-        marker in text
-        for marker in (
-            "contexto excede",
-            "context length",
-            "maximum context",
-            "too_large",
-            "request too large",
-            "request_too_large",
-        )
+    return error_kind(error) is not None
+
+
+def _shrink_steps_enabled() -> bool:
+    compactor = _compactor()
+    if compactor is not None:
+        return bool(compactor.settings.shrink_steps)
+    return os.getenv("AVA_CONTEXT_SHRINK_STEPS", "1").strip().lower() in (
+        "1", "true", "yes", "on",
     )
 
 
@@ -1058,14 +1097,120 @@ async def _resume_pending_turns() -> None:
                 pass
 
 
-async def _summarize_for_compaction(prompt: str, model: Optional[str] = None) -> str:
-    """Chama o modelo principal para produzir o resumo de compactação."""
-    message = await _llm_chat(
-        [{"role": "user", "content": prompt}],
-        temperature=0.2,
-        model=model,
-    )
+async def _summarize_for_compaction(
+    prompt: str,
+    model: Optional[str] = None,
+    on_delta: Optional[Any] = None,
+) -> str:
+    """Chama o modelo principal para produzir o resumo de compactação.
+
+    Com ``on_delta`` o resumo é gerado em streaming e cada fragmento vai para a
+    UI, que desenha o cartão de compactação enquanto o texto chega. Sem ele (ex.:
+    ``POST /session/{id}/compact``), a chamada é síncrona.
+    """
+    messages = [{"role": "user", "content": prompt}]
+    if on_delta is None:
+        message = await _llm_chat(messages, temperature=0.2, model=model)
+    else:
+        message = await _llm_chat_stream(
+            messages, temperature=0.2, model=model, on_delta=on_delta,
+        )
     return str(message.get("content") or "")
+
+
+def _budget_state(
+    sid: str,
+    system_prompt: str,
+    tools_schema: list[dict[str, Any]],
+    *,
+    eid: str = "",
+    extra_text: str = "",
+    model: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Estado compartilhado pela compactação e pelo resumo em background."""
+    store = _session_store()
+    if store is None or not sid:
+        return None
+    try:
+        entries = store.entries(sid)
+    except Exception as e:
+        log.warning(f"[{eid[:8]}] Orçamento: falha ao ler entradas: {type(e).__name__}: {e}")
+        return None
+    if not entries:
+        return None
+
+    prompt_estimate = None
+    limit = None
+    ceiling_tokens = None
+    if CONTEXT_BUDGET_ENABLED:
+        nome = model or ""
+        provider = nome.split("/", 1)[0] if "/" in nome else ""
+        limit = resolve(nome, provider)
+        ceiling_tokens = ceiling(limit, CONTEXT_RESERVE)
+        prompt_estimate = estimate(
+            [entry["message"] for entry in entries],
+            model_ref=nome,
+            system_prompt=system_prompt,
+            tools_schema=tools_schema,
+            extra_text=extra_text,
+        )
+        total = prompt_estimate.total
+        log.debug(
+            f"[{eid[:8]}] Orçamento: measured={prompt_estimate.measured} "
+            f"delta={prompt_estimate.estimated} total={total} "
+            f"ceiling={ceiling_tokens} janela={limit.context if limit else 0} "
+            f"anchor={'sim' if prompt_estimate.anchored else 'nao'}"
+        )
+    else:
+        compactor = _compactor()
+        try:
+            tools_chars = len(json.dumps(tools_schema, ensure_ascii=False, default=str))
+        except Exception:
+            tools_chars = 0
+        total = (
+            estimate_tokens(system_prompt)
+            + max(0, tools_chars // 4)
+            + (compactor.estimate_entries(entries) if compactor else 0)
+            + estimate_tokens(extra_text)
+        )
+    return {
+        "entries": entries,
+        "estimate": prompt_estimate,
+        "limit": limit,
+        "ceiling": ceiling_tokens,
+        "total": total,
+    }
+
+
+async def _maybe_precompute(
+    sid: str,
+    system_prompt: str,
+    tools_schema: list[dict[str, Any]],
+    *,
+    eid: str = "",
+    extra_text: str = "",
+    model: Optional[str] = None,
+) -> bool:
+    """Inicia um resumo em background quando a janela está perto do teto."""
+    compactor = _compactor()
+    if compactor is None or not compactor.settings.auto:
+        return False
+    state = _budget_state(
+        sid, system_prompt, tools_schema,
+        eid=eid, extra_text=extra_text, model=model,
+    )
+    if state is None:
+        return False
+    started = compactor.maybe_precompute(
+        sid,
+        state["entries"],
+        lambda prompt: _summarize_for_compaction(prompt, model=model),
+        ceiling_tokens=state["ceiling"],
+        total=state["total"],
+    )
+    if started:
+        log.debug(f"[{eid[:8]}] Resumo em background iniciado (total={state['total']})")
+    return started
 
 
 async def _maybe_compact(
@@ -1078,46 +1223,53 @@ async def _maybe_compact(
     extra_text: str = "",
     force: bool = False,
     model: Optional[str] = None,
+    on_event: Optional[Any] = None,
 ) -> bool:
     """Compacta o histórico se o request estimado passar do limiar.
 
     Retorna True quando um checkpoint novo foi gravado. A compactação usa
     apenas o histórico durável; a mensagem atual ainda não entrou no store
-    neste ponto do turno.
+    neste ponto do turno. Com ``on_event`` o resumo é transmitido para a UI
+    (``compaction_start`` / ``compaction_delta`` / ``compaction_done``).
     """
     compactor = _compactor()
-    store = _session_store()
-    if compactor is None or store is None or not sid:
+    if compactor is None:
         return False
-    try:
-        entries = store.entries(sid)
-    except Exception as e:
-        log.warning(f"[{eid[:8]}] Compactação: falha ao ler entradas: {type(e).__name__}: {e}")
-        return False
-    if not entries:
-        return False
-
-    try:
-        tools_chars = len(json.dumps(tools_schema, ensure_ascii=False, default=str))
-    except Exception:
-        tools_chars = 0
-    total = (
-        estimate_tokens(system_prompt)
-        + max(0, tools_chars // 4)
-        + compactor.estimate_entries(entries)
-        + estimate_tokens(extra_text)
+    state = _budget_state(
+        sid, system_prompt, tools_schema,
+        eid=eid, extra_text=extra_text, model=model,
     )
+    if state is None:
+        return False
+    entries = state["entries"]
+    prompt_estimate = state["estimate"]
+    limit = state["limit"]
+    ceiling_tokens = state["ceiling"]
+    total = state["total"]
     if not compactor.settings.auto:
         return False
-    if not force and not compactor.should_compact(total):
-        return False
+    if not force:
+        if CONTEXT_BUDGET_ENABLED:
+            if ceiling_tokens is None or total < ceiling_tokens:
+                return False
+        elif not compactor.should_compact(total):
+            return False
 
     try:
+        async def _on_summary_delta(piece: str) -> None:
+            if on_event is not None:
+                await on_event("compaction_delta", {"text": piece})
+
         result = await compactor.compact(
             sid,
             entries,
-            lambda prompt: _summarize_for_compaction(prompt, model=model),
+            lambda prompt: _summarize_for_compaction(
+                prompt,
+                model=model,
+                on_delta=_on_summary_delta if on_event is not None else None,
+            ),
             reason=reason,
+            on_event=on_event,
         )
     except Exception as e:
         log.warning(f"[{eid[:8]}] Compactação falhou: {type(e).__name__}: {e}")
@@ -1126,10 +1278,19 @@ async def _maybe_compact(
     if not result:
         return False
     _metric_inc("compactions_total")
+    detail = ""
+    if CONTEXT_BUDGET_ENABLED:
+        janela = limit.context if limit else 0
+        detail = f", janela={janela} ceiling={ceiling_tokens}"
+        if prompt_estimate is not None and prompt_estimate.anchored:
+            detail += (
+                f", measured={prompt_estimate.measured} "
+                f"delta={prompt_estimate.estimated}"
+            )
     log.info(
         f"[{eid[:8]}] Compactação ({reason}): {result['summarized']} mensagem(ns) "
         f"resumidas, cauda mantida a partir de {str(result['keepID'])[:12]} "
-        f"(estimativa antes={total} tokens)"
+        f"(estimativa antes={total} tokens{detail})"
     )
     return True
 
@@ -6897,9 +7058,17 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
     # a compactação fica só como fallback de overflow (dentro do loop).
     if _session_store() is not None and context_mode == "execution":
         if await _maybe_compact(sid, system_prompt, tools_schema, eid=eid, extra_text=req.input,
-                                model=(req.model or "").strip() or None):
+                                model=(req.model or "").strip() or None,
+                                on_event=on_event):
             st_turns = _session_history(sid, mode=context_mode) or []
         system_prompt = _with_compaction_summary(system_prompt, sid)
+
+    if _session_store() is not None:
+        await _maybe_precompute(
+            sid, system_prompt, tools_schema,
+            eid=eid, extra_text=req.input,
+            model=(req.model or "").strip() or None,
+        )
 
     # Hora exata vive aqui (mensagem user), não no system prompt — o prefixo
     # cacheável do system prompt fica com data apenas (prompt caching).
@@ -7133,7 +7302,11 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                         or os.getenv("AVA_REASONING_EFFORT", "")).strip().lower() or None
     turn_model = (req.model or "").strip() or None
 
-    overflow_recovered = False
+    overflow_compacted = False   # compactação forçada de overflow já tentada
+    overflow_rejections = 0      # degraus de shrink consumidos
+    rejected_size = 0            # tokens estimados da 1ª requisição rejeitada
+    shrink_base: Optional[list[dict]] = None  # histórico completo pré-shrink
+    payload_text_sent = False    # reenvio sem mídia já feito (não conta degrau)
     while True:
         # ── Guarda-corpo opcional: teto de turnos ───────────────────────────
         # Só existe quando max_steps > 0. Com o padrão atual (0) o loop segue
@@ -7157,6 +7330,12 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             ))
             break
 
+        # Um resumo em background começa com folga, fora do critical path.
+        await _maybe_precompute(
+            sid, system_prompt, tools_schema,
+            eid=eid, extra_text=req.input, model=turn_model,
+        )
+
         # ── Passo 1: LLM responde, podendo incluir tool_calls estruturadas ──
         reasoning_buf.clear()
         try:
@@ -7179,24 +7358,52 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             log.warning(f"[{eid[:8]}] Turn {turn}: execução interrompida — cancelando step")
             raise
         except Exception as exc:
-            if overflow_recovered or not _is_context_overflow(exc):
+            kind = error_kind(exc)
+            if kind is None:
                 raise
-            overflow_recovered = True
+            # Payload em bytes: reenviar sem mídia não consome degrau de shrink.
+            if kind == "payload" and not payload_text_sent and history_has_images(history):
+                payload_text_sent = True
+                history = strip_all_images(history, IMAGE_REMOVED_TEXT)
+                log.warning(
+                    f"[{eid[:8]}] payload grande demais (bytes) — "
+                    "reenviando o step sem imagens."
+                )
+                continue
+            # Overflow de tokens (ou payload já sem mídia): compacta uma vez,
+            # depois encolhe em degraus mirando frações da 1ª rejeição.
+            if not rejected_size:
+                rejected_size = estimate_messages(history)
+            if not overflow_compacted:
+                overflow_compacted = True
+                log.warning(
+                    f"[{eid[:8]}] contexto excedido — compactando e retentando o step."
+                )
+                if await _maybe_compact(
+                    sid, system_prompt, tools_schema, reason="overflow", eid=eid, force=True,
+                    model=turn_model, on_event=on_event,
+                ):
+                    system_prompt = _with_compaction_summary(system_prompt, sid)
+                    recovered = _session_history(sid, keep_trailing_tools=True, mode=context_mode) or []
+                    history = [{"role": "system", "content": system_prompt}, *recovered]
+                    if not recovered or recovered[-1].get("role") not in ("user", "tool"):
+                        history.append({"role": "user", "content": user_content})
+                    shrink_base = list(history[1:])
+                    continue
+                # Nada a compactar: os degraus de shrink assumem daqui.
+            if not _shrink_steps_enabled() or overflow_rejections >= len(SHRINK_STEPS):
+                raise
+            step = SHRINK_STEPS[overflow_rejections]
+            overflow_rejections += 1
+            target = max(1, int(rejected_size * step))
+            if shrink_base is None:
+                shrink_base = list(history[1:])
             log.warning(
-                f"[{eid[:8]}] contexto excedido — compactando e retentando o step."
+                f"[{eid[:8]}] contexto excedido — shrink {overflow_rejections}/"
+                f"{len(SHRINK_STEPS)} (alvo≈{target} tokens de {rejected_size})."
             )
-            if not await _maybe_compact(
-                sid, system_prompt, tools_schema, reason="overflow", eid=eid, force=True,
-                model=turn_model,
-            ):
-                raise
-            system_prompt = _with_compaction_summary(system_prompt, sid)
-            recovered = _session_history(sid, keep_trailing_tools=True, mode=context_mode) or []
-            history = [{"role": "system", "content": system_prompt}, *recovered]
-            if not recovered or recovered[-1].get("role") not in ("user", "tool"):
-                history.append({"role": "user", "content": user_content})
+            history = [history[0], *shrink_messages(shrink_base, target)]
             continue
-        _record_llm_usage(sid, message.get("_usage"))
         _metric_inc("steps_total")
         tool_calls = message.get("tool_calls") or []
         log.debug(
@@ -7217,7 +7424,15 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
         stored_msg = dict(assistant_msg)
         if reasoning_text:
             stored_msg["reasoning"] = reasoning_text
-        _session_append(sid, stored_msg)
+        if CONTEXT_BUDGET_ENABLED:
+            anchor = measured_metadata(message.get("_usage"), turn_model or "")
+            if anchor:
+                stored_msg["metadata"] = {
+                    **(stored_msg.get("metadata") or {}),
+                    "measured": anchor,
+                }
+        message_id = _session_append(sid, stored_msg)
+        _record_llm_usage(sid, message.get("_usage"), message_id=message_id)
 
         if not tool_calls:
             # Modelo respondeu sem chamar nenhuma tool. Texto puro encerra o
@@ -7752,6 +7967,10 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
     if used_agent_skills or used_mcp_tools:
         _spawn(_record_tool_usage(req.input, used_agent_skills + used_mcp_tools))
 
+    await _maybe_precompute(
+        sid, system_prompt, tools_schema,
+        eid=eid, extra_text=req.input, model=turn_model,
+    )
     return step_results, final_response, recall_hits
 
 
@@ -7941,6 +8160,12 @@ async def _execute_stream_generator(req: ExecuteRequest, *,
             # Espelha no Conversation Hub para o chat do Manager também ver.
             await _mirror_conversation(CONVERSATION_HUB, "skill_loaded", data)
             yield _sse("skill_loaded", data)
+        elif name in ("compaction_start", "compaction_delta", "compaction_done", "compaction_error"):
+            # Compactação de contexto em tempo real: a UI desenha um cartão
+            # centralizado (nem usuário nem agente) e preenche o resumo com os
+            # deltas. Espelhado no hub para o turno retomado após self_update.
+            await _mirror_conversation(CONVERSATION_HUB, name, data)
+            yield _sse(name, data)
 
     await task
 
@@ -8010,7 +8235,10 @@ async def _execute_stream_generator(req: ExecuteRequest, *,
             ))
 
     lat = round((time.perf_counter() - t0) * 1000, 2)
-    turn_usage = _usage_delta(usage_before, _usage_snapshot(sid))
+    turn_usage = _usage_delta(
+        usage_before, _usage_snapshot(sid),
+        model=(req.model or "").strip() or None,
+    )
     errors = [f"Step {s.step} [{s.executor}]: {s.error}" for s in step_results if not s.success]
     if error_msg:
         errors.append(error_msg)
@@ -8627,29 +8855,20 @@ async def list_sessions(limit: int = 50, root: bool = False,
 
 @app.get("/session/{session_id}/messages")
 async def session_messages(session_id: str, limit: int = 200):
+    """Histórico completo da sessão para a UI.
+
+    Lê o ledger cru (``raw_entries``), não a visão do modelo: o que a
+    compactação esconde do request continua visível no chat, com a linha de
+    compactação no lugar em que ela aconteceu. O modelo segue recebendo só
+    ``entries()`` (resumo + cauda mantida) via ``_session_history``.
+    """
     store = _session_store()
     if store is None:
         return {"enabled": False, "session": None, "messages": []}
-    messages = store.load_messages(session_id)
-    if limit > 0:
-        messages = messages[-limit:]
-        # O recorte por contagem pode começar no meio de um turno longo
-        # (cadeia de tools). A WebUI precisa começar na pergunta do usuário;
-        # sem isso o histórico reidratado abre com "execute ✓" antes da
-        # pergunta e parece que a primeira mensagem sumiu.
-        first_user = next(
-            (i for i, m in enumerate(messages) if m.get("role") == "user"),
-            None,
-        )
-        if first_user is not None:
-            # Mantém o resumo de compactação (se houver) imediatamente antes
-            # da primeira pergunta; o resto do orphan chain é descartado.
-            prefix = [m for m in messages[:first_user] if m.get("type") == "compaction"]
-            messages = prefix + messages[first_user:]
-        else:
-            messages = [m for m in messages if m.get("type") == "compaction"]
-    else:
-        messages = []
+    if limit <= 0:
+        return {"enabled": True, "session": store.get(session_id), "messages": []}
+    entries = store.raw_entries(session_id, limit=limit)
+    messages = last_user_window([entry["message"] for entry in entries], limit)
     return {
         "enabled": True,
         "session": store.get(session_id),
@@ -8700,11 +8919,18 @@ async def post_session_hypotheses(session_id: str, req: HypothesesMirrorRequest)
 
 
 @app.get("/session/{session_id}/usage")
-async def session_usage(session_id: str):
+async def session_usage(session_id: str, model: str = ""):
     store = _session_store()
     if store is None:
         return {"enabled": False, "usage": {}}
-    return {"enabled": True, "usage": store.usage(session_id)}
+    usage = store.usage(session_id)
+    # Janela utilizável do modelo do chat: o WebUI informa o modelo porque o
+    # registro de uso guarda só tokens, não o model_ref do step.
+    nome = (model or "").strip()
+    if nome:
+        provider = nome.split("/", 1)[0] if "/" in nome else ""
+        usage["context_window"] = input_window(resolve(nome, provider)) or 0
+    return {"enabled": True, "usage": usage}
 
 
 @app.post("/session/{session_id}/cancel")

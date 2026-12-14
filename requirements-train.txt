@@ -1,0 +1,12 @@
+# Dependencias apenas do treino offline da triagem v1 (nao vai para o
+# container de producao). Instalar em venv proprio:
+#   uv venv --python 3.12 .venv-triage
+#   uv pip install --python .venv-triage/bin/python \
+#       --index-url https://download.pytorch.org/whl/cpu -r requirements-train.txt
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch>=2.2
+numpy>=1.26
+transformers>=5.12
+safetensors
+huggingface-hub
+httpx>=0.25.0

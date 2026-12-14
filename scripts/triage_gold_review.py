@@ -12,19 +12,17 @@ Uso:
     python scripts/triage_gold_review.py stats
     python scripts/triage_gold_review.py list --limit 20
     python scripts/triage_gold_review.py review --group --groups 10 --reviewer "$USER"
+    python scripts/triage_gold_review.py review --queue fila.jsonl --groups 30 --reviewer "$USER"
     python scripts/triage_gold_review.py review --limit 20 --reviewer "$USER"
     python scripts/triage_gold_review.py write --sample-id 123 \\
         --owner-scope general --label ADD --reviewer "$USER"
 
-Rótulos (modo agrupado):
-    KEEP     o segmento merece ser guardado
-    DISCARD  o segmento não merece ser guardado (chit-chat/ruído)
-    alvos    podem ser vários, cada um com seu rótulo:
-             1 2 3       → pergunta UPDATE/NOOP/MERGE/CONFLICT de cada um
-             1:n,2:m     → NOOP no 1, MERGE no 2
-             a:m         → todos os candidatos com MERGE
-             n/vazio     → nenhum alvo (ADD em todos)
-    candidatos NÃO escolhidos recebem ADD (fato novo em relação a eles)
+Rótulos (uma escolha por comparação):
+    ADD      o fato é novo em relação a este candidato
+    MERGE    o fato se liga a este candidato (duplica, atualiza, unifica
+             ou conflita — a unificação é decidida depois, pelo LLM)
+    DISCARD  o segmento é lixo e deve ser descartado por inteiro
+             (pede confirmação; vale para todas as linhas do grupo)
 
 Variáveis:
     MEMORY_API_URL      base do memory API (default http://127.9.12.22:3000)
@@ -52,12 +50,6 @@ LABELS = {
     "c": "CONFLICT",
 }
 LABEL_NAMES = {v for v in LABELS.values()}
-TARGET_ACTIONS = {
-    "u": "UPDATE",
-    "n": "NOOP",
-    "m": "MERGE",
-    "c": "CONFLICT",
-}
 
 
 def _headers() -> dict:
@@ -101,6 +93,14 @@ def _print_stats(client: httpx.Client) -> None:
         f"Gold: {s.get('gold_total', 0)}/{s.get('gold_target', 0)} revisões · "
         f"candidatos disponíveis: {s.get('gold_candidates_total', 0)}"
     )
+    if readiness.get("segments_target"):
+        print(
+            f"Plano v1: segmentos {readiness.get('segments', 0)}/{readiness.get('segments_target', 0)} · "
+            f"DISCARD {readiness.get('discard_segments', 0)}/{readiness.get('discard_target', 0)} · "
+            f"MERGE {readiness.get('merge_segments', 0)}/{readiness.get('merge_target', 0)} · "
+            f"gold {readiness.get('gold_segments', 0)}/{readiness.get('gold_target_segments', 0)} segmentos · "
+            f"progresso {float(readiness.get('progress_v1') or 0):.1%}"
+        )
     if readiness.get("ready"):
         print("Status: dataset pronto para treinar a Fase 2.")
     else:
@@ -135,10 +135,11 @@ def _candidate_lines(index: int, total: int, c: dict) -> list[str]:
     return lines
 
 
-def _prompt_label() -> str:
+def _prompt_label(prefix: str = "") -> str:
+    """Uma unica escolha: ADD (novo) / MERGE (ligado) / DISCARD (lixo)."""
     prompt = (
-        "Rótulo [A]DD/[U]PDATE/[N]OOP/[D]ISCARD/[K]EEP/[M]ERGE/[C]ONFLICT, "
-        "s=skip, q=sair: "
+        f"{prefix} [A]DD/MERGE = relação com o candidato · "
+        "[D]ISCARD = descartar o SEGMENTO, s=pular, q=sair: "
     )
     while True:
         raw = input(prompt).strip().lower()
@@ -146,11 +147,13 @@ def _prompt_label() -> str:
             return "QUIT"
         if raw in ("s", "skip", "pular", ""):
             return "SKIP"
-        if raw in LABELS:
-            return LABELS[raw]
-        if raw.upper() in LABEL_NAMES:
-            return raw.upper()
-        print("  rótulo inválido.")
+        if raw in ("a", "add"):
+            return "ADD"
+        if raw in ("m", "merge"):
+            return "MERGE"
+        if raw in ("d", "discard"):
+            return "DISCARD"
+        print("  escolha inválida: use A (ADD), M (MERGE) ou D (DISCARD).")
 
 
 def _review(client: httpx.Client, scope: Optional[str], limit: int,
@@ -279,109 +282,82 @@ def _write_group(client: httpx.Client, rows: list[dict],
     return written
 
 
-_TARGET_ACTIONS = {
-    "u": "UPDATE", "update": "UPDATE",
-    "n": "NOOP", "noop": "NOOP",
-    "m": "MERGE", "merge": "MERGE",
-    "c": "CONFLICT", "conflict": "CONFLICT",
-}
+def _prompt_comparison(index: int, total: int) -> str:
+    """Uma escolha por comparacao: ADD (novo) / MERGE (ligado) / DISCARD."""
+    return _prompt_label(f"[{index}/{total}]")
 
 
-def _parse_target_action(raw: str) -> Optional[str]:
-    return _TARGET_ACTIONS.get((raw or "").strip().lower())
+def _queue_key(item: dict) -> tuple:
+    return (item.get("turn_id"), item.get("segment_hash"))
 
 
-def _prompt_target_action(index: Optional[int] = None) -> str:
-    where = f" no alvo [{index}]" if index is not None else ""
-    while True:
-        raw = input(
-            f"  Ação{where} [U]PDATE/[N]OOP/[M]ERGE/[C]ONFLICT (Enter=UPDATE): "
-        ).strip().lower()
-        if raw == "":
-            return "UPDATE"
-        action = _parse_target_action(raw)
-        if action:
-            return action
-        print("  ação inválida.")
-
-
-def _prompt_targets(n: int):
-    """Escolhe VÁRIOS candidatos alvo, cada um com seu rótulo.
-
-    Aceita `1 2 3` (pergunta a ação de cada um), `1:n,2:m,3:c` (rótulos
-    inline), `a:m` (todos os candidatos com MERGE) ou `n`/vazio (nenhum alvo
-    → ADD em todos). Candidatos não escolhidos recebem ADD.
-    """
-    while True:
-        raw = input(
-            "  Alvos (ex: 1 2 3 | 1:n,2:m | a:m | n=nenhum | q=sair): "
-        ).strip().lower()
-        if raw in ("q", "quit", "sair"):
-            return -1
-        if raw in ("", "n", "none", "nenhum", "0"):
-            return []
-
-        selections: dict[int, Optional[str]] = {}
-        bad = False
-        for tok in [t for t in re.split(r"[\s,]+", raw) if t]:
-            idx_part, sep, label_part = tok.partition(":")
-            if idx_part in ("a", "all", "todos", "*"):
-                indexes = list(range(1, n + 1))
-            elif idx_part.isdigit() and 1 <= int(idx_part) <= n:
-                indexes = [int(idx_part)]
-            else:
-                print(f"  índice inválido: {tok}")
-                bad = True
-                break
-            label: Optional[str] = None
-            if sep and label_part:
-                label = _parse_target_action(label_part)
-                if label is None:
-                    print(f"  rótulo inválido: {label_part}")
-                    bad = True
-                    break
-            for i in indexes:
-                selections[i] = label
-        if bad:
-            continue
-
-        for i in sorted(selections):
-            if selections[i] is None:
-                selections[i] = _prompt_target_action(i)
-        return sorted(selections.items())
+def _load_queue(path: str) -> tuple[list[tuple], dict[tuple, dict]]:
+    """Ordem e contexto da fila (build_gold_queue.py), por (turno, hash)."""
+    order: list[tuple] = []
+    items: dict[tuple, dict] = {}
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            item = json.loads(line)
+            key = _queue_key(item)
+            if key[0] is None or key[1] is None or key in items:
+                continue
+            items[key] = item
+            order.append(key)
+    return order, items
 
 
 def _review_groups(client: httpx.Client, scope: Optional[str], groups_n: int,
                    reviewer: str, notes_enabled: bool,
-                   orphans_only: bool = False) -> None:
-    """Revisão agrupada por segmento.
+                   orphans_only: bool = False, queue_path: str = "") -> None:
+    """Revisão agrupada por segmento, uma escolha por comparação.
 
-    Semântica do gold por par:
-      * KEEP  = o segmento merece ser guardado;
-      * DISCARD = o segmento não merece ser guardado (chit-chat/ruído);
-      * candidato alvo recebe UPDATE/NOOP/MERGE/CONFLICT;
-      * os demais candidatos recebem ADD (o segmento é fato novo em relação
-        àquele candidato — NÃO é DISCARD).
+    Semântica do gold por par (gravada no servidor):
+      * ADD     = fato novo em relação a este candidato;
+      * MERGE   = o fato se liga a este candidato (duplica, atualiza,
+                  unifica ou conflita — a unificação é decidida depois);
+      * DISCARD = segmento lixo; vale para o grupo inteiro (confirmação).
 
     Variantes de probe do MESMO candidato (`segment_probe`,
     `contrastive_no_cue`, `contrastive_cue`) são colapsadas em uma única
-    entrada; o rótulo escolhido vale para todas as variantes.
+    entrada; a escolha vale para todas as variantes.
     """
-    fetch = min(5000, max(groups_n * 10, 40))
+    queue_order: list[tuple] = []
+    queue_items: dict[tuple, dict] = {}
+    if queue_path:
+        queue_order, queue_items = _load_queue(queue_path)
+        if not queue_order:
+            print(f"Fila vazia ou inválida: {queue_path}")
+            return
+    # No servidor, limit conta segmentos e cada um volta com todas as
+    # linhas de par; a folga x2 cobre segmentos que o CLI separa por turno.
+    fetch = 5000 if queue_path else min(5000, max(groups_n * 2, 40))
     params = {"limit": fetch, **({"scope": scope} if scope else {})}
     if orphans_only:
         params["orphans_only"] = "true"
     data = _get(client, "/triage/gold/candidates", params)
     candidates = data.get("samples") or []
-    groups = _group_candidates(candidates)[:groups_n]
+    groups = _group_candidates(candidates)
+    if queue_path:
+        by_key = {_queue_key(g[0]): g for g in groups}
+        ordered = [by_key[k] for k in queue_order if k in by_key]
+        missing = len(queue_order) - len(ordered)
+        print(f"Fila: {len(queue_order)} segmento(s), {len(ordered)} disponível(is) "
+              f"({missing} já revisado(s) ou fora do filtro do servidor).")
+        groups = ordered[:groups_n]
+    else:
+        groups = groups[:groups_n]
     if not groups:
         print("Nenhum candidato pendente. O gold está completo para esse filtro.")
         return
 
     print(
-        "Modo agrupado: um segmento por vez.\n"
-        "  KEEP = guardar o segmento · DISCARD = descartar o segmento\n"
-        "  alvos = 1 2 3 | 1:n,2:m | a:m (todos) · não escolhidos = ADD\n"
+        "Modo agrupado: um segmento por vez, uma escolha por comparação.\n"
+        "  ADD = fato novo · MERGE = ligado a este candidato "
+        "(duplica/atualiza/unifica/conflita)\n"
+        "  DISCARD = segmento lixo (vale para o grupo inteiro; pede confirmação)\n"
         "  variantes do mesmo candidato aparecem juntas (1 entrada)\n"
         "  s = pular grupo · q = sair\n"
     )
@@ -396,6 +372,12 @@ def _review_groups(client: httpx.Client, scope: Optional[str], groups_n: int,
               f"{first.get('role') or '?'} · {first.get('origin') or '?'} · "
               f"{len(entries)} candidato(s) · {len(rows)} par(es) · "
               f"{emitted} emitido(s) ===")
+        qitem = queue_items.get(_queue_key(first))
+        if qitem:
+            print(f"  fila: prioridade {qitem.get('priority')} ({qitem.get('reason')}) · "
+                  f"ação atual: {qitem.get('current_action') or '-'} · "
+                  f"concordância: {qitem.get('vote_agreement')} · "
+                  f"votos: {qitem.get('n_votes')}")
         text = (first.get("segment_text") or "").strip()
         for line in textwrap.wrap(text, width=78) or [""]:
             print(f"  {line}")
@@ -411,42 +393,51 @@ def _review_groups(client: httpx.Client, scope: Optional[str], groups_n: int,
                   f"· aplicado={'/'.join(labels)} · variantes: {variants}")
             print(f"        {cand[:150]}")
 
-        while True:
-            raw = input("  Segmento [K]eep/[D]iscard, s=skip, q=sair: ").strip().lower()
-            if raw in ("q", "quit", "sair"):
-                print("Encerrando.")
-                print(f"\nRevisão agrupada: {total_written} gravada(s), "
-                      f"{total_skipped} grupo(s) pulado(s).")
-                _print_stats(client)
-                return
-            if raw in ("s", "skip", "pular", ""):
-                total_skipped += 1
-                break
-            if raw in ("d", "discard"):
-                notes = input("  notas (Enter para pular): ").strip() if notes_enabled else ""
-                labels = {int(c["sample_id"]): "DISCARD" for c in rows}
-                total_written += _write_group(client, rows, labels, reviewer, notes)
-                break
-            if raw not in ("k", "keep"):
-                print("  escolha inválida.")
-                continue
-
-            targets = _prompt_targets(len(entries))
-            if targets == -1:
-                print("Encerrando.")
-                print(f"\nRevisão agrupada: {total_written} gravada(s), "
-                      f"{total_skipped} grupo(s) pulado(s).")
-                _print_stats(client)
-                return
+        def _finish(written_labels: dict[int, str]) -> None:
             notes = input("  notas (Enter para pular): ").strip() if notes_enabled else ""
-            target_map = dict(targets)          # índice do candidato → ação
-            labels: dict[int, str] = {}
-            for j, entry in enumerate(entries, start=1):
-                label = target_map.get(j, "ADD")
+            total_written_local = _write_group(client, rows, written_labels, reviewer, notes)
+            nonlocal total_written
+            total_written += total_written_local
+
+        labels: dict[int, str] = {}
+        discarded = False
+        quit_group = False
+        skipped_group = False
+        for j, entry in enumerate(entries, start=1):
+            while True:
+                choice = _prompt_comparison(j, len(entries))
+                if choice == "QUIT":
+                    quit_group = True
+                    break
+                if choice == "SKIP":
+                    skipped_group = True
+                    break
+                if choice == "DISCARD":
+                    confirm = input(
+                        "  descartar o SEGMENTO inteiro? [s/n]: ").strip().lower()
+                    if confirm in ("s", "sim", "y", "yes"):
+                        discarded = True
+                        break
+                    continue
                 for c in entry["rows"]:
-                    labels[int(c["sample_id"])] = label
-            total_written += _write_group(client, rows, labels, reviewer, notes)
-            break
+                    labels[int(c["sample_id"])] = choice
+                break
+            if quit_group or skipped_group or discarded:
+                break
+
+        if quit_group:
+            print("Encerrando.")
+            print(f"\nRevisão agrupada: {total_written} gravada(s), "
+                  f"{total_skipped} grupo(s) pulado(s).")
+            _print_stats(client)
+            return
+        if skipped_group:
+            total_skipped += 1
+            continue
+        if discarded:
+            _finish({int(c["sample_id"]): "DISCARD" for c in rows})
+        else:
+            _finish(labels)
 
     print(f"\nRevisão agrupada: {total_written} gravada(s), "
           f"{total_skipped} grupo(s) pulado(s).")
@@ -517,6 +508,9 @@ def main() -> int:
                        help="nº de segmentos no modo agrupado")
     p_rev.add_argument("--orphans", action="store_true",
                        help="só segmentos sem rótulo nenhum (nem teacher, nem gold)")
+    p_rev.add_argument("--queue", default="",
+                       help="arquivo JSONL da fila priorizada (build_gold_queue.py); "
+                            "implica modo agrupado, na ordem da fila")
 
     p_write = sub.add_parser("write", parents=[common],
                              help="grava uma revisão única (não interativo)")
@@ -541,10 +535,11 @@ def main() -> int:
                   orphans_only=getattr(args, "orphans", False))
         elif args.cmd == "review":
             _print_stats(client)
-            if args.group:
+            if args.group or getattr(args, "queue", ""):
                 _review_groups(client, args.scope, args.groups, args.reviewer,
                                notes_enabled=not args.no_notes,
-                               orphans_only=getattr(args, "orphans", False))
+                               orphans_only=getattr(args, "orphans", False),
+                               queue_path=getattr(args, "queue", "") or "")
             else:
                 _review(client, args.scope, args.limit, args.reviewer,
                         notes_enabled=not args.no_notes)

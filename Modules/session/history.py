@@ -181,6 +181,41 @@ def sanitize_for_model(
     return merged
 
 
+def last_user_window(
+    messages: list[dict[str, Any]], limit: int
+) -> list[dict[str, Any]]:
+    """Recorte do fim do histórico que começa em uma pergunta do usuário.
+
+    Um corte por contagem pode começar no meio de um turno longo (cadeia de
+    tools). A UI precisa abrir na pergunta; sem isso o histórico reidratado
+    começa com "execute ✓" antes do que o usuário perguntou. Se o recorte não
+    contém nenhuma pergunta, ele recua até a última pergunta anterior. Os
+    checkpoints de compactação que caíram dentro do recorte são mantidos
+    imediatamente antes da primeira pergunta, porque marcam onde o histórico
+    foi resumido.
+    """
+    if limit <= 0:
+        return []
+    start = max(0, len(messages) - limit)
+    first_user = next(
+        (index for index in range(start, len(messages)) if messages[index].get("role") == "user"),
+        None,
+    )
+    if first_user is None:
+        first_user = next(
+            (index for index in range(start - 1, -1, -1) if messages[index].get("role") == "user"),
+            None,
+        )
+    if first_user is None:
+        return [message for message in messages[start:] if message.get("type") == "compaction"]
+    prefix = [
+        message
+        for message in messages[start:first_user]
+        if message.get("type") == "compaction"
+    ]
+    return prefix + messages[first_user:]
+
+
 @dataclass
 class History:
     """O que o runner precisa para montar um request.

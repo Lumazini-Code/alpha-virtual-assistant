@@ -21,6 +21,7 @@ O ledger bruto (SessionStore) continua guardando tudo. Este módulo só decide
 o que entra no prompt — nunca apaga nada.
 """
 
+import os
 from typing import Any, Optional
 
 from .history import message_text, sanitize_for_model
@@ -28,6 +29,9 @@ from .history import message_text, sanitize_for_model
 MODE_CONVERSATIONAL = "conversational"
 MODE_EXECUTION = "execution"
 VALID_MODES = frozenset({MODE_CONVERSATIONAL, MODE_EXECUTION})
+DEGRADE_OLD_TOOLS = os.getenv("AVA_COMPACTION_TRANSCRIPT_LEVELS", "1") != "0"
+TOOL_RESULT_CHARS = 1_000
+TOOL_ARGS_CHARS = 500
 
 
 def normalize_mode(mode: Optional[str], default: str = MODE_CONVERSATIONAL) -> str:
@@ -79,9 +83,25 @@ def _strip_tools(turn: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for message in turn:
         role = message.get("role")
         if role == "tool":
+            if not DEGRADE_OLD_TOOLS:
+                continue
+            text = message_text(message.get("content")).strip()
+            if len(text) > TOOL_RESULT_CHARS:
+                text = text[:TOOL_RESULT_CHARS] + "…"
+            kept.append({**message, "content": text})
             continue
         if role == "assistant" and message.get("tool_calls"):
             text = message_text(message.get("content")).strip()
+            if DEGRADE_OLD_TOOLS:
+                calls = []
+                for call in message.get("tool_calls") or []:
+                    function = dict(call.get("function") or {})
+                    args = function.get("arguments")
+                    if isinstance(args, str) and len(args) > TOOL_ARGS_CHARS:
+                        function["arguments"] = args[:TOOL_ARGS_CHARS] + "…"
+                    calls.append({**call, "function": function})
+                kept.append({**message, "tool_calls": calls, "content": text})
+                continue
             if not text:
                 continue
             kept.append({**message, "tool_calls": None, "content": text})

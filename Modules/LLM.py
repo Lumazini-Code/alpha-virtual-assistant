@@ -56,7 +56,7 @@ from urllib.parse import urlparse
 import re
 import httpx
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from langdetect import detect
@@ -498,6 +498,72 @@ async def _get_llm_client() -> httpx.AsyncClient:
 
 # Compat: nome antigo (só o provider era "openrouter" quando este helper nasceu).
 _get_openrouter_client = _get_llm_client
+
+
+class LlmConfigReloadRequest(BaseModel):
+    base_url: str = ""
+    api_key: Optional[str] = None
+    model: Optional[str] = None
+    local: Optional[bool] = None
+
+
+async def reload_llm_config(base_url: str = "", api_key: Optional[str] = None,
+                            model: Optional[str] = None,
+                            local: Optional[bool] = None) -> dict:
+    """Troca o provider em tempo real, sem reiniciar o servico.
+
+    Atualiza os globals de configuracao, fecha o client HTTP cacheado (o
+    proximo request recria com base/key novas) e limpa o cache de
+    capabilities rejeitadas (strip de campos e especifico do backend).
+    Chamado pelo tray apos gravar o .env (PUT /providers/config).
+    """
+    global LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, _LLM_HOST, LLM_LOCAL_PROVIDER
+    global LLM_IS_OPENROUTER, OPENROUTER_BASE_URL, OPENROUTER_API_KEY
+    global MAIN_MODEL, MEMORY_EXTRACTOR_MODEL, _llm_client
+
+    new_base = (base_url or LLM_BASE_URL).rstrip("/")
+    new_key = LLM_API_KEY if api_key is None else api_key.strip()
+    new_model = (model or "").strip() or LLM_MODEL
+    host = (urlparse(new_base).hostname or "").lower()
+    if local is not None:
+        new_local = bool(local)
+    else:
+        new_local = (
+            host in ("localhost", "127.0.0.1", "0.0.0.0", "::1")
+            or host.endswith(".local")
+            or os.getenv("LLM_PROVIDER_LOCAL", "").strip() == "1"
+        )
+
+    LLM_BASE_URL = new_base
+    LLM_API_KEY = new_key
+    LLM_MODEL = new_model
+    _LLM_HOST = host
+    LLM_LOCAL_PROVIDER = new_local
+    LLM_IS_OPENROUTER = "openrouter.ai" in new_base
+    OPENROUTER_BASE_URL = new_base
+    OPENROUTER_API_KEY = new_key
+    MAIN_MODEL = new_model
+    if not os.getenv("MEMORY_EXTRACTOR_MODEL"):
+        MEMORY_EXTRACTOR_MODEL = (
+            "meta-llama/llama-3.1-8b-instruct" if LLM_IS_OPENROUTER else new_model
+        )
+    _LLM_UNSUPPORTED.clear()
+    if _llm_client is not None and not _llm_client.is_closed:
+        await _llm_client.aclose()
+    _llm_client = None
+
+    os.environ["LLM_BASE_URL"] = new_base
+    os.environ["LLM_API_KEY"] = new_key
+    os.environ["LLM_MODEL"] = new_model
+    if new_local:
+        os.environ["LLM_PROVIDER_LOCAL"] = "1"
+    else:
+        os.environ.pop("LLM_PROVIDER_LOCAL", None)
+    log.info(f"[LLM] configuracao recarregada: base={new_base} model={new_model} "
+             f"local={new_local} key={'set' if new_key else 'none'}")
+    return {"base_url": new_base, "model": new_model, "local": new_local,
+            "key_set": bool(new_key)}
+
 
 
 def _get_internal_auth_headers() -> dict[str, str]:
@@ -2326,7 +2392,16 @@ async def _extract_and_save_memories(
 
     def _triage_turn_row(status: str, n_facts: int = 0, n_segments: int = 0,
                          n_suppressed: int = 0, episode_importance=None,
-                         task_status: str = "") -> dict:
+                         task_status: str = "", origin: str = "live") -> dict:
+        import json
+        cand_json = json.dumps([{
+            "id": c.get("id"),
+            "text": c.get("text"),
+            "score": c.get("score"),
+            "used_in_answer": c.get("used_in_answer", False),
+            "match_type": c.get("match_type", "primary"),
+        } for c in candidates], ensure_ascii=False, separators=(",", ":"))
+        seq_reduced = 0 if origin == "live" else 1
         return {
             "turn_id": effective_turn_id,
             "session_id": session_id or "",
@@ -2347,13 +2422,16 @@ async def _extract_and_save_memories(
             "status": status,
             "episode_importance": episode_importance,
             "task_status": task_status,
+            "candidates_json": cand_json,
+            "sequence_reduced": seq_reduced,
+            "encoder_version": MEMORY_TRIAGE_EMBED_VERSION,
         }
 
     def _triage_failure(status: str) -> None:
         if not MEMORY_TRIAGE_LOG or not session_id:
             return
         asyncio.create_task(_log_triage_best_effort({
-            "turn": _triage_turn_row(status), "samples": [],
+            "turn": _triage_turn_row(status, origin="live"), "samples": [],
         }))
 
     # ── Cadeia de tentativas ────────────────────────────────────────────────
@@ -2905,6 +2983,7 @@ async def _extract_and_save_memories(
                                             if isinstance(episode_obj, dict) else None),
                         task_status=(str(task_obj.get("status") or "")
                                      if isinstance(task_obj, dict) else ""),
+                        origin=origin,
                     ),
                     "samples": samples,
                 })
@@ -3452,6 +3531,26 @@ async def shutdown():
 
 
 # ── Endpoints ─────────────────────────────────────────────────
+
+@app.post("/llm/config/reload")
+async def llm_config_reload(req: LlmConfigReloadRequest,
+                            authorization: str = Header(default="")):
+    """Recarrega provider/base/key/model sem restart (chamado pelo tray)."""
+    try:
+        from Modules.internal_auth import internal_token as _tok_fn  # type: ignore
+    except Exception:
+        try:
+            import internal_auth as _ia  # type: ignore
+            _tok_fn = _ia.internal_token  # type: ignore
+        except Exception:
+            _tok_fn = lambda: os.getenv("AVA_INTERNAL_TOKEN", "").strip() or None  # type: ignore
+    expected = _tok_fn() or ""
+    provided = authorization.removeprefix("Bearer ").strip()
+    if expected and provided != expected:
+        return {"ok": False, "reason": "unauthorized"}
+    result = await reload_llm_config(req.base_url, req.api_key, req.model, req.local)
+    return {"ok": True, **result}
+
 
 @app.get("/health")
 async def health():

@@ -300,9 +300,12 @@ class SessionStore:
             "  COALESCE(SUM(output_tokens), 0) AS output_tokens, "
             "  COALESCE(SUM(cache_read), 0) AS cache_read, "
             "  COALESCE(SUM(cache_write), 0) AS cache_write, "
-            "  COALESCE(SUM(cost), 0) AS cost "
+            "  COALESCE(SUM(cost), 0) AS cost, "
+            "  (SELECT input_tokens FROM session_usage "
+            "   WHERE session_id = ? ORDER BY time_created DESC, rowid DESC LIMIT 1) "
+            "    AS last_input_tokens "
             "FROM session_usage WHERE session_id = ?",
-            (session_id,),
+            (session_id, session_id),
         )
         return dict(row) if row is not None else {
             "input_tokens": 0,
@@ -310,6 +313,7 @@ class SessionStore:
             "cache_read": 0,
             "cache_write": 0,
             "cost": 0,
+            "last_input_tokens": None,
         }
 
     def usage_total(self) -> dict[str, Any]:

@@ -664,9 +664,16 @@ MEMORY_TRIAGE_SHADOW         = os.getenv("AVA_MEMORY_TRIAGE_SHADOW", "1") != "0"
 # Alvo de "dataset em tamanho adequado" para a Fase 2 (LightGBM/MLP): a few
 # thousand rótulos. A WebUI lê este número em /triage/stats para a barra.
 MEMORY_TRIAGE_TARGET_SAMPLES = max(1, int(os.getenv("AVA_MEMORY_TRIAGE_TARGET_SAMPLES", "2000")))
+# Gates do plano do extrator v1 (docs/memory_extractor_v1.md §5): a barra da
+# WebUI usa o MINIMO entre estas dimensoes (segmentos rotulados, DISCARD,
+# MERGE com alvo, gold) -- o gargalo e a classe rara, nao a contagem bruta.
+MEMORY_TRIAGE_TARGET_SEGMENTS      = max(1, int(os.getenv("AVA_MEMORY_TRIAGE_TARGET_SEGMENTS", "2500")))
+MEMORY_TRIAGE_TARGET_DISCARD       = max(1, int(os.getenv("AVA_MEMORY_TRIAGE_TARGET_DISCARD", "150")))
+MEMORY_TRIAGE_TARGET_MERGE         = max(1, int(os.getenv("AVA_MEMORY_TRIAGE_TARGET_MERGE", "400")))
+MEMORY_TRIAGE_TARGET_GOLD_SEGMENTS = max(1, int(os.getenv("AVA_MEMORY_TRIAGE_TARGET_GOLD_SEGMENTS", "200")))
 MEMORY_TRIAGE_PROMPT_VERSION = os.getenv("AVA_MEMORY_TRIAGE_PROMPT_VERSION", "v1")
 MEMORY_TRIAGE_SCHEMA_VERSION = os.getenv("AVA_MEMORY_TRIAGE_SCHEMA_VERSION", "v1")
-MEMORY_TRIAGE_MAX_TEXT_CHARS = int(os.getenv("AVA_MEMORY_TRIAGE_MAX_TEXT_CHARS", "600"))
+MEMORY_TRIAGE_MAX_TEXT_CHARS = int(os.getenv("AVA_MEMORY_TRIAGE_MAX_TEXT_CHARS", "0"))
 # Fontes adicionais do dataset (§4/§5.2). Todas opt-out.
 MEMORY_TRIAGE_GATE            = os.getenv("AVA_MEMORY_TRIAGE_GATE", "1") != "0"
 MEMORY_TRIAGE_GATE_WEIGHT     = float(os.getenv("AVA_MEMORY_TRIAGE_GATE_WEIGHT", "0.6"))
@@ -1063,6 +1070,10 @@ __all__ = [
     'MEMORY_TRIAGE_RETENTION_DAYS',
     'MEMORY_TRIAGE_SHADOW',
     'MEMORY_TRIAGE_TARGET_SAMPLES',
+    'MEMORY_TRIAGE_TARGET_SEGMENTS',
+    'MEMORY_TRIAGE_TARGET_DISCARD',
+    'MEMORY_TRIAGE_TARGET_MERGE',
+    'MEMORY_TRIAGE_TARGET_GOLD_SEGMENTS',
     'MEMORY_TRIAGE_PROMPT_VERSION',
     'MEMORY_TRIAGE_SCHEMA_VERSION',
     'MEMORY_TRIAGE_MAX_TEXT_CHARS',

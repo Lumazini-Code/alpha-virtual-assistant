@@ -10,7 +10,25 @@ validada.
 """
 
 from .db import SessionDatabase, default_db_path
-from .compaction import CompactionManager, Settings as CompactionSettings, estimate_tokens
+from .compaction import (
+    SHRINK_STEPS,
+    CompactionManager,
+    Settings as CompactionSettings,
+    error_kind,
+    estimate_messages,
+    estimate_tokens,
+    history_has_images,
+    shrink_messages,
+    strip_all_images,
+)
+from .context_budget import (
+    CONTEXT_BUDGET_ENABLED,
+    CONTEXT_RESERVE,
+    PromptEstimate,
+    ceiling,
+    estimate,
+    measured_metadata,
+)
 from .context import (
     MODE_CONVERSATIONAL,
     MODE_EXECUTION,
@@ -20,9 +38,16 @@ from .context import (
     split_turns,
 )
 from .events import Event
-from .history import History, SessionHistory, message_text, sanitize_for_model
+from .history import (
+    History,
+    SessionHistory,
+    last_user_window,
+    message_text,
+    sanitize_for_model,
+)
 from .ids import new_message_id, new_part_id, new_session_id, now
 from .jobs import JobStore, new_job_id
+from .model_limits import ModelLimit, input_window, resolve
 from .projector import Projector
 from .runner import (
     CONTINUE_AFTER_OUTPUT_LIMIT,
@@ -48,25 +73,38 @@ from .task_state import (
 
 __all__ = [
     "CONTINUE_AFTER_OUTPUT_LIMIT",
+    "CONTEXT_BUDGET_ENABLED",
+    "CONTEXT_RESERVE",
     "MAX_OUTPUT_CONTINUATIONS",
+    "SHRINK_STEPS",
     "CompactionManager",
     "CompactionSettings",
     "Event",
     "History",
     "JobStore",
+    "ModelLimit",
     "Outcome",
     "OutcomeKind",
     "OutputLimitTracker",
     "Projector",
+    "PromptEstimate",
     "SessionDatabase",
     "SessionHistory",
     "SessionStore",
     "completed",
     "default_db_path",
+    "estimate",
+    "estimate_messages",
     "estimate_tokens",
+    "error_kind",
+    "history_has_images",
+    "measured_metadata",
+    "shrink_messages",
+    "strip_all_images",
     "finish_reason",
     "interrupted",
     "is_output_limit",
+    "last_user_window",
     "message_text",
     "new_message_id",
     "new_part_id",
@@ -74,13 +112,16 @@ __all__ = [
     "new_job_id",
     "now",
     "output_limit",
+    "resolve",
     "retry",
     "sanitize_for_model",
     "MODE_CONVERSATIONAL",
     "MODE_EXECUTION",
     "build_recall_turns",
+    "ceiling",
     "clean_list",
     "build_working_context",
+    "input_window",
     "normalize_mode",
     "split_turns",
     "format_task_state",

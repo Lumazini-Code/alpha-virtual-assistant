@@ -1,0 +1,48 @@
+{
+  "meta": {
+    "language": "pt-BR",
+    "description": "Corpus de benchmark TTS — frases curtas, médias, longas, números e termos técnicos."
+  },
+  "items": [
+    {
+      "id": "s01",
+      "category": "curta",
+      "text": "Olá, tudo bem?"
+    },
+    {
+      "id": "s02",
+      "category": "curta",
+      "text": "Bom dia! Como posso ajudar você hoje?"
+    },
+    {
+      "id": "s03",
+      "category": "media",
+      "text": "A temperatura ambiente está agradável e o céu está completamente limpo nesta manhã."
+    },
+    {
+      "id": "s04",
+      "category": "media",
+      "text": "Por favor, verifique se a porta da frente está trancada antes de sair de casa."
+    },
+    {
+      "id": "s05",
+      "category": "numeros",
+      "text": "O relatório aponta um crescimento de 12,5 por cento no terceiro trimestre, totalizando 3.480 unidades vendidas."
+    },
+    {
+      "id": "s06",
+      "category": "tecnico",
+      "text": "O processador gráfico opera a 1,8 gigahertz e consome cerca de 45 watts em carga máxima."
+    },
+    {
+      "id": "s07",
+      "category": "longa",
+      "text": "A inteligência artificial tem transformado profundamente a forma como interagimos com a tecnologia. Sistemas de reconhecimento de voz, tradução automática e assistentes virtuais já fazem parte do nosso cotidiano, e a tendência é que essas ferramentas se tornem cada vez mais naturais e presentes."
+    },
+    {
+      "id": "s08",
+      "category": "pontuacao",
+      "text": "Atenção: o prazo termina amanhã, às 18 horas. Não deixe para depois — organize seus documentos e envie tudo com antecedência."
+    }
+  ]
+}

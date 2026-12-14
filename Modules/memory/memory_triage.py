@@ -52,6 +52,10 @@ from memory_config import (
     MEMORY_TRIAGE_SYNTHETIC,
     MEMORY_TRIAGE_SYNTHETIC_MAX,
     MEMORY_TRIAGE_TARGET_SAMPLES,
+    MEMORY_TRIAGE_TARGET_SEGMENTS,
+    MEMORY_TRIAGE_TARGET_DISCARD,
+    MEMORY_TRIAGE_TARGET_MERGE,
+    MEMORY_TRIAGE_TARGET_GOLD_SEGMENTS,
     log,
 )
 from memory_models import (
@@ -702,6 +706,7 @@ _TURN_FIELDS = (
     "budget_variant", "propensity", "latency_ms", "user_hash", "assistant_hash",
     "n_facts", "n_segments", "n_suppressed", "n_candidates", "status",
     "episode_importance", "task_status",
+    "candidates_json", "sequence_reduced", "encoder_version",
 )
 _SAMPLE_FIELDS = (
     "turn_id", "session_id", "scope", "segment_index", "segment_text",
@@ -1035,6 +1040,8 @@ async def triage_gold_candidates(limit: int = 300,
 
     Nunca devolve rótulos já revisados. Cada candidato recebe `owner_scope`
     (o DB onde a amostra vive), que deve ser ecoado no POST /triage/gold.
+    `limit` conta SEGMENTOS: o retorno traz todas as linhas de par dos
+    primeiros `limit` segmentos (o total devolvido é em linhas).
 
     Com `orphans_only`, devolve só segmentos SEM rótulo nenhum — nem
     `applied_label` do teacher, nem revisão humana no gold. A ausência é
@@ -1069,18 +1076,18 @@ async def triage_gold_candidates(limit: int = 300,
         params.append(explicit)
 
     all_rows: list[dict] = []
-    has_more = False
-    # A unidade de revisão é o SEGMENTO: um segmento gera uma linha por
-    # candidato, e revisar o mesmo texto N vezes só gasta tempo do revisor.
-    # Deduplica por (escopo, hash) mantendo a primeira linha, que já vem
-    # ordenada por teacher_emitted/created_at.
-    seen: set[tuple[str, str]] = set()
+    # `limit` conta SEGMENTOS, nao linhas: a revisao agrupada precisa de
+    # TODOS os candidatos do segmento (dedup por hash devolvia so o
+    # primeiro e o revisor julgava contra um unico candidato). Busca
+    # folgada de linhas por escopo e, ao final, devolve todas as linhas
+    # dos primeiros `cap` segmentos na ordem de prioridade.
+    fetch_limit = cap * 8 + 1
     for name, db, holder in _scope_db_sources(scope):
         try:
             rows = db._conn.execute(
                 "SELECT s.* FROM memory_triage_sample s WHERE " + " AND ".join(clauses) +
                 " ORDER BY s.teacher_emitted DESC, s.created_at DESC LIMIT ?",
-                [*params, (cap * 4 + 1) if orphans_only else (cap + 1)],
+                [*params, fetch_limit],
             ).fetchall()
         except sqlite3.Error as e:
             log.debug(f"[MEMORY-TRIAGE] candidatos de '{name}' ignorados: {e}")
@@ -1090,10 +1097,6 @@ async def triage_gold_candidates(limit: int = 300,
                 holder.close()
         for row in rows:
             item = dict(row)
-            key = (name, str(item.get("segment_hash") or item.get("sample_id")))
-            if key in seen:
-                continue
-            seen.add(key)
             item["owner_scope"] = name
             all_rows.append(item)
 
@@ -1101,9 +1104,20 @@ async def triage_gold_candidates(limit: int = 300,
         key=lambda r: (int(r.get("teacher_emitted") or 0), r.get("created_at") or 0.0),
         reverse=True,
     )
-    if len(all_rows) > cap:
-        has_more = True
-    selected = all_rows[:cap]
+
+    def _seg_key(item: dict) -> tuple[str, str]:
+        return (str(item.get("owner_scope")), str(item.get("segment_hash") or item.get("sample_id")))
+
+    chosen: list[tuple[str, str]] = []
+    chosen_set: set[tuple[str, str]] = set()
+    for item in all_rows:
+        key = _seg_key(item)
+        if key not in chosen_set:
+            chosen_set.add(key)
+            chosen.append(key)
+    has_more = len(chosen) > cap
+    keep = set(chosen[:cap])
+    selected = [r for r in all_rows if _seg_key(r) in keep]
     return TriageLabelsResponse(
         samples=selected, total=len(selected), has_more=has_more,
     )
@@ -1116,12 +1130,115 @@ def _counts(db, sql: str, params: tuple = ()) -> dict[str, int]:
         return {}
 
 
-def _readiness(weighted: float, raw: int) -> TriageReadiness:
+def _segment_counts(db, scope: Optional[str] = None) -> dict:
+    """Segmentos rotulados por acao resolvida + segmentos com gold.
+
+    Resolucao por segmento (aproximacao do builder v1): gold vence
+    (qualquer alvo UPDATE/NOOP/MERGE/CONFLICT -> MERGE; todos DISCARD ->
+    DISCARD; senao ADD); sem gold, maioria do aplicado (mapeada:
+    UPDATE/MERGE->MERGE, NOOP com alvo->MERGE, NOOP sem alvo->DISCARD);
+    sem aplicado, maioria do gate.
+    """
+    where = " WHERE scope = ?" if scope is not None else ""
+    params: tuple = (scope,) if scope is not None else ()
+    groups: dict[tuple, dict] = {}
+    try:
+        for turn_id, seg_hash, applied, gate, targets in db._conn.execute(
+            "SELECT turn_id, segment_hash, applied_label, gate_label, "
+            "proposed_targets FROM memory_triage_sample" + where, params):
+            key = (turn_id, seg_hash)
+            g = groups.setdefault(key, {"applied": [], "gate": [], "target": False})
+            a = (applied or "").strip().upper()
+            if a in ("ADD", "NOOP", "UPDATE", "CONFLICT", "MERGE", "DISCARD"):
+                g["applied"].append(a)
+            gl = (gate or "").strip().upper()
+            if gl in ("ADD", "NOOP", "UPDATE", "CONFLICT", "MERGE", "DISCARD"):
+                g["gate"].append(gl)
+            raw = str(targets or "").strip()
+            if raw and raw != "[]":
+                try:
+                    if json.loads(raw):
+                        g["target"] = True
+                except (TypeError, ValueError):
+                    g["target"] = True
+    except sqlite3.Error:
+        return {"segments": 0, "discard": 0, "merge": 0, "gold_segments": 0}
+
+    gold_groups: dict[tuple, list[str]] = {}
+    try:
+        gwhere = " WHERE s.scope = ?" if scope is not None else ""
+        for turn_id, seg_hash, lab in db._conn.execute(
+            "SELECT s.turn_id, s.segment_hash, g.reviewed_label "
+            "FROM memory_triage_gold g JOIN memory_triage_sample s "
+            "ON s.sample_id = g.sample_id" + gwhere, params):
+            gold_groups.setdefault((turn_id, seg_hash), []).append(
+                (lab or "").strip().upper())
+    except sqlite3.Error:
+        gold_groups = {}
+
+    def _majority(vals: list[str]) -> Optional[str]:
+        if not vals:
+            return None
+        from collections import Counter
+        return Counter(vals).most_common(1)[0][0]
+
+    def _map(lab: str, has_target: bool) -> Optional[str]:
+        if lab == "ADD":
+            return "ADD"
+        if lab == "DISCARD":
+            return "DISCARD"
+        if lab in ("UPDATE", "MERGE", "CONFLICT"):
+            return "MERGE"
+        if lab == "NOOP":
+            return "MERGE" if has_target else "DISCARD"
+        return None
+
+    counts = {"segments": 0, "discard": 0, "merge": 0,
+              "gold_segments": len(gold_groups)}
+    for key, g in groups.items():
+        action: Optional[str] = None
+        if key in gold_groups:
+            glabs = gold_groups[key]
+            if all(x == "DISCARD" for x in glabs):
+                action = "DISCARD"
+            elif any(x in ("UPDATE", "NOOP", "MERGE", "CONFLICT") for x in glabs):
+                action = "MERGE"
+            elif any(x in ("ADD", "KEEP") for x in glabs):
+                action = "ADD"
+        else:
+            lab = _majority(g["applied"]) or _majority(g["gate"])
+            if lab:
+                action = _map(lab, g["target"])
+        if action:
+            counts["segments"] += 1
+            if action == "DISCARD":
+                counts["discard"] += 1
+            elif action == "MERGE":
+                counts["merge"] += 1
+    return counts
+
+
+def _readiness(weighted: float, raw: int,
+               seg_counts: Optional[dict] = None) -> TriageReadiness:
     """Progresso em rótulos EFETIVOS (soma dos pesos das fontes). Replay
-    conta, mas por 0.4 — contar linhas faria o bootstrap parecer 2x maior."""
+    conta, mas por 0.4 — contar linhas faria o bootstrap parecer 2x maior.
+
+    `seg_counts` alimenta os gates v1 (progress_v1 = min entre dimensoes);
+    sem ele, os campos v1 ficam zerados e progress_v1 espelha o legado.
+    """
     target = int(MEMORY_TRIAGE_TARGET_SAMPLES)
     effective = int(round(float(weighted)))
     missing = max(0, target - effective)
+    seg_counts = seg_counts or {}
+    seg_targets = {
+        "segments": int(MEMORY_TRIAGE_TARGET_SEGMENTS),
+        "discard": int(MEMORY_TRIAGE_TARGET_DISCARD),
+        "merge": int(MEMORY_TRIAGE_TARGET_MERGE),
+        "gold_segments": int(MEMORY_TRIAGE_TARGET_GOLD_SEGMENTS),
+    }
+    ratios = [min(1.0, float(seg_counts.get(k, 0)) / max(1, v))
+              for k, v in seg_targets.items()]
+    progress_v1 = round(min(ratios), 4) if ratios else 0.0
     return TriageReadiness(
         target=target, labelled=effective, labelled_raw=int(raw),
         progress=round(min(1.0, float(weighted) / target), 4),
@@ -1129,6 +1246,16 @@ def _readiness(weighted: float, raw: int) -> TriageReadiness:
         reason=("dataset pronto para treinar a Fase 2" if weighted >= target
                 else f"faltam {missing} rótulos efetivos para o alvo de {target} "
                      f"({raw} linhas rotuladas, peso {float(weighted):.1f})"),
+        segments=int(seg_counts.get("segments", 0)),
+        segments_target=seg_targets["segments"],
+        discard_segments=int(seg_counts.get("discard", 0)),
+        discard_target=seg_targets["discard"],
+        merge_segments=int(seg_counts.get("merge", 0)),
+        merge_target=seg_targets["merge"],
+        gold_segments=int(seg_counts.get("gold_segments", 0)),
+        gold_target_segments=seg_targets["gold_segments"],
+        progress_v1=progress_v1,
+        ready_v1=bool(progress_v1 >= 1.0),
     )
 
 
@@ -1153,6 +1280,7 @@ async def triage_stats(scope: Optional[str] = None,
             if name != GENERAL_SCOPE and name not in names:
                 names.append(name)
         merged: Optional[TriageStatsResponse] = None
+        seg_totals = {"segments": 0, "discard": 0, "merge": 0, "gold_segments": 0}
         for name in names:
             holder = None
             if name and name not in state.scopes:
@@ -1169,6 +1297,10 @@ async def triage_stats(scope: Optional[str] = None,
             finally:
                 if holder is not None:
                     holder.close()
+            seg_totals["segments"] += int(sub.readiness.segments or 0)
+            seg_totals["discard"] += int(sub.readiness.discard_segments or 0)
+            seg_totals["merge"] += int(sub.readiness.merge_segments or 0)
+            seg_totals["gold_segments"] += int(sub.readiness.gold_segments or 0)
             if merged is None:
                 merged = sub
                 continue
@@ -1201,7 +1333,8 @@ async def triage_stats(scope: Optional[str] = None,
             merged.recall_gap = max(merged.recall_gap, sub.recall_gap)
         if merged is not None:
             merged.readiness = _readiness(
-                merged.weighted_labelled_total, merged.labelled_total
+                merged.weighted_labelled_total, merged.labelled_total,
+                seg_totals,
             )
         return merged
 
@@ -1338,7 +1471,10 @@ async def triage_stats(scope: Optional[str] = None,
         gap = 0.0
     _STATS["triage_recall_gap"] = round(gap, 4)
 
-    readiness = _readiness(weighted_labelled, labelled)
+    readiness = _readiness(
+        weighted_labelled, labelled,
+        _segment_counts(db, scope if scoped else None),
+    )
 
     return TriageStatsResponse(
         enabled=MEMORY_TRIAGE_LOG,

@@ -189,6 +189,9 @@ class TriageTurn(BaseModel):
     status: str = "ok"
     episode_importance: Optional[float] = None
     task_status: str = ""
+    candidates_json: str = "[]"
+    sequence_reduced: int = 0
+    encoder_version: str = ""
 
 
 class TriageSample(BaseModel):
@@ -261,6 +264,17 @@ class TriageReadiness(BaseModel):
     ready: bool = False
     missing: int = 0
     reason: str = ""
+    # Gates do extrator v1 (docs/memory_extractor_v1.md §5), em SEGMENTOS.
+    segments: int = 0
+    segments_target: int = 2500
+    discard_segments: int = 0
+    discard_target: int = 150
+    merge_segments: int = 0
+    merge_target: int = 400
+    gold_segments: int = 0
+    gold_target_segments: int = 200
+    progress_v1: float = 0.0   # min() entre as dimensoes acima
+    ready_v1: bool = False
 
 
 class TriageGoldRequest(BaseModel):

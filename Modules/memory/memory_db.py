@@ -199,9 +199,32 @@ class MemoryDB(EdgeGraphMixin):
                 status            TEXT NOT NULL DEFAULT 'ok',
                 episode_importance REAL DEFAULT NULL,
                 task_status       TEXT NOT NULL DEFAULT '',
+                -- Novos campos v1:
+                candidates_json   TEXT NOT NULL DEFAULT '[]',
+                sequence_reduced  INTEGER NOT NULL DEFAULT 0,
+                encoder_version   TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (session_id, turn_id)
             );
+        """)
+        # Migração leve para colunas novas do v1 (candidates_json,
+        # sequence_reduced, encoder_version) — adiciona se não existirem.
+        turn_cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(memory_triage_turn)")}
+        if "candidates_json" not in turn_cols:
+            self._conn.execute(
+                "ALTER TABLE memory_triage_turn ADD COLUMN candidates_json TEXT NOT NULL DEFAULT '[]'"
+            )
+        if "sequence_reduced" not in turn_cols:
+            self._conn.execute(
+                "ALTER TABLE memory_triage_turn ADD COLUMN sequence_reduced INTEGER NOT NULL DEFAULT 0"
+            )
+        if "encoder_version" not in turn_cols:
+            self._conn.execute(
+                "ALTER TABLE memory_triage_turn ADD COLUMN encoder_version TEXT NOT NULL DEFAULT ''"
+            )
 
+        # ── Triagem de memória (Fase 1): log estruturado das decisões do
+        # extrator. Tabelas novas — CREATE IF NOT EXISTS já é a migração.
+        self._conn.executescript("""
             CREATE TABLE IF NOT EXISTS memory_triage_sample (
                 sample_id           INTEGER PRIMARY KEY AUTOINCREMENT,
                 turn_id             TEXT NOT NULL,

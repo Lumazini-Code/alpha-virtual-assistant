@@ -502,6 +502,10 @@ curl -s localhost:9001/browser/status   # Chrome do host
 | `AVA_SESSION_STORE` | LLM.py (CHAT) | `1` | Fallback do modo CHAT; o orchestrator usa o session store sempre |
 | `AVA_SESSION_DB_PATH` | orchestrator | `Modules/session/db/ava_sessions.db` | Caminho do SQLite de sessões/mensagens |
 | `AVA_HISTORY_MAX_CHARS` | orchestrator | `0` | Teto opcional do histórico injetado; `0` deixa a compactação controlar o tamanho |
+| `AVA_CONTEXT_BUDGET` | orchestrator | `1` | Medição ancorada no `usage` do provider para a compactação; `0` reestimula o prefixo inteiro por caracteres |
+| `AVA_CONTEXT_RESERVE` | orchestrator | `0.15` | Folga da janela do modelo antes de compactar (aceita `20%` ou tokens); piso de 16k |
+| `AVA_MODEL_CONTEXT_TOKENS` | orchestrator | — | Override manual da janela de contexto; ignorado quando vazio (usa `model_limits.json` do models.dev) |
+| `AVA_MODEL_INPUT_TOKENS` | orchestrator | — |Override manual do limite de input; combinado com a janela por `min(input, context)` |
 | `AVA_CONTEXT_MODE` | orchestrator | `conversational` | Modo padrão do composer; `execution` restaura o histórico completo |
 | `AVA_ST_WINDOW_TURNS` | orchestrator | `6` | Turnos verbatim na janela conversacional |
 | `AVA_ST_WINDOW_MAX_TOKENS` | orchestrator | `12000` | Orçamento de tokens da janela conversacional |
@@ -552,6 +556,9 @@ curl -s localhost:9001/browser/status   # Chrome do host
 | `AVA_COMPACTION_CONTEXT_TOKENS` | orchestrator | `128000` | Janela assumida para o gatilho de compactação |
 | `AVA_COMPACTION_BUFFER` | orchestrator | `0.15` | Fração da janela mantida livre antes de compactar |
 | `AVA_COMPACTION_KEEP_TOKENS` | orchestrator | `15000` | Tokens recentes mantidos verbatim |
+| `AVA_COMPACTION_PRECOMPUTE` | orchestrator | `1` | Escreve o resumo em background com 60k tokens de folga e o troca na compactação; `0` volta ao resumo síncrono |
+| `AVA_COMPACTION_TRANSCRIPT_LEVELS` | orchestrator | `1` | Degrada o transcript do resumo em 5 níveis (integral → cortado → sem outputs → só usuário → omitido) e degrada (não remove) as tool calls antigas no modo conversacional; `0` volta ao transcript legado (recorta só o início) |
+| `AVA_CONTEXT_SHRINK_STEPS` | orchestrator | `1` | Após overflow de tokens, encolhe o histórico em degraus (0.85, 0.7, 0.5, 0.35 da 1ª rejeição); payload em bytes (413) reenvia sem imagens sem consumir degrau; `0` mantém só a compactação única |
 | `AVA_INSTRUCTIONS` | orchestrator | `1` | Liga a descoberta/injeção de AGENTS.md e instruções configuradas |
 | `AVA_INSTRUCTIONS_DIRS` | orchestrator | repo + CWD | Diretórios onde procurar AGENTS.md (separados por `:` ou vírgula) |
 | `AVA_INSTRUCTION_FILES` | orchestrator | — | Arquivos/globs extras de instruções |

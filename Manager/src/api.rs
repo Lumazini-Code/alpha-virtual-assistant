@@ -63,7 +63,7 @@ use axum::{
         HeaderName, HeaderValue, StatusCode, Uri,
     },
     response::{IntoResponse, Json, Response},
-    routing::{any, get, post},
+    routing::{any, delete, get, post},
     Router,
 };
 use serde::{Deserialize, Serialize};
@@ -210,6 +210,10 @@ pub async fn serve(
         .route(
             "/providers/config",
             get(get_providers_config).put(put_providers_config),
+        )
+        .route(
+            "/providers/profiles",
+            get(get_providers_profiles).delete(delete_providers_profiles),
         )
         .route("/docker/start", post(post_docker_start))
         .route("/docker/stop", post(post_docker_stop))
@@ -473,13 +477,91 @@ async fn put_providers_config(
         return resp;
     }
     match crate::providers::write_config(&state, input) {
-        Ok(config) => Json(config).into_response(),
+        Ok(mut config) => {
+            // Aplica na hora no servico LLM (sem reiniciar a stack); se o
+            // reload falhar, a config fica gravada e a UI pede o restart.
+            config.llm_reloaded = reload_llm(&state, &config).await;
+            Json(config).into_response()
+        }
         Err(message) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": message })),
         )
             .into_response(),
     }
+}
+
+/// Recarrega provider/base/key/model no servico LLM (:4003) sem restart.
+async fn reload_llm(state: &SharedState, config: &crate::providers::Config) -> bool {
+    let token = crate::providers::internal_token_at(&state.project_root);
+    let key = crate::providers::current_api_key_at(&state.project_root);
+    let url = format!("http://{}:4003/llm/config/reload", bind_host());
+    let payload = serde_json::json!({
+        "base_url": config.base_url,
+        "api_key": key,
+        "model": config.model,
+        "local": config.local,
+    });
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("[providers] reload: client falhou: {e}");
+            return false;
+        }
+    };
+    let mut request = client.post(&url).json(&payload);
+    if !token.is_empty() {
+        request = request.bearer_auth(&token);
+    }
+    match request.send().await {
+        Ok(resp) if resp.status().is_success() => true,
+        Ok(resp) => {
+            tracing::warn!("[providers] reload recusado: HTTP {}", resp.status());
+            false
+        }
+        Err(e) => {
+            tracing::warn!("[providers] reload nao alcancou o LLM: {e}");
+            false
+        }
+    }
+}
+
+async fn get_providers_profiles(
+    State(state): State<SharedState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+) -> Response {
+    if let Err(resp) = require_loopback(addr) {
+        return resp;
+    }
+    Json(serde_json::json!({
+        "profiles": crate::providers::list_profiles(&state),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct DeleteProfileQuery {
+    provider_id: Option<String>,
+    base_url: String,
+}
+
+async fn delete_providers_profiles(
+    State(state): State<SharedState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(query): Query<DeleteProfileQuery>,
+) -> Response {
+    if let Err(resp) = require_loopback(addr) {
+        return resp;
+    }
+    let deleted = crate::providers::delete_profile(
+        &state,
+        query.provider_id,
+        &query.base_url,
+    );
+    Json(serde_json::json!({ "deleted": deleted })).into_response()
 }
 
 async fn get_status(State(state): State<SharedState>) -> impl IntoResponse {
