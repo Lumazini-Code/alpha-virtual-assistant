@@ -72,8 +72,6 @@ from memory_config import (
     SEGMENT_TRIGGER_WORDS,
     _STOP_WORDS,
     block_node_id,
-    decode_ref,
-    encode_ref,
     is_block_node,
     log,
 )
@@ -107,54 +105,26 @@ class LTView:
 
 async def lt_views(scope: Optional[str] = None,
                    open_missing: bool = True) -> list[LTView]:
-    """Views de LT para a leitura agregada.
-
-    Projetos são MARCADORES de grupos de memória, não fronteiras: a leitura
-    soma o escopo pedido (primeiro, para desempatar no ranking), o geral e
-    todos os demais projetos conhecidos. Cada view não-primária sai com ids
-    compostas (`encode=True`) para que a resposta não colida com as ids cruas
-    do escopo da request.
-
-    `scope` None usa o escopo ativo do processo (compatibilidade TUI). Com
-    escopo explícito a leitura não depende de `state.active_scope`, o que
-    permite leituras concorrentes em projetos diferentes.
+    """View única de LT (Fase 2 da remoção de projetos): escopo geral com
+    ids reais. `scope`/`open_missing` são aceitos por compatibilidade com
+    os call sites — os bancos já foram fundidos no geral.
 
     `open_missing=False` usa só os escopos já abertos — necessário dentro de
     `scoped_scope` (que segura o scope_lock), para não tentar abrir um escopo
     e deadlockar."""
-    name = (scope or "").strip() or state.active_scope
-    if CROSS_SCOPE_RECALL:
-        from memory_state import ensure_all_scopes, known_scope_names
-        known = known_scope_names()
-        if open_missing:
-            await ensure_all_scopes(known if name in known else known + [name])
-        ordered = [name] + [n for n in known if n != name]
-    else:
-        ordered = [name]
-        if name != GENERAL_SCOPE:
-            ordered.append(GENERAL_SCOPE)
-
-    views: list[LTView] = []
-    for i, scope_name in enumerate(ordered):
-        sc = state.scopes.get(scope_name)
-        if sc is None:
-            continue
-        views.append(LTView(
-            name=sc.name, db=sc.lt_db, index=sc.lt_index,
-            blk_index=sc.blk_index, encode=(i > 0),
-        ))
-    if not views:
-        gen = state.scopes.get(GENERAL_SCOPE)
-        if gen is not None:
-            views.append(LTView(name=gen.name, db=gen.lt_db, index=gen.lt_index,
-                                blk_index=gen.blk_index, encode=False))
-    return views
+    gen = state.scopes.get(GENERAL_SCOPE)
+    if gen is None:
+        gen = state.scope
+    if gen is None:
+        return []
+    return [LTView(name=GENERAL_SCOPE, db=gen.lt_db, index=gen.lt_index,
+                   blk_index=gen.blk_index, encode=False)]
 
 
 def _entry_real_id(entry: MemoryEntry) -> int:
     """Id REAL (dentro do DB dono) a partir de uma MemoryEntry — decodifica a
     faixa composta do escopo dono (qualquer projeto, não só o geral)."""
-    return decode_ref(entry.id)[1]
+    return int(entry.id)
 
 
 def _scope_backend(scope_name: Optional[str]) -> tuple[object, object]:
@@ -575,7 +545,7 @@ async def _dict_graph_related(
             row = by_id.get(mid)
             if row is None:
                 continue
-            out_id = encode_ref(v.name, mid) if v.encode else mid
+            out_id = mid
             related.append((out_id, _truncate_text(row["text"], READ_LT_MAX_CHARS), score))
     related.sort(key=lambda x: x[2], reverse=True)
     return [
@@ -865,7 +835,7 @@ def _build_lt_entries(
         if _pos is not None and BOOK_RECALL_WEIGHT > 0:
             _score = _score * (1.0 - BOOK_RECALL_WEIGHT) + float(row["confidence"] or 0.0) * BOOK_RECALL_WEIGHT
         entries.append(MemoryEntry(
-            id           = encode_ref(scope, row["id"]) if encode else row["id"],
+            id           = row["id"],
             text         = _truncate_text(row["text"], max_chars),
             score        = round(_score, 4),
             confidence   = round(row["confidence"], 4),
@@ -929,7 +899,7 @@ def _build_block_entries(
         block = _row_to_model(row, lt_db, scope=scope, include_members=expand_block)
         # Id do bloco também é composta nas views agregadas: blocos de
         # projetos diferentes podem ter o mesmo id local.
-        api_block_id = encode_ref(scope, block_id) if encode else block_id
+        api_block_id = block_id
         block.block_id = api_block_id
         block.score = round(float(score), 4)
         block.match_type = "block_expanded" if expand_block else "block"
@@ -948,7 +918,7 @@ def _build_block_entries(
             if not text:
                 continue
             members_out.append(MemoryEntry(
-                id=encode_ref(scope, mem_row["id"]) if encode else mem_row["id"],
+                id=mem_row["id"],
                 text=text,
                 score=round(float(score), 4),
                 confidence=round(mem_row["confidence"], 4),
@@ -1028,7 +998,7 @@ def _build_vs_entries(
         if score < min_score:
             continue
         entries.append(MemoryEntry(
-            id           = encode_ref(scope, ventry.id) if encode else ventry.id,
+            id           = ventry.id,
             text         = _truncate_text(ventry.text, max_chars),
             score        = round(score, 4),
             confidence   = 1.0,
@@ -1113,7 +1083,7 @@ def _build_if_entries(
             text = _truncate_text(chunk_row["chunk_text"], max_chars)
 
         entries.append(MemoryEntry(
-            id           = encode_ref(scope, fid) if encode else fid,
+            id           = fid,
             text         = text,
             score        = round(score, 4),
             confidence   = round(file_row["confidence"], 4),

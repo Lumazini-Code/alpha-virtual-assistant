@@ -144,17 +144,17 @@ if [ "${AVA_TTS_ENABLED:-0}" = "1" ]; then
     if [ -x "$ZONOS3_DIR/zonos3-server" ] && [ -f "$ZONOS3_MODELS/backbone-ptq.gguf" ]; then
         echo "  • ZONOS3 server (Vulkan/CPU)..."
         # --gpu escolhe GPU/IGPU e cai para CPU sozinho se não houver Vulkan.
-        restart_on_fail "ZONOS3" "cd '$ZONOS3_DIR' && LD_LIBRARY_PATH='$ZONOS3_DIR' ./zonos3-server '$ZONOS3_MODELS/backbone-ptq.gguf' --tts-default-voices-dir '$ZONOS3_MODELS/voices' --spk-encoder '$ZONOS3_MODELS/spk-encoder.gguf' --port $ZONOS3_PORT --gpu" &
+        restart_on_fail "ZONOS3" "cd '$ZONOS3_DIR' && LD_LIBRARY_PATH='$ZONOS3_DIR' ./zonos3-server '$ZONOS3_MODELS/backbone-ptq.gguf' --tts-default-voices-dir '$ZONOS3_MODELS/voices' --spk-encoder '$ZONOS3_MODELS/spk-encoder.gguf' --host 127.9.12.22 --port $ZONOS3_PORT --gpu" &
         # Espera o /v2/health (startup ~6s) antes de o TTS.py começar a sintetizar.
         for _ in $(seq 1 30); do
-            python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$ZONOS3_PORT/v2/health', timeout=2)" 2>/dev/null && break
+            python3 -c "import urllib.request; urllib.request.urlopen('http://127.9.12.22:$ZONOS3_PORT/v2/health', timeout=2)" 2>/dev/null && break
             sleep 1
         done
     else
         echo "  ⚠ ZONOS3: binário ou pesos ausentes ($ZONOS3_DIR/zonos3-server, $ZONOS3_MODELS/backbone-ptq.gguf)"
     fi
     echo "  • TTS API..."
-    restart_on_fail "TTS" "cd /app/Modules/TTS && python3 TTS.py" &
+    restart_on_fail "TTS" "cd /app/Modules/TTS && AVA_ZONOS3_URL=http://127.9.12.22:$ZONOS3_PORT python3 TTS.py" &
 fi
 
 # ── Vision (gate VISION_OBJECTS_ENABLED, default 0) ──────────────────────────

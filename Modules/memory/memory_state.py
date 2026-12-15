@@ -86,7 +86,7 @@ from memory_config import (
     persisted_scope_db_paths,
     resolve_scope_paths,
     scope_db_dir,
-    seed_scope_registry,
+
 )
 from memory_db import (
     IndexedFilesDB,
@@ -271,11 +271,19 @@ def _open_scope(name: str, shared_lance: Optional[LanceStore] = None) -> ScopeSt
     return sc
 
 
+def _effective_scope(name: Optional[str]) -> str:
+    """Fase 0 da remoção de projetos: os bancos já foram fundidos no geral
+    (merge_project_scopes_manifest.json); qualquer escopo nomeado resolve
+    para o geral para nunca recriar um diretório db/<slug>/ vazio."""
+    return GENERAL_SCOPE
+
+
 async def switch_scope(name: str) -> dict:
     """Ativa um escopo (projeto ou geral). Escopo já em cache → troca de
     ponteiro O(1); novo → abre sob o lock (a troca nunca afeta um handler em
     voo mais do que a própria atribuição do ponteiro — handlers capturam os
     objetos via state.* na hora do uso)."""
+    name = _effective_scope(name)
     if not is_valid_scope(name):
         raise RuntimeError(f"Escopo inválido: {name!r}")
     async with state.scope_lock:
@@ -301,6 +309,7 @@ async def ensure_scope(name: str) -> bool:
     de memória; este helper garante que os DBs/índices do projeto estão
     abertos antes do primeiro uso. Devolve True se abriu agora.
     """
+    name = _effective_scope(name)
     if not is_valid_scope(name):
         raise RuntimeError(f"Escopo inválido: {name!r}")
     if name in state.scopes:
@@ -317,18 +326,8 @@ async def ensure_scope(name: str) -> bool:
 
 
 def known_scope_names() -> list[str]:
-    """Todos os escopos conhecidos: abertos em memória + os que existem em
-    disco. Projetos são marcadores de memória, então a leitura soma TODOS
-    (não só o ativo + geral). A ordem é estável (geral primeiro, depois os
-    slugs alfabéticos) para os ids compostos e o ranking serem previsíveis."""
-    names = {GENERAL_SCOPE}
-    names.update(state.scopes.keys())
-    try:
-        names.update(persisted_scope_db_paths().keys())
-    except Exception as e:
-        log.warning(f"Falha ao listar escopos persistidos: {e}")
-    valid = [n for n in names if n == GENERAL_SCOPE or is_valid_scope(n)]
-    return [GENERAL_SCOPE] + sorted(n for n in valid if n != GENERAL_SCOPE)
+    """Escopo único desde a remoção de projetos (Fase 2): só o geral."""
+    return [GENERAL_SCOPE]
 
 
 async def ensure_all_scopes(names: Optional[list[str]] = None) -> list[str]:
@@ -343,28 +342,6 @@ async def ensure_all_scopes(names: Optional[list[str]] = None) -> list[str]:
     return targets
 
 
-async def delete_scope(name: str) -> None:
-    """Fecha (se aberto) e APAGA o diretório do escopo — memórias LT, grafo,
-    planos, arquivos indexados, LanceDB e log, tudo. Recusa o escopo geral e
-    o escopo ativo (o chamador deve desativar antes)."""
-    if name == GENERAL_SCOPE:
-        raise RuntimeError("O escopo 'general' não pode ser removido")
-    if not is_valid_scope(name):
-        raise RuntimeError(f"Escopo inválido: {name!r}")
-    async with state.scope_lock:
-        if state.active_scope == name:
-            raise RuntimeError(f"Escopo '{name}' está ATIVO — desative antes de remover")
-        sc = state.scopes.pop(name, None)
-        if sc is not None:
-            await asyncio.get_event_loop().run_in_executor(None, sc.close)
-        d = scope_db_dir(name)
-        # Guarda de segurança: só remove diretórios DENTRO de db/ (o scope_db_dir
-        # já valida o slug; a checagem explícita é defesa em profundidade).
-        if str(d) != str(scope_db_dir(GENERAL_SCOPE)) and d.is_dir():
-            await asyncio.get_event_loop().run_in_executor(None, shutil.rmtree, d)
-    log.info(f"Escopo '{name}' removido ({d})")
-
-
 @asynccontextmanager
 async def scoped_scope(name: Optional[str]):
     """Executa o bloco com `name` como escopo ativo, restaurando ao sair.
@@ -377,7 +354,7 @@ async def scoped_scope(name: Optional[str]):
 
     `name` vazio/ausente ou igual ao escopo já ativo → no-op (sem lock).
     """
-    target = (name or "").strip()
+    target = _effective_scope(name) if (name or "").strip() else (name or "").strip()
     if not target or target == state.active_scope:
         yield state.scope
         return
@@ -545,10 +522,6 @@ async def startup():
     )
     state.active_scope = GENERAL_SCOPE
 
-    # Escopos são marcadores e podem ser lidos entre si: o registro de ids
-    # compostas é semeado com os projetos já existentes em disco, mantendo os
-    # índices estáveis entre reinícios.
-    seed_scope_registry(list(persisted_scope_db_paths().keys()))
 
     # ── NEW: seed do card de identidade da Alpha (PeopleDB `identity`) ──
     # Só popula se a tabela estiver vazia (ou existir sem vínculo de memória).
@@ -657,7 +630,6 @@ __all__ = [
     '_open_scope',
     'block_consolidate_job',
     'decay_job',
-    'delete_scope',
     'ensure_all_scopes',
     'known_scope_names',
     'index_flush_job',

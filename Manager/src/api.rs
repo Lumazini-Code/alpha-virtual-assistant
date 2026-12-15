@@ -215,6 +215,10 @@ pub async fn serve(
             "/providers/profiles",
             get(get_providers_profiles).delete(delete_providers_profiles),
         )
+        .route(
+            "/settings/system",
+            get(get_system_settings).put(put_system_settings),
+        )
         .route("/docker/start", post(post_docker_start))
         .route("/docker/stop", post(post_docker_stop))
         .route("/browser/start", post(post_browser_start))
@@ -370,25 +374,28 @@ pub(crate) fn require_loopback(addr: SocketAddr) -> Result<(), Response> {
         .into_response())
 }
 
-fn normalize_project(raw: Option<&str>) -> Result<String, Response> {
-    let project = raw.map(str::trim).filter(|p| !p.is_empty()).unwrap_or("general");
-    let valid = project.len() <= 64
-        && project
-            .chars()
-            .next()
-            .map(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-            .unwrap_or(false)
-        && project
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
-    if !valid {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "project slug inválido" })),
-        )
-            .into_response());
+fn normalize_project(_raw: Option<&str>) -> Result<String, Response> {
+    // Fase 1 da remoção de projetos: cwd é único (chave "general"); o
+    // parâmetro legado é aceito e ignorado para compatibilidade.
+    Ok("general".to_string())
+}
+
+/// Cwd efetivo do store legado (mapa por projeto): vence "general";
+/// sem ele, o primeiro slug em ordem alfabética (migração determinística).
+fn effective_cwd(store: &HashMap<String, String>) -> Option<String> {
+    if let Some(raw) = store.get("general") {
+        if let Ok(path) = validate_host_cwd(raw) {
+            return Some(path);
+        }
     }
-    Ok(project.to_string())
+    let mut keys: Vec<&String> = store.keys().collect();
+    keys.sort();
+    for key in keys {
+        if let Ok(path) = validate_host_cwd(&store[key]) {
+            return Some(path);
+        }
+    }
+    None
 }
 
 pub(crate) fn host_home_dir() -> PathBuf {
@@ -527,6 +534,127 @@ async fn reload_llm(state: &SharedState, config: &crate::providers::Config) -> b
             false
         }
     }
+}
+
+async fn get_system_settings(
+    State(state): State<SharedState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+) -> Response {
+    if let Err(resp) = require_loopback(addr) {
+        return resp;
+    }
+    Json(crate::providers::read_system_flags(&state)).into_response()
+}
+
+#[derive(Deserialize)]
+struct SystemFlagsUpdate {
+    tts_enabled: Option<bool>,
+    voice_enabled: Option<bool>,
+}
+
+async fn docker_exec_detached(script: &str) -> bool {
+    tokio::process::Command::new("docker")
+        .args(["exec", "-d", "ava", "bash", "-c", script])
+        .status()
+        .await
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+async fn docker_exec(script: &str) -> bool {
+    tokio::process::Command::new("docker")
+        .args(["exec", "ava", "bash", "-c", script])
+        .status()
+        .await
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Liga/desliga o TTS (zonos3-server + TTS.py) dentro do container `ava`,
+/// espelhando os comandos do start.sh. Best-effort: a flag persiste no
+/// .env de qualquer forma (o boot aplica se o exec falhar).
+async fn tts_set_enabled(enabled: bool) -> bool {
+    if !enabled {
+        // Ignora o bash deste script (o cmdline dele contem os padroes).
+        // cmdline separa argv com NUL: o padrao usa '.' no lugar do espaco.
+        let stop = "self=$$; for p in /proc/[0-9]*; do pid=${p#/proc/}; \
+            [ \"$pid\" = \"$self\" ] && continue; \
+            if grep -qa zonos3-server $p/cmdline 2>/dev/null || grep -qa 'python3.TTS.py' $p/cmdline 2>/dev/null; \
+            then kill $pid 2>/dev/null; fi; done; true";
+        return docker_exec(stop).await;
+    }
+    let start_zonos = "cd /app/Modules/TTS/bin && \
+        LD_LIBRARY_PATH=/app/Modules/TTS/bin ./zonos3-server \
+        /app/Modules/Models/zonos3/backbone-ptq.gguf \
+        --tts-default-voices-dir /app/Modules/Models/zonos3/voices \
+        --spk-encoder /app/Modules/Models/zonos3/spk-encoder.gguf \
+        --host 127.9.12.22 --port 1919 --gpu > /app/logs/zonos3.log 2>&1";
+    if !docker_exec_detached(start_zonos).await {
+        return false;
+    }
+    let health_url = format!("http://{}:1919/v2/health", bind_host());
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .ok();
+    if let Some(client) = client {
+        for _ in 0..30 {
+            if let Ok(resp) = client.get(&health_url).send().await {
+                if resp.status().is_success() {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+    docker_exec_detached(
+        "cd /app/Modules/TTS && AVA_TTS_ENGINE=zonos3 \
+         AVA_ZONOS3_URL=http://127.9.12.22:1919 python3 TTS.py > /app/logs/tts.log 2>&1",
+    )
+    .await
+}
+
+async fn put_system_settings(
+    State(state): State<SharedState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(input): Json<SystemFlagsUpdate>,
+) -> Response {
+    if let Err(resp) = require_loopback(addr) {
+        return resp;
+    }
+    let flags = match crate::providers::write_system_flags(
+        &state,
+        input.tts_enabled,
+        input.voice_enabled,
+    ) {
+        Ok(f) => f,
+        Err(message) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": message })),
+            )
+                .into_response()
+        }
+    };
+    let mut voice_applied = true;
+    if let Some(want) = input.voice_enabled {
+        voice_applied = if want {
+            crate::transcript::start(&state).await.is_ok()
+        } else {
+            crate::transcript::stop(&state).await.is_ok()
+        };
+    }
+    let mut tts_applied = true;
+    if let Some(want) = input.tts_enabled {
+        tts_applied = tts_set_enabled(want).await;
+    }
+    Json(serde_json::json!({
+        "tts_enabled": flags.tts_enabled,
+        "voice_enabled": flags.voice_enabled,
+        "tts_applied": tts_applied,
+        "voice_applied": voice_applied,
+    }))
+    .into_response()
 }
 
 async fn get_providers_profiles(
@@ -671,7 +799,7 @@ async fn get_fs_cwd(
         Err(resp) => return resp,
     };
     let store = read_cwd_store(&state);
-    let cwd = store.get(&project).and_then(|raw| validate_host_cwd(raw).ok());
+    let cwd = effective_cwd(&store);
     Json(FsCwdResponse {
         project,
         cwd,
@@ -692,7 +820,8 @@ async fn put_fs_cwd(
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    let mut store = read_cwd_store(&state);
+    // Store de chave única: gravar colapsa qualquer mapa legado por projeto.
+    let mut store: HashMap<String, String> = HashMap::new();
     let cwd = match body.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         Some(raw) => match validate_host_cwd(raw) {
             Ok(path) => {
@@ -707,10 +836,7 @@ async fn put_fs_cwd(
                     .into_response();
             }
         },
-        None => {
-            store.remove(&project);
-            None
-        }
+        None => None,
     };
     if let Err(err) = write_cwd_store(&state, &store) {
         return (
@@ -739,8 +865,7 @@ async fn delete_fs_cwd(
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    let mut store = read_cwd_store(&state);
-    store.remove(&project);
+    let store: HashMap<String, String> = HashMap::new();
     if let Err(err) = write_cwd_store(&state, &store) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,

@@ -65,8 +65,6 @@ from memory_config import (
     UPDATE_SIM_THRESHOLD,
     VS_MIN_SCORE,
     block_node_id,
-    decode_ref,
-    encode_ref,
     log,
 )
 from memory_models import (
@@ -307,30 +305,17 @@ async def _store_long_term_text(
             # Escopo dono do alvo (default: escopo ativo)
             target_db, target_index = state.lt_db, state.lt_index
             if target_id is not None:
-                # Id COMPOSTA → o dono pode ser o geral ou OUTRO projeto
-                # (leitura agregada). O update acontece no DB original.
-                decoded_scope, real_id = decode_ref(target_id)
-                if decoded_scope is not None:
-                    owner = state.scopes.get(decoded_scope)
-                    if owner is None:
-                        return False, "update_target_not_found", None, None
-                    target_id = real_id
-                    owner_scope = decoded_scope
-                    target_db, target_index = owner.lt_db, owner.lt_index
-                else:
-                    # Id CRUA (ou faixa composta de dono desconhecido): procura
-                    # no escopo ativo e nos demais abertos — o update mantém o
-                    # nó no dono original (arestas/permanência no grafo certo).
-                    views = await _write_views(include_general=True)
-                    found = None
-                    for v in views:
-                        if await loop.run_in_executor(None, v.db.get_by_id, real_id) is not None:
-                            found = v
-                            break
-                    if found is not None:
-                        target_id = real_id
-                        owner_scope = found.name
-                        target_db, target_index = found.db, found.index
+                # Escopo único (Fase 2): o alvo é um id real do DB geral;
+                # a sonda nas views apenas confirma dono/índice do update.
+                views = await _write_views(include_general=True)
+                found = None
+                for v in views:
+                    if await loop.run_in_executor(None, v.db.get_by_id, target_id) is not None:
+                        found = v
+                        break
+                if found is not None:
+                    owner_scope = found.name
+                    target_db, target_index = found.db, found.index
             if target_id is None:
                 # Sem memory_id explícito: acha a memória de LT mais
                 # parecida semanticamente e usa ela como alvo, desde que
@@ -409,8 +394,6 @@ async def _store_long_term_text(
         # crua) e quando o alvo é do próprio escopo ativo; composto quando o
         # alvo vive em outro escopo/projeto.
         out_id = target_id
-        if not internal and owner_scope is not None and owner_scope != state.active_scope:
-            out_id = encode_ref(owner_scope, target_id)
         log.info(f"LT #{target_id} atualizada [{owner_scope or state.active_scope}]: {text[:60]}")
         return True, "updated", out_id, None
 
@@ -457,8 +440,6 @@ async def _store_long_term_text(
 
             if cross_score is not None and cross_score >= RERANK_UPDATE_SCORE:
                 cand_id = candidate_row["id"]
-                if nearest_view.name != active_scope:
-                    cand_id = encode_ref(nearest_view.name, cand_id)
                 candidate = {
                     "id":    cand_id,
                     "text":  candidate_row["text"],
@@ -522,15 +503,8 @@ async def _link_new_memory(new_id: int, target_id: int, link_type: str) -> None:
     recuperação cruzada já acontece pela busca agregada."""
     loop = asyncio.get_event_loop()
     try:
-        owner_scope, real_target = decode_ref(target_id)
-        if owner_scope is not None and owner_scope != state.active_scope:
-            log.warning(
-                f"link_to #{target_id} pertence ao escopo '{owner_scope}' — aresta "
-                f"{link_type} não criada no grafo de '{state.active_scope}' "
-                f"(memórias continuam recuperáveis pelos dois projetos)"
-            )
-            return
-        target_id = real_target
+        # Escopo único: o alvo é um id real; ids compostas legadas não
+        # existem mais nos dados fundidos (caem no get_by_id abaixo).
         if await loop.run_in_executor(None, state.lt_db.get_by_id, target_id) is None:
             log.warning(f"link_to #{target_id} não existe — aresta {link_type} não criada")
             return
@@ -717,13 +691,10 @@ async def write_memory_batch(req: WriteBatchRequest):
             if (req.sequential and not req.dry_run and not item.dry_run
                     and resp.stored and resp.memory_id is not None):
                 if prev_id is not None and prev_id != resp.memory_id:
-                    prev_scope = decode_ref(prev_id)[0] or state.active_scope
-                    cur_scope = decode_ref(resp.memory_id)[0] or state.active_scope
-                    if prev_scope == cur_scope == state.active_scope:
-                        await loop.run_in_executor(
-                            None, state.lt_db.upsert_edge, prev_id, resp.memory_id,
-                            EDGE_LEARNING_RATE, time.time(), EDGE_TEMPORAL,
-                        )
+                    await loop.run_in_executor(
+                        None, state.lt_db.upsert_edge, prev_id, resp.memory_id,
+                        EDGE_LEARNING_RATE, time.time(), EDGE_TEMPORAL,
+                    )
                 prev_id = resp.memory_id
         stored_count = sum(1 for r in results if r.stored)
         log.info(f"write_batch: {stored_count}/{len(results)} memórias gravadas")
@@ -824,12 +795,10 @@ async def read_memory(req: ReadRequest):
     """Leitura mesclada — pipeline completo do /read.
 
     NEW (projetos): `lt_views()` devolve o escopo pedido primeiro e depois
-    TODOS os demais escopos conhecidos (geral + outros projetos) — projetos
-    são marcadores de grupo, não fronteiras. Cada estágio roda POR VIEW com
-    os MESMOS embeddings (calculados uma vez — sem custo extra de ONNX):
-    busca LT estratégica, PPR, VS, IF. ST é global (busca única). Toda view
-    não-primária sai com id composta (faixa do escopo) e tag `scope` —
-    escrita/update decodifica de volta para o DB dono (decode_ref).
+    (Fase 2 da remoção de projetos: escopo único geral — uma view, ids
+    reais; os estágios rodam com os MESMOS embeddings calculados uma vez,
+    sem custo extra de ONNX: busca LT estratégica, PPR, VS, IF. ST é
+    global (busca única).)
     """
     query = req.query.strip()
     if not query:

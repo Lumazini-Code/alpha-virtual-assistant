@@ -515,14 +515,15 @@ def _session_project(sid: str) -> Optional[str]:
 
 def _resolve_turn_project(req: "ExecuteRequest", sid: str) -> Optional[str]:
     """Projeto explícito do turno: request > sessão. None = modo legado
-    (escopo ativo global, re-afirmado a cada turno)."""
+    (escopo ativo global, re-afirmado a cada turno).
+
+    Fase 0 da remoção de projetos: os bancos já foram fundidos no geral,
+    então qualquer projeto resolvido vira 'general' (chats antigos com
+    project=alpha_ai etc. seguem funcionando, escrevendo no geral)."""
     raw = (req.project or "").strip() or _session_project(sid)
     if not raw:
         return None
-    if raw == "general" or _project_by_slug(raw):
-        return raw
-    log.warning(f"Projetos: projeto '{raw}' desconhecido — turno usa o escopo global")
-    return None
+    return "general"
 
 
 def _session_ensure(sid: str, req: "ExecuteRequest", project_id: Optional[str] = None) -> None:
@@ -1369,7 +1370,7 @@ SKILL_FILE_MAX_CHARS = int(os.getenv("AVA_SKILL_FILE_MAX_CHARS", "32000"))
 # projects-and-skills (prompts.txt), e o condicionamento sobreviveu como gate
 # de VISIBILIDADE da skill — nunca anunciar tool que não está disponível.
 MCP_GATED_AGENT_SKILLS: dict[str, set[str]] = {
-    "projects-and-skills": {"project_create", "project_list", "skill_create", "skill_list"},
+    "projects-and-skills": {"skill_create", "skill_list"},
 }
 # Análogo ao MCP, para skills cujo playbook depende de tools NATIVAS do
 # registry TOOLS (list_plans/run_plan/use_skill/skill_file). Se o schema
@@ -1819,76 +1820,9 @@ _SETTINGS = _load_settings()
 _WATCH_CONFIDENCE = bool(_SETTINGS.get("watch_confidence", False))
 
 
-# ── NEW: Registro de projetos (resource/projects.json) ────────────────────────
-# Metadados dos projetos = escopos de memória (memory: LT + grafo Hebbiano +
-# planos + arquivos indexados + KG-RAG em Modules/memory/db/<slug>/; ST,
-# dicionários, pessoas e RAG de tools são globais). O slug vira o NOME DO
-# DIRETÓRIO do escopo — validado contra ^[a-z0-9][a-z0-9_-]{0,63}$ (mesma
-# regra da memory; "general" é reservado). O arquivo só guarda metadados:
-# o estado de verdade do escopo ativo vive no PROCESSO da memory — que é
-# reiniciado pelo start.sh (restart_on_fail), então o orchestrator RE-AFIRMA
-# o escopo a cada turno (_ensure_memory_scope: /project/current vs registry,
-# /project/switch se divergir).
-PROJECTS_DEFAULT = {"active": "general", "projects": []}
-
-PROJECTS_FILE = Path(
-    os.getenv("PROJECTS_FILE")
-    or Path(__file__).resolve().parent / "resource" / "projects.json"
-)
-
-_PROJECT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-
-
-def _slugify(name: str) -> str:
-    """Nome do projeto → slug de diretório: minúsculas, espaços/hífens → '_',
-    resto de [^a-z0-9_-] removido, colapsa '_' e tira bordas. Vazio/invalido
-    após a limpeza → vazio (caller recusa)."""
-    slug = re.sub(r"[^a-z0-9_-]+", "_", name.strip().lower().replace(" ", "_"))
-    slug = re.sub(r"_+", "_", slug).strip("_-")
-    return slug if _PROJECT_SLUG_RE.match(slug or "") else ""
-
-
-def _load_projects() -> dict:
-    """Registro persistido (resource/projects.json) ou o default. Mesma
-    política do settings: arquivo ausente/corrompido degrada silenciosamente."""
-    try:
-        data = json.loads(PROJECTS_FILE.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            merged = {**PROJECTS_DEFAULT, **data}
-            merged["projects"] = [
-                p for p in merged.get("projects", [])
-                if isinstance(p, dict) and _PROJECT_SLUG_RE.match(str(p.get("slug", "")))
-                and p.get("slug") != "general"
-            ]
-            if merged.get("active") != "general" and not any(
-                p["slug"] == merged["active"] for p in merged["projects"]
-            ):
-                merged["active"] = "general"
-            return merged
-    except FileNotFoundError:
-        pass
-    except Exception as e:
-        log.warning(f"Projetos: falha ao ler {PROJECTS_FILE} — usando defaults: {e}")
-    return {**PROJECTS_DEFAULT, "projects": []}
-
-
-def _save_projects() -> None:
-    PROJECTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    PROJECTS_FILE.write_text(
-        json.dumps(_PROJECTS, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-
-
-_PROJECTS = _load_projects()
-
-
 def _project_active() -> str:
-    return _PROJECTS.get("active") or "general"
-
-
-def _project_by_slug(slug: str) -> Optional[dict]:
-    return next((p for p in _PROJECTS.get("projects", []) if p.get("slug") == slug), None)
+    """Escopo de memória único (sistema de projetos removido na Fase 2)."""
+    return "general"
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2191,34 +2125,10 @@ async def _memory_request(method: str, path: str, json_body: Optional[dict] = No
 
 
 async def _ensure_memory_scope(project: Optional[str] = None) -> str:
-    """Garante o escopo de memória do turno.
-
-    Com `project` explícito (chat do WebUI) o escopo do projeto é apenas
-    ABERTO no cache da memory (`/project/ensure`) — o escopo ativo do
-    processo não muda, então turnos em projetos diferentes podem rodar
-    concorrentes. Sem `project`, mantém o comportamento antigo: re-afirma o
-    registry na memory, que pode ter reiniciado e voltado ao 'general'.
-    Best-effort: memory offline → só loga e segue. Retorna o slug desejado.
-    """
-    desired = (project or "").strip() or _project_active()
-    if project:
-        try:
-            await _memory_request("POST", "/project/ensure", {"scope": desired})
-        except Exception as e:
-            log.warning(f"Projetos: falha ao abrir escopo '{desired}' na memory: {e}")
-        return desired
-    try:
-        cur = await _memory_request("GET", "/project/current")
-        current = (cur or {}).get("scope")
-        if current == desired:
-            return desired
-        await _memory_request("POST", "/project/switch", {"scope": desired})
-        log.warning(
-            f"Projetos: escopo da memory divergiu ('{current}' ≠ registry '{desired}') — re-afirmado"
-        )
-    except Exception as e:
-        log.warning(f"Projetos: falha ao re-afirmar escopo '{desired}' na memory: {e}")
-    return desired
+    """Escopo de memória do turno: único ('general') desde a Fase 2 da
+    remoção de projetos. Mantido como ponto único de resolução para os
+    call sites existentes; o parâmetro é aceito e ignorado."""
+    return "general"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -7061,7 +6971,7 @@ async def _run_tool_loop(req: ExecuteRequest, eid: str, sid: str,
       (`AVA_MAX_CONCURRENT_TURNS`, default 8) para não estourar o provider.
     O corpo real vive em _run_tool_loop_unlocked.
     """
-    project = (req.project or "").strip() or _project_active()
+    project = "general"
     async with _session_lock(sid):
         async with _TURN_SEMAPHORE:
             _open_turn(project)
@@ -9824,103 +9734,6 @@ async def update_agent_skill_route(req: SkillUpdateRequest):
         "indexed": bool(index.get("changed")),
         "note": "alteração vale na próxima pergunta (seleção semântica)",
     }
-
-
-# ── NEW: Projetos (escopos de memória) — aba /projects da TUI ─────────────────
-# Registry em resource/projects.json; o estado real do escopo vive no processo
-# da memory — criar/ativar/desativar/apagar refletem o registry e chamam a
-# memory via /project/* (switch abre o diretório db/<slug>/ sob demanda).
-
-class ProjectCreateRequest(BaseModel):
-    name: str = Field(..., min_length=1, max_length=80)
-
-
-@app.get("/projects")
-async def list_projects():
-    return {"active": _project_active(), "projects": _PROJECTS.get("projects", [])}
-
-
-@app.post("/projects")
-async def create_project(req: ProjectCreateRequest):
-    """Cria um projeto e ATIVA na hora (fluxo natural da TUI: criou → entrou).
-    Slug dedup por similaridade é recusado com 409 (nome → slug determinístico)."""
-    slug = _slugify(req.name)
-    if not slug:
-        raise HTTPException(400, "nome não produz um slug válido ([a-z0-9][a-z0-9_-], 1-64)")
-    if _project_by_slug(slug) is not None:
-        raise HTTPException(409, f"Projeto '{slug}' já existe")
-    project = {
-        "slug": slug,
-        "name": req.name.strip(),
-        "created_at": time.time(),
-    }
-    _PROJECTS["projects"].append(project)
-    try:
-        # Abre/ativa o escopo na memory ANTES de persistir o registry — se a
-        # memory estiver fora, o projeto fica no registry mas não ativa
-        # (o re-assert por turno tenta de novo).
-        await _memory_request("POST", "/project/switch", {"scope": slug})
-        _PROJECTS["active"] = slug
-        _save_projects()
-    except Exception as e:
-        _PROJECTS["projects"].pop()
-        raise HTTPException(502, f"Memory não ativou o escopo '{slug}': {e}")
-    log.info(f"Projeto criado e ativado: '{slug}' ({req.name.strip()!r})")
-    return {"active": slug, "project": project}
-
-
-@app.post("/projects/{slug}/activate")
-async def activate_project(slug: str):
-    """Ativa um projeto existente (switch na memory + registry)."""
-    if slug == "general":
-        raise HTTPException(400, "use POST /projects/deactivate para voltar ao modo geral")
-    project = _project_by_slug(slug)
-    if project is None:
-        raise HTTPException(404, f"Projeto '{slug}' não existe")
-    try:
-        await _memory_request("POST", "/project/switch", {"scope": slug})
-    except Exception as e:
-        raise HTTPException(502, f"Memory não ativou o escopo '{slug}': {e}")
-    project["last_activated_at"] = time.time()
-    _PROJECTS["active"] = slug
-    _save_projects()
-    log.info(f"Projeto ativado: '{slug}'")
-    return {"active": slug}
-
-
-@app.post("/projects/deactivate")
-async def deactivate_project():
-    """Volta ao modo geral (sem projeto) — o escopo do projeto continua no
-    registry, apenas desativado."""
-    try:
-        await _memory_request("POST", "/project/switch", {"scope": "general"})
-    except Exception as e:
-        raise HTTPException(502, f"Memory não desativou o escopo: {e}")
-    _PROJECTS["active"] = "general"
-    _save_projects()
-    log.info("Projeto desativado — modo geral")
-    return {"active": "general"}
-
-
-@app.delete("/projects/{slug}")
-async def delete_project(slug: str):
-    """Apaga um projeto: desativa (se ativo) e remove o diretório do escopo
-    INTEIRO na memory (LT, grafo, planos, arquivos indexados). O registro
-    some do registry — ação destrutiva e irreversível."""
-    project = _project_by_slug(slug)
-    if project is None:
-        raise HTTPException(404, f"Projeto '{slug}' não existe")
-    try:
-        if _project_active() == slug:
-            await _memory_request("POST", "/project/switch", {"scope": "general"})
-            _PROJECTS["active"] = "general"
-        await _memory_request("DELETE", f"/project/{slug}")
-    except Exception as e:
-        raise HTTPException(502, f"Memory não removeu o escopo '{slug}': {e}")
-    _PROJECTS["projects"] = [p for p in _PROJECTS["projects"] if p.get("slug") != slug]
-    _save_projects()
-    log.info(f"Projeto apagado: '{slug}'")
-    return {"deleted": True, "slug": slug, "active": _project_active()}
 
 
 # ── Serviços mesclados (AVA_MERGED_SERVICES, default 1) ──────────────────────

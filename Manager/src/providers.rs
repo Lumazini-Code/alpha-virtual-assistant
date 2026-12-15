@@ -194,6 +194,74 @@ pub fn internal_token_at(project_root: &Path) -> String {
     read_value(&env_path(project_root), "AVA_INTERNAL_TOKEN")
 }
 
+/// Flags de sistema dos subsistemas opt-in (voz/TTS), lidas do `.env`.
+#[derive(Debug, Clone, Serialize)]
+pub struct SystemFlags {
+    pub tts_enabled: bool,
+    pub voice_enabled: bool,
+}
+
+fn flag_on(value: &str) -> bool {
+    matches!(value.trim().trim_matches('"').trim_matches('\'').to_ascii_lowercase().as_str(),
+             "1" | "true" | "yes" | "on")
+}
+
+pub fn read_system_flags_at(project_root: &Path) -> SystemFlags {
+    let path = env_path(project_root);
+    SystemFlags {
+        tts_enabled: flag_on(&read_value(&path, "AVA_TTS_ENABLED")),
+        voice_enabled: flag_on(&read_value(&path, "AVA_VOICE")),
+    }
+}
+
+/// Persiste AVA_TTS_ENABLED/AVA_VOICE no `.env` (0600, demais linhas
+/// preservadas). Só as flags enviadas são tocadas.
+pub fn write_system_flags_at(
+    project_root: &Path,
+    tts_enabled: Option<bool>,
+    voice_enabled: Option<bool>,
+) -> Result<SystemFlags, String> {
+    let path = env_path(project_root);
+    let mut lines: Vec<String> = read_lines(&path)
+        .into_iter()
+        .filter(|line| {
+            key_of(line)
+                .map(|key| key != "AVA_TTS_ENABLED" && key != "AVA_VOICE")
+                .unwrap_or(true)
+        })
+        .collect();
+    let current = read_system_flags_at(project_root);
+    let tts = tts_enabled.unwrap_or(current.tts_enabled);
+    let voice = voice_enabled.unwrap_or(current.voice_enabled);
+    lines.push(format!("AVA_TTS_ENABLED={}", if tts { "1" } else { "0" }));
+    lines.push(format!("AVA_VOICE={}", if voice { "1" } else { "0" }));
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("criar {}: {e}", parent.display()))?;
+    }
+    let mut content = lines.join("\n");
+    content.push('\n');
+    std::fs::write(&path, content).map_err(|e| format!("gravar {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(SystemFlags { tts_enabled: tts, voice_enabled: voice })
+}
+
+pub fn read_system_flags(state: &SharedState) -> SystemFlags {
+    read_system_flags_at(&state.project_root)
+}
+
+pub fn write_system_flags(
+    state: &SharedState,
+    tts_enabled: Option<bool>,
+    voice_enabled: Option<bool>,
+) -> Result<SystemFlags, String> {
+    write_system_flags_at(&state.project_root, tts_enabled, voice_enabled)
+}
+
 /// Chave efetiva atual do `.env` (primária ou fallback legado).
 pub fn current_api_key_at(project_root: &Path) -> String {
     let path = env_path(project_root);
@@ -578,6 +646,22 @@ OPENROUTER_API_KEY=old
 
         assert!(delete_profile_at(&root, Some("zai".into()), "https://api.z.ai/api/paas/v4"));
         assert_eq!(list_profiles_at(&root).len(), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn system_flags_roundtrip_preserves_other_lines() {
+        let root = temp_root("sysflags");
+        std::fs::write(env_path(&root), "AVA_INTERNAL_TOKEN=abc\nAVA_VOICE=0\n").unwrap();
+        let flags = write_system_flags_at(&root, Some(true), None).unwrap();
+        assert!(flags.tts_enabled);
+        assert!(!flags.voice_enabled);
+        let content = std::fs::read_to_string(env_path(&root)).unwrap();
+        assert!(content.contains("AVA_INTERNAL_TOKEN=abc"));
+        assert!(content.contains("AVA_TTS_ENABLED=1"));
+        assert!(content.contains("AVA_VOICE=0"));
+        let back = read_system_flags_at(&root);
+        assert!(back.tts_enabled && !back.voice_enabled);
         let _ = std::fs::remove_dir_all(root);
     }
 

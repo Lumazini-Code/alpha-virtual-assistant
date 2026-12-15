@@ -55,8 +55,6 @@ from memory_config import (
     GENERAL_SCOPE,
     IF_EMBED_BATCH_SIZE,
     IF_MAX_CONTENT_SIZE,
-    decode_ref,
-    encode_ref,
     log,
 )
 from memory_models import (
@@ -183,8 +181,8 @@ def _touch(if_db, ids):
 # ══════════════════════════════════════════════════════════════════════════════
 
 def _out_ref(scope_tag: Optional[str], real_id: int) -> int:
-    """Id de resposta: composta para o geral (scope_tag), crua para o ativo."""
-    return encode_ref(scope_tag, real_id) if scope_tag is not None else real_id
+    """Id de resposta: escopo único (Fase 2) — sempre o id real."""
+    return real_id
 
 
 def _general():
@@ -220,15 +218,6 @@ def _if_backend_for_file_id(file_id: int, *, allow_general_fallback: bool = True
     `allow_general_fallback` e não achar, sonda os demais escopos abertos.
     Operações destrutivas devem passar allow_general_fallback=False (id crua
     nunca pode apagar arquivo de outro escopo por colisão de sequência)."""
-    owner, real = decode_ref(file_id)
-    if owner is not None:
-        sc = state.scopes.get(owner)
-        if sc is None:
-            return None
-        row = sc.if_db.get_by_id(real)
-        if row is None:
-            return None
-        return sc.if_db, sc.if_index, row, file_id
     row = state.if_db.get_by_id(file_id)
     if row is not None:
         return state.if_db, state.if_index, row, file_id
@@ -238,17 +227,13 @@ def _if_backend_for_file_id(file_id: int, *, allow_general_fallback: bool = True
                 continue
             row = sc.if_db.get_by_id(file_id)
             if row is not None:
-                return sc.if_db, sc.if_index, row, encode_ref(name, file_id)
+                return sc.if_db, sc.if_index, row, file_id
     return None
 
 
 def _if_backend_for_chunk_id(chunk_id: int):
     """Mesma resolução para ids de CHUNK (sequência própria de cada escopo).
     Retorna (if_db, real_chunk_id)."""
-    owner, real = decode_ref(chunk_id)
-    if owner is not None:
-        sc = state.scopes.get(owner)
-        return (sc.if_db, real) if sc is not None else None
     return state.if_db, chunk_id
 
 
@@ -1385,23 +1370,15 @@ async def indexed_file_get(file_id: int):
 
 async def get_chunk_by_id(chunk_id: int, include_file_content: bool = True):
     """Chunk por id (composta → escopo dono; crua → ativo + demais abertos)."""
-    owner, real = decode_ref(chunk_id)
-    candidates = []
-    if owner is not None:
-        sc = state.scopes.get(owner)
-        if sc is not None:
-            candidates.append((sc.if_db, real))
-    else:
-        candidates.append((state.if_db, chunk_id))
-        for _name, sc in _open_scope_backends():
-            if sc.if_db is not state.if_db:
-                candidates.append((sc.if_db, chunk_id))
+    candidates = [(state.if_db, chunk_id)]
+    for _name, sc in _open_scope_backends():
+        if sc.if_db is not state.if_db:
+            candidates.append((sc.if_db, chunk_id))
     for if_db, real_id in candidates:
         row = await _db(if_db, _chunk_with_file, if_db, real_id)
         if row is None:
             continue
-        tag = _scope_tag_of(if_db)
-        out_id = encode_ref(tag, real_id) if tag is not None else real_id
+        out_id = real_id
         return {
             "chunk_id": out_id,
             "file_path": row["file_path"], "file_hash": row["file_hash"],

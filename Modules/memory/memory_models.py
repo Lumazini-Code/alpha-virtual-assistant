@@ -231,6 +231,21 @@ class BookReadResponse(BaseModel):
     activated: bool = False
     chunks: list[BookReadChunk] = []
 
+class BookMarkRequest(BaseModel):
+    book_id: int
+    ordinal: int
+    scope: Optional[str] = None
+
+class BookMarkResponse(BaseModel):
+    stored: bool
+    book_id: int = 0
+    ordinal: int = 0
+    memory_id: Optional[int] = None
+    confidence_before: Optional[float] = None
+    confidence_after: Optional[float] = None
+    event: str = "manual_mark"
+    reason: str = ""
+
 class EpisodeSearchRequest(BaseModel):
     query: str
     session_id: Optional[str] = None

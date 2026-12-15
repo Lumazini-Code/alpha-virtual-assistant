@@ -52,7 +52,6 @@ from memory_config import (
     EDGE_TEMPORAL,
     MEMORY_BLOCKS_ENABLED,
     block_node_id,
-    decode_ref,
     log,
 )
 from memory_models import (
@@ -188,12 +187,8 @@ def _db_for(scope: Optional[str] = None):
 
 
 def _resolve_block(block_id: int, scope: Optional[str] = None):
-    """(db, id real, escopo dono) a partir de uma id de bloco — aceita a id
-    composta devolvida pela leitura agregada (blocos de outros projetos)."""
-    owner, real = decode_ref(block_id)
-    if owner is not None:
-        sc = state.scopes.get(owner)
-        return (sc.lt_db, real, owner) if sc is not None else (None, None, None)
+    """(db, id real, escopo dono) a partir de uma id de bloco — escopo
+    único (Fase 2): o DB geral resolve qualquer pedido."""
     return _db_for(scope), block_id, ((scope or "").strip() or None)
 
 

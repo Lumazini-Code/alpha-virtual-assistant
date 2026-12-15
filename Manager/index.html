@@ -250,6 +250,29 @@ dialog{border:1px solid var(--ln);border-radius:18px;background:var(--sf);color:
   flex-direction:column;border:1px solid var(--ln);border-radius:14px;overflow:hidden;background:var(--bg)}
 body.preview #preview-view{display:flex}
 body.preview #chat,body.preview #cm,body.preview #sbar,body.preview #graph-view{display:none}
+/* ══ Leitura de livros (aba full-screen) ══ */
+#book-view{position:relative;flex:1;min-height:0;margin:0 16px 16px;display:none;
+  border:1px solid var(--ln);border-radius:14px;overflow:hidden;background:var(--bg)}
+body.books #book-view{display:flex}
+body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.books #preview-view{display:none}
+#bk-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--ln);background:var(--sf);flex:none;flex-wrap:wrap}
+#bk-bar select,#bk-bar input[type=text]{background:var(--bg);border:1px solid var(--ln);border-radius:8px;color:var(--ink);padding:6px 8px;font-size:12.5px}
+#bk-bar input[type=text]{min-width:180px}
+#bk-main{display:flex;flex:1;min-height:0}
+#bk-toc{width:280px;flex:none;overflow:auto;border-right:1px solid var(--ln);padding:10px 12px;font-size:12.5px}
+#bk-toc .bk-sec{display:block;width:100%;text-align:left;padding:3px 6px;border-radius:6px;color:var(--ink)}
+#bk-toc .bk-sec:hover{background:var(--sb)}
+#bk-toc .bk-sec.on{background:var(--sb);color:var(--ac)}
+#bk-toc .bk-sec small{color:var(--mu);font:10.5px 'JetBrains Mono',monospace}
+#bk-body{flex:1;min-width:0;overflow:auto;padding:18px 22px 40px}
+#bk-body .bk-chunk{border:1px solid var(--ln);border-radius:10px;padding:12px 14px;margin:0 0 12px;background:var(--sf)}
+#bk-body .bk-chunk .bk-meta{display:flex;align-items:center;gap:8px;font:11px 'JetBrains Mono',monospace;color:var(--mu);margin-bottom:8px;flex-wrap:wrap}
+#bk-body .bk-chunk .bk-meta button{font-size:11px;color:var(--mu);padding:3px 8px;border:1px solid var(--ln);border-radius:99px;background:var(--bg)}
+#bk-body .bk-chunk .bk-meta button:hover{color:var(--ac);border-color:var(--ac)}
+#bk-body .bk-chunk .bk-meta button.marked{color:var(--gr);border-color:var(--gr)}
+#bk-body .bk-chunk.ctx{opacity:.65}
+#bk-empty{color:var(--mu);padding:24px}
+@media(max-width:760px){#bk-toc{width:180px}}
 #pv-bar{display:flex;align-items:center;gap:10px;padding:7px 10px;border-bottom:1px solid var(--ln);
   background:var(--sf);flex:none;min-height:46px}
 #pv-listwrap{position:relative;flex:none;z-index:12}
@@ -535,10 +558,6 @@ body.preview #chat,body.preview #cm,body.preview #sbar,body.preview #graph-view{
 <aside>
   <div class="brand"><span class="logo"><img src="/assets/alpha-icon.svg" alt=""></span>Alpha AI</div>
   <button class="nb pri" id="nw">＋ Nova conversa</button>
-  <div class="lbl">Projetos <button id="addp" title="Criar projeto (Ctrl+P)">+</button></div>
-  <input id="np" type="text" placeholder="Nome do projeto, Enter cria" aria-label="Nome do projeto">
-  <div id="pjs"></div>
-  <div class="hint">Cada projeto tem sua própria memória; ativar mescla com a memória geral.</div>
   <div class="lbl">Chats <span id="chatcount" class="jobcount"></span><button id="addc" title="Novo chat (Ctrl+T)">+</button></div>
   <div id="chats" role="list"></div>
   <div class="foot">
@@ -559,7 +578,7 @@ body.preview #chat,body.preview #cm,body.preview #sbar,body.preview #graph-view{
     <button class="ib" id="tsb" title="Barra lateral" aria-label="Alternar barra lateral">☰</button>
     <span class="badge" id="bdg"></span>
     <span class="sp"></span>
-    <div class="mode" role="group" aria-label="Modo"><button id="m0" class="on">Chat</button><button id="m1">Grafo</button><button id="m2">Artefatos</button></div>
+    <div class="mode" role="group" aria-label="Modo"><button id="m0" class="on">Chat</button><button id="m1">Grafo</button><button id="m2">Artefatos</button><button id="m3">Livros</button></div>
     <button class="ib" id="thm" title="Tema" aria-label="Alternar tema">◐</button>
   </header>
   <div id="sbar">
@@ -692,6 +711,24 @@ body.preview #chat,body.preview #cm,body.preview #sbar,body.preview #graph-view{
     </div>
   </div>
 
+  <!-- ══ Leitura de livros (full-screen) ══ -->
+  <div id="book-view">
+    <div id="bk-bar">
+      <select id="bk-book" aria-label="Livro"></select>
+      <input type="text" id="bk-q" placeholder="Buscar no livro (literal ou semântico)…" aria-label="Buscar no livro">
+      <button class="ib" id="bk-search" title="Buscar" aria-label="Buscar">⌕</button>
+      <label style="font-size:12px;color:var(--mu)"><input type="checkbox" id="bk-literal"> literal</label>
+      <span class="sp"></span>
+      <button class="ib" id="bk-prev" title="Trecho anterior" aria-label="Anterior">‹</button>
+      <button class="ib" id="bk-next" title="Próximo trecho" aria-label="Próximo">›</button>
+      <button class="ib" id="bk-close" title="Voltar ao chat" aria-label="Voltar ao chat">✕</button>
+    </div>
+    <div id="bk-main">
+      <nav id="bk-toc" aria-label="Sumário"></nav>
+      <div id="bk-body"><div id="bk-empty"><b>Nenhum livro carregado</b><p>Importe um livro (Markdown, PDF ou EPUB) pela API/tools e ele aparece aqui.</p></div></div>
+    </div>
+  </div>
+
   <div id="cm"><div class="box">
     <div id="att"></div>
     <textarea id="in" rows="1" placeholder="Digite sua mensagem, ou arraste um arquivo aqui" aria-label="Mensagem"></textarea>
@@ -727,6 +764,8 @@ body.preview #chat,body.preview #cm,body.preview #sbar,body.preview #graph-view{
     <label for="c-eff">Esforço de pensamento</label>
     <select id="c-eff"><option value="auto">Automático</option><option value="none">Nenhum</option><option value="low">Baixo</option><option value="medium">Médio</option><option value="high">Alto</option></select>
     <div class="row"><div>Memory Watch<small>Vigia de confiança do LLM</small></div><input type="checkbox" id="c-w"></div>
+    <div class="row"><div>Voz (microfone)<small>ASR + wake word no host (~600 MB de RAM)</small></div><input type="checkbox" id="c-voice"></div>
+    <div class="row"><div>Fala (TTS)<small>Síntese ZONOS3 (~500 MB de RAM)</small></div><input type="checkbox" id="c-tts"></div>
     <div class="note" id="sn"></div>
     <h3>Planos</h3>
     <div id="plans" class="list"><div class="empty">Abra as configurações para carregar.</div></div>
@@ -870,7 +909,7 @@ function newChat(project){
   S.atts=[];
   const prev=chat();
   const c={id:'c'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),
-    sid:newSid(),title:'',project:project||S.act||'general',cwd:null,model:null,
+    sid:newSid(),title:'',project:'general',cwd:null,model:null,
     mode:'conversational',previews:[],preview:null,
     ms:[],busy:false,ctl:null,usage:null,jobs:[],unread:false,hydrated:true,streaming:false,err:false};
   S.chats.unshift(c);S.active=c.id;ensureChatModel(c);saveChats();
@@ -902,7 +941,7 @@ function saveChats(){
 function restoreChats(){
   let saved=null;try{saved=JSON.parse(localStorage.getItem(CHAT_KEY)||'null')}catch{}
   if(!saved||!Array.isArray(saved.chats)||!saved.chats.length)return false;
-  S.chats=saved.chats.map(c=>({id:c.id,sid:c.sid,title:c.title||'',project:c.project||'general',model:c.model||null,
+  S.chats=saved.chats.map(c=>({id:c.id,sid:c.sid,title:c.title||'',project:'general',model:c.model||null,
     mode:c.mode||'conversational',previews:Array.isArray(c.previews)?c.previews:[],preview:c.preview||null,
     cwd:null,ms:[],busy:false,ctl:null,usage:null,jobs:[],unread:false,hydrated:false,streaming:false,err:false}));
   S.active=saved.active&&S.chats.some(c=>c.id===saved.active)?saved.active:S.chats[0].id;
@@ -938,7 +977,6 @@ async function hydrate(c){
       c.ms=serverMs;
       const s=d.session||{};
       if(s.title&&!c.title)c.title=s.title;
-      if(s.project_id)c.project=s.project_id;
     }catch(e){c.err=true;c.hydrated=false}
     finally{c._hydrating=null}
     if(c.id===S.active){draw(true);ui()}
@@ -1427,11 +1465,10 @@ function ui(){
   const busy=!!(c&&c.busy);
   $('#go').className='go'+(busy?' stop':'');$('#go').textContent=busy?'■':'↑';$('#go').setAttribute('aria-label',busy?'Parar':'Enviar');
   $('#go').disabled=!busy&&!$('#in').value.trim();
-  const graphView=S.view==='graph';const previewView=S.view==='preview';
-  document.body.classList.toggle('graph',graphView);document.body.classList.toggle('preview',previewView);
-  $('#m0').classList.toggle('on',!graphView&&!previewView);$('#m1').classList.toggle('on',graphView);$('#m2').classList.toggle('on',previewView);
-  const proj=(c&&c.project)||S.act;
-  const b=$('#bdg');b.style.display=proj&&proj!=='general'?'inline-block':'none';b.textContent='◆ '+proj;
+  const graphView=S.view==='graph';const previewView=S.view==='preview';const bookView=S.view==='books';
+  document.body.classList.toggle('graph',graphView);document.body.classList.toggle('preview',previewView);document.body.classList.toggle('books',bookView);
+  $('#m0').classList.toggle('on',!graphView&&!previewView&&!bookView);$('#m1').classList.toggle('on',graphView);$('#m2').classList.toggle('on',previewView);$('#m3').classList.toggle('on',bookView);
+  const b=$('#bdg');b.style.display='none';
   const atts=S.atts||[];
   $('#att').style.display=atts.length?'flex':'none';
   $('#att').innerHTML=atts.map((a,i)=>`<span title="${esc(a.name)}">${a.kind==='image'?'🖼':'📄'} ${esc(a.name)}<button data-rmatt="${i}" aria-label="Remover anexo">✕</button></span>`).join('');
@@ -1450,9 +1487,8 @@ function ui(){
 /* ---------- CWD por projeto (WebUI → tray → MCPs stdio) ---------- */
 async function loadCwd(c){
   c=c||chat();
-  const project=(c&&c.project)||S.act||'general';
   try{
-    const d=await jf('api','/fs/cwd?project='+encodeURIComponent(project));
+    const d=await jf('api','/fs/cwd');
     if(c)c.cwd=d.cwd||null;
   }catch(e){if(c)c.cwd=null}
   if(c)void revalidatePreviews(c);
@@ -1469,9 +1505,8 @@ function pickCwd(){
 window.__cwdPicked=async function(path){
   if(!path)return;
   const c=chat();
-  const project=(c&&c.project)||S.act||'general';
   try{
-    const d=await jf('api','/fs/cwd','PUT',{project,cwd:path});
+    const d=await jf('api','/fs/cwd','PUT',{cwd:path});
     if(c)c.cwd=d.cwd||null;
     ui();
     toast('Pasta de trabalho: '+(d.cwd||path));
@@ -1484,6 +1519,7 @@ function setView(view){
   if(view==='graph'&&typeof window.initGraphView==='function')window.initGraphView();
   if(view==='preview'){renderPreview(true);startPreviewPolling();}
   else{stopPreviewPolling();disposeModel()}
+  if(view==='books')loadBooksView();
 }
 
 /* ---------- Preview de artefatos (arquivos do usuário via Manager) ---------- */
@@ -1801,7 +1837,6 @@ async function send(text){
   const l=text.toLowerCase();
   if(l==='/attach')return $('#fi').click();
   if(l==='/settings')return openSet();
-  if(l==='/projects'){document.body.classList.remove('nosb');return $('#addp').focus()}
   if(l==='/clear'||l==='/new')return clear();
   if(c.streaming)return;
   // Se o chat acabou de ser aberto (principalmente após restart do app), o
@@ -1894,31 +1929,6 @@ function ensureDocker(){
   _lastDockerStart=now;
   void autoStartDocker();
 }
-
-/* ---------- Projetos (escopos de memória) ---------- */
-async function loadProj(){
-  const box=$('#pjs');
-  try{
-    const d=await jf('orch','/projects');S.act=d.active||'general';S.pjs=d.projects||[];
-    box.innerHTML=[{slug:'general',name:'Geral'},...S.pjs].map(p=>`<div class="pj${p.slug===S.act?' on':''}" role="button" tabindex="0" data-slug="${esc(p.slug)}"><span class="dot"></span><span class="nm">${esc(p.name||p.slug)}</span>${p.slug!=='general'?'<button class="x" data-del title="Apagar projeto" aria-label="Apagar projeto">✕</button>':''}</div>`).join('');
-  }catch(e){box.innerHTML=`<div class="hint">${cfg.demo?'Projetos indisponíveis no modo demonstração.':'Orchestrator offline: '+esc(e.message)}</div>`;S.act='general'}
-  ui();
-  await loadCwd(chat());
-}
-/** Ativa o projeto (escopo global, compatível com a TUI) e abre um chat nele. */
-async function pact(slug){
-  try{slug==='general'?await jf('orch','/projects/deactivate','POST'):await jf('orch','/projects/'+encodeURIComponent(slug)+'/activate','POST')}catch(e){toast(e.message)}
-  await loadProj();
-  const active=chat();
-  if(active&&!active.ms.length){active.project=slug;active.cwd=null;saveChats();await loadCwd(active);ui();}
-  else{newChat(slug);await loadCwd(chat());draw(true);ui();}
-}
-async function pact(slug){try{slug==='general'?await jf('orch','/projects/deactivate','POST'):await jf('orch','/projects/'+encodeURIComponent(slug)+'/activate','POST')}catch(e){toast(e.message)}await loadProj()}
-async function pdel(slug){
-  if(!confirm(`Apagar "${slug}"? Isso remove TODA a memória do projeto (irreversível).`))return;
-  try{await jf('orch','/projects/'+encodeURIComponent(slug),'DELETE')}catch(e){toast(e.message)}loadProj();
-}
-async function pnew(name){try{await jf('orch','/projects','POST',{name})}catch(e){toast(e.message)}loadProj()}
 
 /* ---------- Status do process manager ---------- */
 /* ══ inicialização automática do Docker ══
@@ -2119,7 +2129,7 @@ async function syncChats(){
       if(!s||!s.id)continue;
       if(S.chats.some(c=>c.sid===s.id))continue;
       S.chats.push({id:'c'+String(s.id).slice(-8)+Math.random().toString(36).slice(2,5),
-        sid:s.id,title:s.title||'',project:s.project_id||'general',cwd:null,ms:[],busy:false,
+        sid:s.id,title:s.title||'',project:'general',cwd:null,ms:[],busy:false,
         ctl:null,usage:null,jobs:[],unread:false,hydrated:false,streaming:false,err:false});
       added++;
     }
@@ -2338,21 +2348,33 @@ async function openSet(){
     $('#vdl-list').innerHTML='<div class="empty">Indisponível no modo demonstração.</div>';
     return;
   }
-  const r=await Promise.allSettled([jf('orch','/persona'),jf('orch','/settings/reasoning-effort'),jf('orch','/settings/watch-confidence')]);
+  const r=await Promise.allSettled([jf('orch','/persona'),jf('orch','/settings/reasoning-effort'),jf('orch','/settings/watch-confidence'),jf('api','/settings/system')]);
   if(r[0].value)$('#c-per').value=r[0].value.persona||'';
   if(r[1].value){$('#c-eff').value=r[1].value.effort||'auto';cfg.effort=(r[1].value.effort||'').toLowerCase();keep();renderModelBar()}
   if(r[2].value)$('#c-w').checked=!!r[2].value.enabled;
+  if(r[3].value){$('#c-voice').checked=!!r[3].value.voice_enabled;$('#c-tts').checked=!!r[3].value.tts_enabled}
   if(r.every(x=>x.status==='rejected'))note('Não foi possível ler as preferências: orchestrator offline.');
   void loadPlans();void loadMcps();void loadVoices();void loadVoicesSection();
 }
 function theme(){const t=cfg.theme;t==='auto'?document.documentElement.removeAttribute('data-t'):document.documentElement.dataset.t=t}
 for(const [id,k] of [['c-orch','orch'],['c-api','api'],['c-tok','token']])$('#'+id).oninput=e=>{cfg[k]=e.target.value.trim().replace(/\/$/,'');keep()};
-$('#c-demo').onchange=e=>{cfg.demo=e.target.checked;keep();poll();loadProj()};
+$('#c-demo').onchange=e=>{cfg.demo=e.target.checked;keep();poll();void loadCwd(chat())};
 $('#c-th').onchange=e=>{cfg.theme=e.target.value;keep();theme()};
 $('#sp').onclick=async()=>{try{await jf('orch','/persona','PUT',{persona:$('#c-per').value});note('Persona salva. Vale a partir do próximo turno.')}catch(e){note('Falha: '+e.message)}};
 $('#c-eff').onchange=async e=>{cfg.effort=e.target.value==='auto'?'':e.target.value;keep();renderModelBar();try{await jf('orch','/settings/reasoning-effort','PUT',{effort:e.target.value==='auto'?null:e.target.value});note('Esforço atualizado.')}catch(x){note('Falha: '+x.message)}};
 $('#c-w').onchange=async e=>{try{await jf('orch','/settings/watch-confidence','PUT',{enabled:e.target.checked});note('Memory Watch '+(e.target.checked?'ligado':'desligado')+'.')}catch(x){note('Falha: '+x.message)}};
-$('#cs').onclick=()=>{$('#ds').close();loadProj();poll()};
+async function setSystemFlag(kind,enabled){
+  try{
+    const body=kind==='voice'?{voice_enabled:enabled}:{tts_enabled:enabled};
+    const d=await jf('api','/settings/system','PUT',body);
+    const applied=kind==='voice'?d.voice_applied:d.tts_applied;
+    note(applied?(kind==='voice'?'Voz ':'Fala (TTS) ')+(enabled?'ligada':'desligada')+' — aplicado na hora.'
+      :(kind==='voice'?'Voz salva — ':'Fala salva — ')+'reinicie o ambiente para aplicar.');
+  }catch(x){note('Falha: '+x.message)}
+}
+$('#c-voice').onchange=e=>setSystemFlag('voice',e.target.checked);
+$('#c-tts').onchange=e=>setSystemFlag('tts',e.target.checked);
+$('#cs').onclick=()=>{$('#ds').close();void loadCwd(chat());poll()};
 
 /* ---------- Provedores e modelos ---------- */
 const MODEL={catalog:null,config:null,profiles:[],favorites:new Set(),byKey:new Map(),default:''};
@@ -2799,7 +2821,7 @@ $('#sp-save').onclick=async()=>{
       $('#setup').close();
       toast('Provedor configurado.');
     }
-    loadProj();poll();
+    void loadCwd(chat());poll();
     if(!SP.defaultModel)setTimeout(openModels,350);
   }catch(e){$('#sp-note').textContent='✗ '+e.message}
   finally{btn.disabled=false}
@@ -3053,7 +3075,7 @@ $('#drawerBody').onclick=async e=>{
     let child=S.chats.find(c=>c.sid===cid);
     if(!child){
       child={id:'c'+cid.slice(-8),sid:cid,title:'Subagente '+cid.slice(0,8),
-        project:(chat()||{}).project||'general',cwd:null,ms:[],busy:false,ctl:null,
+        project:'general',cwd:null,ms:[],busy:false,ctl:null,
         usage:null,jobs:[],unread:false,hydrated:false,streaming:false,err:false};
       S.chats.unshift(child);
     }
@@ -3073,12 +3095,61 @@ $('#drawerBody').onclick=async e=>{
     saveChats();toggleDrawer(false);draw(true);ui();
   }
 };
-$('#m0').onclick=()=>setView('chat');$('#m1').onclick=()=>setView('graph');
+$('#m0').onclick=()=>setView('chat');$('#m1').onclick=()=>setView('graph');$('#m3').onclick=()=>setView('books');$('#bk-close').onclick=()=>setView('chat');
+/* ---------- Leitura de livros (aba Livros) ---------- */
+const BK={bookId:null,ordinal:0,count:5,sections:[],marked:new Set()};
+async function loadBooksView(){
+  try{
+    const d=await jf('mem','/books');
+    const sel=$('#bk-book');const books=(d&&d.books)||[];
+    sel.innerHTML=books.length?books.map(b=>'<option value="'+b.book_id+'">'+esc(b.title||('Livro #'+b.book_id))+'</option>').join(''):'<option value="">— nenhum livro —</option>';
+    if(books.length){BK.bookId=books[0].book_id;sel.value=String(BK.bookId);await bkLoadToc();await bkReadSeq(0);}
+    else{$('#bk-toc').innerHTML='';$('#bk-body').innerHTML='<div id="bk-empty"><b>Nenhum livro importado</b><p>Importe um Markdown/PDF/EPUB pela API ou pelas tools book_*.</p></div>';}
+  }catch(e){$('#bk-body').innerHTML='<div id="bk-empty"><b>Livros indisponíveis</b><p>'+esc(e.message)+'</p></div>';}
+}
+async function bkLoadToc(){
+  const d=await jf('mem','/books/'+BK.bookId);
+  BK.sections=d.sections||[];
+  $('#bk-toc').innerHTML=BK.sections.map(s=>'<button class="bk-sec" data-ord="'+s.chunk_start+'" style="padding-left:'+(6+((s.level||1)-1)*14)+'px">'+esc(s.title||'(sem título)')+' <small>#'+s.chunk_start+'–'+s.chunk_end+'</small></button>').join('')||'<span style="color:var(--mu)">sem seções</span>';
+}
+function bkRenderChunks(chunks,mode){
+  const body=$('#bk-body');if(!chunks||!chunks.length){body.innerHTML='<div id="bk-empty"><b>Nada por aqui</b><p>'+(mode==='search'?'Nenhum trecho encontrado para a busca.':'Fim do livro ou trecho inexistente.')+'</p></div>';return;}
+  body.innerHTML=chunks.map(c=>{
+    const marked=BK.marked.has(c.ordinal)||c.activated;
+    return '<article class="bk-chunk'+(c.role==='context'?' ctx':'')+'" data-ord="'+c.ordinal+'">'
+      +'<div class="bk-meta"><span>#'+c.ordinal+' · '+esc(c.section_title||'')+'</span>'
+      +(c.score!=null?'<span>score '+Number(c.score).toFixed(2)+'</span>':'')
+      +(c.confidence_after!=null?'<span>conf '+Number(c.confidence_before||0).toFixed(2)+' → '+Number(c.confidence_after).toFixed(2)+'</span>':'')
+      +'<span class="sp"></span><button data-mark="'+c.ordinal+'" class="'+(marked?'marked':'')+'">'+(marked?'✓ marcado':'marcar trecho')+'</button></div>'
+      +'<div class="bk-text">'+md(c.text||'')+'</div></article>';
+  }).join('');
+  body.scrollTop=0;
+}
+async function bkReadSeq(ordinal){
+  BK.ordinal=Math.max(0,ordinal|0);
+  const d=await jf('mem','/books/read','POST',{book_id:BK.bookId,ordinal:BK.ordinal,count:BK.count,activate:true});
+  bkRenderChunks(d.chunks,'sequential');
+  document.querySelectorAll('#bk-toc .bk-sec').forEach(el=>el.classList.toggle('on',Number(el.dataset.ord)<=BK.ordinal));
+}
+async function bkSearch(){
+  const q=$('#bk-q').value.trim();if(!q)return;
+  const d=await jf('mem','/books/read','POST',{book_id:BK.bookId,query:q,literal:$('#bk-literal').checked,top_k:10,activate:false});
+  bkRenderChunks(d.chunks,'search');
+}
+async function bkMark(ordinal,btn){
+  const d=await jf('mem','/books/mark','POST',{book_id:BK.bookId,ordinal});
+  if(d.stored){BK.marked.add(ordinal);if(btn){btn.classList.add('marked');btn.textContent='✓ marcado';}toast('Trecho marcado: confiança '+Number(d.confidence_before||0).toFixed(2)+' → '+Number(d.confidence_after||0).toFixed(2));}
+  else toast('Não foi possível marcar: '+(d.reason||'erro'));
+}
+$('#bk-book').onchange=async()=>{BK.bookId=Number($('#bk-book').value)||null;BK.marked.clear();if(BK.bookId){await bkLoadToc();await bkReadSeq(0);}};
+$('#bk-toc').onclick=e=>{const b=e.target.closest('[data-ord]');if(b)bkReadSeq(Number(b.dataset.ord));};
+$('#bk-body').onclick=e=>{const b=e.target.closest('[data-mark]');if(b)bkMark(Number(b.dataset.mark),b);};
+$('#bk-prev').onclick=()=>bkReadSeq(BK.ordinal-BK.count);
+$('#bk-next').onclick=()=>bkReadSeq(BK.ordinal+BK.count);
+$('#bk-search').onclick=()=>bkSearch();
+$('#bk-q').addEventListener('keydown',e=>{if(e.key==='Enter')bkSearch();});
+
 $('#thm').onclick=()=>{const d=getComputedStyle(document.body).colorScheme==='dark';cfg.theme=d?'light':'dark';keep();theme()};
-$('#addp').onclick=()=>{const n=$('#np');n.style.display='block';n.focus()};
-$('#np').onkeydown=e=>{if(e.key==='Enter'&&e.target.value.trim()){pnew(e.target.value.trim());e.target.value='';e.target.style.display='none'}if(e.key==='Escape')e.target.style.display='none'};
-$('#pjs').onclick=e=>{const p=e.target.closest('.pj');if(!p)return;e.target.closest('[data-del]')?pdel(p.dataset.slug):pact(p.dataset.slug)};
-$('#pjs').onkeydown=e=>{if(e.key==='Enter'&&e.target.classList.contains('pj'))pact(e.target.dataset.slug)};
 $('#chat').onclick=e=>{
   if(e.target.closest('[data-think]')){S.full=!S.full;draw(true)}
   const c=e.target.closest('[data-copy]');
@@ -3093,7 +3164,7 @@ mn.ondrop=e=>{e.preventDefault();dc=0;mn.classList.remove('drop');attachFiles(e.
 document.addEventListener('keydown',e=>{
   if(!(e.ctrlKey||e.metaKey))return;const k=e.key.toLowerCase();
   const m={e:()=>{S.full=!S.full;draw(true)},d:()=>{$('#dl').open?closeLogs():openLogs()},s:openSet,
-    p:()=>{document.body.classList.remove('nosb');$('#addp').click()},l:clear,
+    l:clear,
     t:()=>{newChat();draw(true);ui();inp.focus()},i:()=>toggleDrawer()};
   if(m[k]){e.preventDefault();m[k]()}
 });
@@ -3105,7 +3176,7 @@ else{
   const c=chat();
   if(c){void hydrate(c);void loadCwd(c)}
 }
-theme();ui();draw(true);renderChats();loadProj();poll();
+theme();ui();draw(true);renderChats();void loadCwd(chat());poll();
 void autoStartDocker();
 hubStart();
 (async()=>{
@@ -3274,11 +3345,10 @@ const network = new vis.Network(
   document.getElementById('network'),
   { nodes, edges },
   {
-    physics: {
-      solver: 'forceAtlas2Based',
-      forceAtlas2Based: { gravitationalConstant: -55, springLength: 95, springConstant: 0.05 },
-      stabilization: { iterations: 200, fit: true },
-    },
+    // Layout estático: posições vêm de scopePos() (setor por escopo +
+    // jitter estável por id) e ficam fixas. A física forceAtlas2Based
+    // travava a abertura com milhares de nós (chunks de livro).
+    physics: { enabled: false },
     interaction: { hover: true, tooltipDelay: 120 },
     edges: { smooth: false },
   }
@@ -3491,8 +3561,9 @@ function applyNodes(list, birth) {
     if (nodes.get(meta.id)) updates.push(baseNodeOptions(meta));
     else {
       const opt = baseNodeOptions(meta);
-      const pos = scopePos(meta);   // NEW (multi-escopo): nasce no setor do escopo
+      const pos = scopePos(meta);   // nasce no setor do escopo, posição fixa (sem física)
       opt.x = pos.x; opt.y = pos.y;
+      opt.fixed = { x: true, y: true };
       if (birth) opt.color = { background: BASE_NODE_BG, border: '#51cf66' };
       additions.push(opt);
     }

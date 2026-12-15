@@ -42,10 +42,6 @@ Tools MCP expostas:
     card de identidade (só os campos enviados; None mantém o atual).
     Mesma autenticação do write LT: client persistente com Bearer token
     interno (Modules.internal_auth / AVA_INTERNAL_TOKEN).
-  - `project_create(name)` → cria um projeto (escopo de memória próprio) e
-    o ATIVA na hora, via o orchestrator (:9000, POST /projects) — mesmo
-    fluxo da TUI (criou → entrou). Registry em resource/projects.json.
-  - `project_list()` → lista os projetos e qual está ativo.
   - `skill_create(name, description, content, files?, overwrite?)` → cria
     uma skill do AGENTE (playbook SKILL.md em .agents/skills-created/) e
     re-sincroniza o índice semântico na hora — disponível na próxima
@@ -1543,11 +1539,9 @@ async def tool_tip_remove(tool: str, tip_id: int) -> str:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Projetos & Agent Skills — criação em runtime via orchestrator (:9000)
+# Agent Skills — criação em runtime via orchestrator (:9000)
 # ══════════════════════════════════════════════════════════════════════════════
-# As duas faces "criar coisa duradoura" do AVA:
-#   - project_*: escopo de MEMÓRIA (LT/grafo/planos isolados por projeto);
-#     o orchestrator cria E ativa (mesmo fluxo da TUI: criou → entrou).
+# A face "criar coisa duradoura" do AVA:
 #   - skill_*: playbook SKILL.md reutilizável (.agents/skills-created/); o
 #     orchestrator escreve e re-sincroniza o índice semântico na hora — a
 #     skill fica selecionável na próxima pergunta (use_skill carrega).
@@ -1594,58 +1588,6 @@ async def _orchestrator_request(method: str, path: str, payload: dict | None = N
             pass
         raise MemoryToolError(detail or f"orchestrator respondeu HTTP {r.status_code}")
     return r.json()
-
-
-@mcp.tool()
-async def project_create(name: str) -> str:
-    """Cria um projeto (escopo de memória próprio) e o ATIVA na hora — a
-    conversa passa a rodar DENTRO dele: memórias de longo prazo, grafo,
-    planos e arquivos ficam isolados por projeto (o modo "geral" continua
-    intacto e pode ser retomado pela TUI). Use quando o usuário pedir um
-    contexto novo e duradouro ("cria um projeto pra X", "quero separar as
-    coisas do Y"). O nome vira um slug minúsculo; se o projeto já existir, o
-    servidor recusa — use project_list para ver os existentes. NÃO use para
-    fatos soltos: isso é memory_write_batch."""
-    if not name.strip():
-        return "Erro: nome do projeto vazio."
-    try:
-        data = await _orchestrator_request("POST", "/projects", {"name": name.strip()})
-    except MemoryToolError as e:
-        return f"Erro ao criar projeto: {e.detail}"
-    except Exception as e:
-        log.exception("project_create falhou")
-        return f"Erro ao criar projeto: {e}"
-    p = data.get("project") or {}
-    log.info(f"[projects] criado+ativado: {data.get('active')!r}")
-    return (
-        f"Projeto criado e ATIVADO: '{p.get('slug')}' ({p.get('name')!r}). "
-        "Daqui em diante a memória/grafos/planos ficam no escopo dele — "
-        "mencione isso ao usuário."
-    )
-
-
-@mcp.tool()
-async def project_list() -> str:
-    """Lista os projetos registrados e qual está ATIVO agora. Use antes de
-    project_create (evitar duplicado) e quando o usuário se referir a um
-    projeto pelo nome (o slug é o identificador)."""
-    try:
-        data = await _orchestrator_request("GET", "/projects")
-    except MemoryToolError as e:
-        return f"Erro ao listar projetos: {e.detail}"
-    except Exception as e:
-        log.exception("project_list falhou")
-        return f"Erro ao listar projetos: {e}"
-    projects = data.get("projects") or []
-    active = data.get("active")
-    if not projects:
-        return f"Modo atual: '{active}'. Nenhum projeto registrado — use project_create para criar um."
-    lines = [f"Modo atual: '{active}'", "Projetos:"]
-    for p in projects:
-        slug = p.get("slug")
-        mark = " [ATIVO]" if slug == active else ""
-        lines.append(f"  {slug} — {p.get('name')}{mark}")
-    return "\n".join(lines)
 
 
 @mcp.tool()

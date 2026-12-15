@@ -216,6 +216,11 @@ async def books_read(req: mem.BookReadRequest):
     return await mem.book_read(req)
 
 
+@app.post("/books/mark", response_model=mem.BookMarkResponse)
+async def books_mark(req: mem.BookMarkRequest):
+    return await mem.book_mark(req)
+
+
 @app.get("/books/{book_id}/chunks/{ordinal}", response_model=mem.BookChunkOut)
 async def books_chunk(book_id: int, ordinal: int, scope: Optional[str] = None):
     chunk = await mem.book_chunk_get(book_id, ordinal, scope=scope)
@@ -588,32 +593,6 @@ async def plans_update(req: mem.PlanUpdateRequest):
 @app.delete("/plans/delete", response_model=mem.PlanDeleteResponse)
 async def plans_delete(req: mem.PlanDeleteRequest):
     return await mem.plan_delete(req)
-
-
-# ── NEW: Escopos (modo geral × projetos) ─────────────────────────────────────────
-# Rota estática /project/current e /project/switch ANTES de /project/{slug}.
-
-@app.get("/project/current", response_model=mem.ScopeInfoResponse)
-async def project_current():
-    return await mem.project_current()
-
-
-@app.post("/project/switch", response_model=mem.ScopeInfoResponse)
-async def project_switch(req: mem.ScopeSwitchRequest):
-    return await mem.project_switch(req)
-
-
-@app.post("/project/ensure", response_model=mem.ScopeInfoResponse)
-async def project_ensure(req: mem.ScopeSwitchRequest):
-    # Abre o escopo no cache SEM trocar o escopo ativo do processo. Usado
-    # pelos turnos com `project` explícito: as leituras/escritas levam o
-    # escopo por request e só precisam que ele esteja aberto.
-    return await mem.project_ensure(req)
-
-
-@app.delete("/project/{slug}", response_model=mem.ScopeDeleteResponse)
-async def project_delete(slug: str):
-    return await mem.project_delete(slug)
 
 
 # ── Status ───────────────────────────────────────────────────────────────────────

@@ -49,6 +49,8 @@ from memory_models import (
     BookListResponse,
     BookOut,
     BookReadChunk,
+    BookMarkRequest,
+    BookMarkResponse,
     BookReadRequest,
     BookReadResponse,
     BookSectionOut,
@@ -496,6 +498,7 @@ __all__ = [
     "book_get",
     "book_chunk_get",
     "book_read",
+    "book_mark",
     "book_import_file",
     "book_link",
     "convert_book_file",
@@ -736,6 +739,35 @@ async def book_read(req: BookReadRequest) -> BookReadResponse:
 
     chunks = await asyncio.get_running_loop().run_in_executor(None, _build)
     return BookReadResponse(mode=mode, activated=activate, chunks=chunks)
+
+
+async def book_mark(req: BookMarkRequest) -> BookMarkResponse:
+    """Marcação manual de um trecho na WebUI: ativa o chunk como leitura
+    deliberada, registrando o evento manual_mark (distinto da leitura
+    sequencial e da busca, que não ativam por padrão)."""
+    if not BOOKS_ENABLED:
+        return BookMarkResponse(stored=False, book_id=req.book_id,
+                                ordinal=req.ordinal, reason="books disabled")
+    db = _db_for(req.scope)
+
+    def _row():
+        with db._lock:
+            return db._conn.execute(
+                "SELECT * FROM book_chunks WHERE book_id = ? AND ordinal = ?",
+                (req.book_id, req.ordinal)).fetchone()
+
+    row = await asyncio.get_running_loop().run_in_executor(None, _row)
+    if row is None:
+        return BookMarkResponse(stored=False, book_id=req.book_id,
+                                ordinal=req.ordinal, reason="chunk not found")
+    conf = await asyncio.get_running_loop().run_in_executor(
+        None, lambda: _activate_chunks(db, [row], "manual_mark"))
+    mid = row["memory_id"]
+    before, after = conf.get(int(mid), (None, None)) if mid is not None else (None, None)
+    return BookMarkResponse(stored=mid is not None and int(mid) in conf,
+                            book_id=int(req.book_id), ordinal=int(req.ordinal),
+                            memory_id=mid, confidence_before=before,
+                            confidence_after=after)
 
 
 
