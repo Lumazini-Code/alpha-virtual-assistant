@@ -181,6 +181,49 @@ async def episodes_list(session_id: Optional[str] = None, scope: Optional[str] =
         session_id=session_id, scope=scope, limit=limit)]}
 
 
+# ── Livros (leitura da Alpha) ─────────────────────────────────────────────────
+
+@app.post("/books/import", response_model=mem.BookImportResponse)
+async def books_import(req: mem.BookImportRequest):
+    return await mem.book_import(req)
+
+
+@app.get("/books", response_model=mem.BookListResponse)
+async def books_list(scope: Optional[str] = None):
+    return await mem.book_list(scope=scope)
+
+
+@app.get("/books/{book_id}", response_model=mem.BookOut)
+async def books_get(book_id: int, scope: Optional[str] = None):
+    book = await mem.book_get(book_id, scope=scope)
+    if book is None:
+        raise HTTPException(status_code=404, detail="book not found")
+    return book
+
+
+@app.post("/books/import-file", response_model=mem.BookImportResponse)
+async def books_import_file(req: mem.BookImportFileRequest):
+    return await mem.book_import_file(req)
+
+
+@app.post("/books/link")
+async def books_link(req: mem.BookLinkRequest):
+    return await mem.book_link(req)
+
+
+@app.post("/books/read", response_model=mem.BookReadResponse)
+async def books_read(req: mem.BookReadRequest):
+    return await mem.book_read(req)
+
+
+@app.get("/books/{book_id}/chunks/{ordinal}", response_model=mem.BookChunkOut)
+async def books_chunk(book_id: int, ordinal: int, scope: Optional[str] = None):
+    chunk = await mem.book_chunk_get(book_id, ordinal, scope=scope)
+    if chunk is None:
+        raise HTTPException(status_code=404, detail="book chunk not found")
+    return chunk
+
+
 # ── Triagem de memória (Fase 1: dataset de treino da rede local) ──────────────
 # Best-effort por design: o extrator não espera por estas rotas e falhas aqui
 # nunca derrubam o turno. Auth interna já aplicada pelo install_internal_auth.

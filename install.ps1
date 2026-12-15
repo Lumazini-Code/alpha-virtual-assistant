@@ -1321,6 +1321,23 @@ function Register-AlphaMcp {
         'coloque o PDF/documento na aba Artefatos',
         'exiba o grafico gerado'
       )
+      book_list = @(
+        'quais livros voce tem importados',
+        'liste os livros para leitura',
+        'que livros voce ja leu'
+      )
+      book_toc = @(
+        'mostre o sumario do livro',
+        'quais sao os capitulos do livro',
+        'estrutura do livro importado'
+      )
+      book_read = @(
+        'leia o capitulo do livro',
+        'busque no livro onde fala de',
+        'procure o trecho exato no livro',
+        'continue a leitura do livro',
+        'o que o livro diz sobre'
+      )
     }
   })
 }

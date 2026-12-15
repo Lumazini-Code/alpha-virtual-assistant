@@ -34,6 +34,7 @@ from typing import Optional
 import numpy as np
 
 from memory_config import (
+    BOOK_RECALL_WEIGHT,
     CROSS_SCOPE_RECALL,
     BLOCK_EXPAND_MAX_CHARS,
     BLOCK_EXPAND_MAX_MEMBERS,
@@ -728,7 +729,17 @@ async def _hebbian_link_task(results: list[MemoryEntry]) -> None:
             lt_db, _ = _scope_backend(scope_name)
             # ids REAIS do escopo (decodifica offset do geral em leitura mesclada)
             scored_v = [(_entry_real_id(r), r.score) for r in group]
-            if len(scored_v) > HEBBIAN_LINK_MAX_IDS:
+            # ── NEW (livros): chunks co-recuperados não viram clique — a
+            # relação entre trechos do mesmo livro é estrutural (contains/
+            # temporal), não co-ativação. Teto menor para grupos de livro.
+            _book_ids = {mid for mid, _s in scored_v
+                         if any(e.book_id is not None and _entry_real_id(e) == mid
+                                for e in group)}
+            if _book_ids and len(scored_v) > BOOK_HEBBIAN_MAX_IDS:
+                scored_v.sort(key=lambda x: x[1], reverse=True)
+                hub_id = scored_v[0][0]
+                pairs = [(hub_id, other) for other, _ in scored_v[1:BOOK_HEBBIAN_MAX_IDS]]
+            elif len(scored_v) > HEBBIAN_LINK_MAX_IDS:
                 # Safeguard: leitura multi-tópico não pode virar O(n²) de arestas
                 # — liga cada id apenas ao de maior score e avisa.
                 scored_v.sort(key=lambda x: x[1], reverse=True)
@@ -822,11 +833,41 @@ def _build_lt_entries(
     related_ids = related_ids or set()
     entries = []
     touched_ids: list[int] = []          # NEW (Plano 3 / T4): batch update_access
+    # ── NEW (livros): posição dos chunks (book_id/título/seção/ordinal) ──
+    # Um JOIN só para os ids que são chunks de livro; os demais não pagam nada.
+    book_pos: dict[int, dict] = {}
+    try:
+        _rows = lt_db.get_by_ids(ids_filtered)
+        _book_ids = [r["id"] for r in _rows if (r["source"] or "") == "book"]
+        if _book_ids:
+            _ph = ",".join("?" * len(_book_ids))
+            for _r in lt_db._conn.execute(
+                f"SELECT c.memory_id, c.book_id, c.ordinal, b.title AS book_title,"
+                f" s.title AS section_title FROM book_chunks c"
+                f" JOIN books b ON b.id = c.book_id"
+                f" LEFT JOIN book_sections s ON s.id = c.section_id"
+                f" WHERE c.memory_id IN ({_ph})",
+                _book_ids,
+            ).fetchall():
+                book_pos[int(_r["memory_id"])] = {
+                    "book_id": int(_r["book_id"]),
+                    "book_title": _r["book_title"] or "",
+                    "book_section": _r["section_title"] or "",
+                    "book_ordinal": int(_r["ordinal"] or 0),
+                }
+    except Exception:
+        book_pos = {}
     for row in lt_db.get_by_ids(ids_filtered):
+        _pos = book_pos.get(int(row["id"]))
+        _score = score_map[row["id"]]
+        # Livros: score combinado com a ativação de leitura. Peso pequeno —
+        # confidence alta não pode vencer similaridade baixa, só desempatar.
+        if _pos is not None and BOOK_RECALL_WEIGHT > 0:
+            _score = _score * (1.0 - BOOK_RECALL_WEIGHT) + float(row["confidence"] or 0.0) * BOOK_RECALL_WEIGHT
         entries.append(MemoryEntry(
             id           = encode_ref(scope, row["id"]) if encode else row["id"],
             text         = _truncate_text(row["text"], max_chars),
-            score        = round(score_map[row["id"]], 4),
+            score        = round(_score, 4),
             confidence   = round(row["confidence"], 4),
             created_at   = row["created_at"],
             access_count = row["access_count"],
@@ -838,6 +879,11 @@ def _build_lt_entries(
             match_type   = "related" if row["id"] in related_ids else "primary",
             # ── NEW (projetos): escopo dono (só populado na leitura mesclada) ──
             scope        = scope,
+            # ── NEW (livros): posição no livro (só source='book') ──
+            book_id      = _pos["book_id"] if _pos else None,
+            book_title   = _pos["book_title"] if _pos else None,
+            book_section = _pos["book_section"] if _pos else None,
+            book_ordinal = _pos["book_ordinal"] if _pos else None,
         ))
         touched_ids.append(row["id"])
     # NEW (Plano 3 / T4): N executor round-trips → 1 batch (1 executemany)

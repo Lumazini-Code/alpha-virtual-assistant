@@ -939,6 +939,31 @@ def _is_self_update_tool(name: str) -> bool:
     return name == "self_update" or name.endswith(SELF_UPDATE_TOOL_SUFFIX)
 
 
+_BOOK_EXCERPT_PREFIX = "AVA_BOOK_EXCERPTS:"
+
+
+def _extract_book_excerpts(result: Any) -> tuple[Any, Optional[dict]]:
+    """Extrai o marcador AVA_BOOK_EXCERPTS do output da tool book_read.
+
+    Retorna (texto_limpo, payload|None). O marcador é transporte interno
+    para a barra lateral da WebUI (Etapa 6) — nunca vai para o histórico
+    do modelo. Falha de parse = texto intacto, sem evento.
+    """
+    if not isinstance(result, str) or not result.startswith(_BOOK_EXCERPT_PREFIX):
+        return result, None
+    first_nl = result.find("\n")
+    if first_nl < 0:
+        return result, None
+    raw = result[len(_BOOK_EXCERPT_PREFIX):first_nl]
+    try:
+        payload = json.loads(raw)
+    except Exception:
+        return result, None
+    if not isinstance(payload, dict) or "chunks" not in payload:
+        return result, None
+    return result[first_nl + 1:], payload
+
+
 def _host_path_expr(path: str) -> str:
     """Caminho com ~/ expandido pelo shell DO HOST (o container tem outro HOME)."""
     raw = (path or "").strip() or SELF_INSTALL_DIR_DEFAULT
@@ -1435,6 +1460,30 @@ DEFAULT_MIN_SCORE = 0.30
 ORCH_RECALL_TOP_K       = int(os.getenv("ORCH_RECALL_TOP_K", "6"))
 ORCH_RECALL_TOP_K_FINAL = int(os.getenv("ORCH_RECALL_TOP_K_FINAL", "5"))
 ORCH_RECALL_MAX_CHARS   = int(os.getenv("ORCH_RECALL_MAX_CHARS", "3000"))
+# Recall por step: a cada rodada do tool loop, os resultados recentes das
+# tools viram query de memória e fatos NOVOS entram no tail do system
+# prompt (append-only, nunca persistidos). Opt-out com AVA_STEP_RECALL=0.
+STEP_RECALL_ENABLED     = os.getenv("AVA_STEP_RECALL", "1").strip() != "0"
+STEP_RECALL_MAX_CHARS   = int(os.getenv("AVA_STEP_RECALL_MAX_CHARS", "1500"))
+# Tools por step: a cada rodada, os resultados recentes re-selecionam
+# servidores no ToolsDB; tools NOVAS entram no snapshot/catálogo vivos e o
+# modelo é avisado por hint no tail do system prompt. O schema enviado ao
+# provider NÃO muda (cache intacto) — no Code Mode a tool nova já é
+# chamável via execute; fora dele, o hint diz que ela existe mas só vale
+# no próximo turno. Opt-out com AVA_STEP_TOOLS=0.
+STEP_TOOLS_ENABLED      = os.getenv("AVA_STEP_TOOLS", "1").strip() != "0"
+STEP_TOOLS_MAX_NEW      = int(os.getenv("AVA_STEP_TOOLS_MAX_NEW", "12"))
+# Skills por step: no modo SEM catálogo (AVA_SKILL_CATALOG=0), os resultados
+# recentes re-selecionam Agent Skills e as NOVAS entram como hint no tail
+# (append-only, com o mesmo gate MCP/native do hint pré-loop). Com o
+# catálogo ligado o modelo já vê todas as skills — nada a fazer. Opt-out
+# com AVA_STEP_SKILLS=0.
+STEP_SKILLS_ENABLED     = os.getenv("AVA_STEP_SKILLS", "1").strip() != "0"
+# Medição/auto-silenciamento dos recalls por step: após N consultas
+# seguidas sem nada novo, o subsistema para de consultar até a query
+# mudar (hash novo). 0 desliga o silenciamento. Opt-out AVA_STEP_SILENCE=0.
+STEP_SILENCE_ENABLED    = os.getenv("AVA_STEP_SILENCE", "1").strip() != "0"
+STEP_SILENCE_AFTER      = int(os.getenv("AVA_STEP_SILENCE_AFTER", "3"))
 # ── Orçamento dos blocos DINÂMICOS do system prompt (tail, pós-prefixo ──────
 # estático). ORCH_RECALL_MAX_CHARS já limita o recall de memória; estes tetos
 # impedem que planos + dicas + skills inflem o prompt num turno cheio. O corte
@@ -1735,7 +1784,7 @@ def _restore_persona_from_history() -> None:
 # do usuário (feita na aba /settings da TUI) e o orchestrator injeta o flag
 # nos requests de chat — no proxy /chat (modo CHAT) e no _llm_chat_stream
 # (modo TOOLS do /execute; o LLM.py protege tool_calls em montagem).
-SETTINGS_DEFAULT = {"watch_confidence": False, "reasoning_effort": ""}
+SETTINGS_DEFAULT = {"watch_confidence": False, "reasoning_effort": "", "voice": ""}
 
 SETTINGS_FILE = Path(
     os.getenv("SETTINGS_FILE")
@@ -2379,7 +2428,7 @@ async def _fire_tts(text, req):
     """TTS é disparado pelo SISTEMA sobre a resposta final — o modelo nunca chama TTS.
     Modo device: TTS toca no player local do container (miniaudio)."""
     try:
-        await state.tts_client.post("/speak", json={"text": text[:2000], "voice": req.voice, "lang": req.lang})
+        await state.tts_client.post("/speak", json={"text": text[:2000], "voice": _effective_voice(req.voice), "lang": req.lang})
     except Exception:
         pass
 
@@ -3304,6 +3353,239 @@ async def _recall_for_turn(query: str, sid: str,
         recall_block = (voice_block + "\n\n" + recall_block) if recall_block else voice_block
 
     return recall_block, stored, recall_hits
+
+
+def _step_recall_query(history: list[dict]) -> str:
+    """Query de recall do step: últimos resultados de tool + última fala do
+    modelo. Sem tool result novo, devolve '' (nada a buscar)."""
+    parts: list[str] = []
+    for m in reversed(history):
+        if m.get("role") == "tool":
+            text = message_text(m.get("content")).strip()
+            if text:
+                parts.append(text)
+        elif m.get("role") == "assistant" and parts:
+            text = message_text(m.get("content")).strip()
+            if text:
+                parts.append(text)
+            break
+        elif m.get("role") == "user" and parts:
+            break
+        if len(parts) >= 3:
+            break
+    if not parts:
+        return ""
+    return _clip_with_marker("\n".join(reversed(parts)), RECALL_QUERY_MAX_CHARS, 200)
+
+
+def _filter_step_recall(read_res: Optional[dict], seen_ids: set,
+                        seen_norms: set) -> tuple[str, list[dict], set, set]:
+    """Filtra o /read do step contra o que o turno já viu (ids LT + textos
+    normalizados) e formata só o NOVO. Blocos cujo gist/membros já foram
+    vistos são descartados inteiros."""
+    if not isinstance(read_res, dict):
+        return "", [], seen_ids, seen_norms
+    fresh: list[dict] = []
+    for m in read_res.get("results") or []:
+        if not isinstance(m, dict):
+            continue
+        try:
+            mid = int(m.get("id"))
+        except (TypeError, ValueError):
+            mid = None
+        if mid is not None and mid in seen_ids:
+            continue
+        norm = _norm_dedup_text(m.get("text") or m.get("content") or "")
+        if norm and norm in seen_norms:
+            continue
+        fresh.append(m)
+    fresh_blocks = []
+    for b in read_res.get("blocks") or []:
+        if not isinstance(b, dict):
+            continue
+        gist_norm = _norm_dedup_text(b.get("gist") or "")
+        if gist_norm and gist_norm in seen_norms:
+            continue
+        fresh_blocks.append(b)
+    if not fresh and not fresh_blocks:
+        return "", [], seen_ids, seen_norms
+    filtered = dict(read_res)
+    filtered["results"] = fresh
+    filtered["blocks"] = fresh_blocks
+    block = _format_recall_block(filtered)
+    if not block:
+        return "", [], seen_ids, seen_norms
+    new_ids = set(seen_ids)
+    new_norms = set(seen_norms)
+    for m in fresh:
+        try:
+            new_ids.add(int(m.get("id")))
+        except (TypeError, ValueError):
+            pass
+        norm = _norm_dedup_text(m.get("text") or m.get("content") or "")
+        if norm:
+            new_norms.add(norm)
+    for b in fresh_blocks:
+        gist_norm = _norm_dedup_text(b.get("gist") or "")
+        if gist_norm:
+            new_norms.add(gist_norm)
+    return block, _recall_hits_for_extraction(filtered), new_ids, new_norms
+
+
+async def _recall_for_step(query: str, sid: str, seen_ids: set, seen_norms: set,
+                           scope: Optional[str] = None) -> tuple[str, list[dict], set, set]:
+    """Recall de memória no meio do turno, a partir do que as tools acabaram
+    de devolver. Devolve (bloco_novo, hits, seen_ids, seen_norms) — bloco
+    vazio quando nada novo apareceu ou a query se repete. Nunca levanta."""
+    if not STEP_RECALL_ENABLED or not (query or "").strip():
+        return "", [], seen_ids, seen_norms
+    try:
+        read_res = await _memory_read_semantic(
+            query, sid, ORCH_RECALL_TOP_K, ORCH_RECALL_TOP_K_FINAL,
+            STEP_RECALL_MAX_CHARS, scope=scope,
+        )
+        return _filter_step_recall(read_res, seen_ids, seen_norms)
+    except Exception as e:
+        log.debug(f"[_recall_for_step] indisponível ({type(e).__name__}: {e})")
+        return "", [], seen_ids, seen_norms
+
+
+def _step_tools_query(history: list[dict], user_input: str = "") -> str:
+    """Query de (re)seleção de tools do step: pedido original + últimos
+    resultados de tool. Sem resultado novo, devolve '' (nada a re-selecionar)."""
+    recent = _step_recall_query(history)
+    if not recent:
+        return ""
+    base = (user_input or "").strip()
+    query = (base + "\n" + recent) if base else recent
+    return _clip_with_marker(query, RECALL_QUERY_MAX_CHARS, 200)
+
+
+def _mcp_spec_for_step(spec: dict, dispatch: dict, req: "ExecuteRequest") -> ToolSpec:
+    """ToolSpec MCP avulsa (mesma semântica de _build_tool_snapshot) para
+    registrar uma tool descoberta no meio do turno no snapshot vivo."""
+    name = spec["function"]["name"]
+
+    async def execute(args: dict[str, Any], _ctx: ToolContext, _name: str = name):
+        server, mcp_tool_name = dispatch[_name]
+        timeout = EXECUTOR_TIMEOUTS.get(_name, MCP_CALL_TIMEOUT)
+        if server in CDP_BROWSERS:
+            await _ensure_browser()
+        call_data = await _mcp_call_with_retry(
+            server, mcp_tool_name, args, timeout, req.cwd,
+            safe=_is_parallel_safe(_name, "mcp"),
+        )
+        result = call_data.get("result") or ""
+        if call_data.get("is_error"):
+            raise RuntimeError(f"MCP tool reported failure: {result}")
+        return result
+
+    return ToolSpec(
+        name=name,
+        description=spec["function"]["description"],
+        input_schema=spec["function"]["parameters"] or {"type": "object", "properties": {}},
+        execute=execute,
+        parallel_safe=_is_parallel_safe(name, "mcp"),
+        source="mcp",
+        always_on=dispatch.get(name, ("", ""))[0] in ALWAYS_ON_MCP_SERVERS,
+    )
+
+
+async def _expand_tools_for_step(query: str, req: "ExecuteRequest",
+                                 snapshot: Optional[ToolSnapshot],
+                                 catalog: Optional[Catalog],
+                                 dispatch: dict, known_servers: set,
+                                 known_tools: set) -> tuple[list[str], set, set]:
+    """Re-seleciona servidores no ToolsDB com a query do step e registra as
+    tools NOVAS no snapshot/catálogo vivos. Devolve (nomes_novos,
+    known_servers, known_tools). Nunca levanta; o schema do provider não
+    muda — no Code Mode a tool nova já é chamável via execute."""
+    if not STEP_TOOLS_ENABLED or not (query or "").strip() or snapshot is None:
+        return [], known_servers, known_tools
+    try:
+        chosen, tool_priority, _status = await _select_skills(query)
+        new_servers = [s for s in chosen if s not in known_servers]
+        if not new_servers:
+            return [], known_servers, known_tools
+        schema, new_dispatch, _failed, _tips = await _load_mcp_tools(new_servers, tool_priority)
+        fresh = [s for s in schema if s["function"]["name"] not in known_tools]
+        fresh = fresh[:max(0, STEP_TOOLS_MAX_NEW)]
+        if not fresh:
+            return [], known_servers | set(new_servers), known_tools
+        for spec in fresh:
+            name = spec["function"]["name"]
+            dispatch[name] = new_dispatch[name]
+            snapshot.specs[name] = _mcp_spec_for_step(spec, dispatch, req)
+            known_tools.add(name)
+        if catalog is not None:
+            catalog.entries = sorted(
+                list(catalog.entries) + Catalog.from_specs(
+                    [snapshot.specs[s["function"]["name"]] for s in fresh]
+                ).entries,
+                key=lambda e: (e.namespace, e.name),
+            )
+        _metric_inc("step_tools_total", n=len(fresh))
+        return [s["function"]["name"] for s in fresh], known_servers | set(new_servers), known_tools
+    except Exception as e:
+        log.debug(f"[_expand_tools_for_step] indisponível ({type(e).__name__}: {e})")
+        return [], known_servers, known_tools
+
+
+def _visible_step_skills(skills: list[dict], available_tools: set,
+                         available_native: set) -> list[dict]:
+    """Mesmo gate do hint pré-loop (_tools_system_prompt): skill cujo
+    playbook referencia tool MCP/native ausente não é anunciada; sem
+    use_skill, nenhuma skill é anunciada."""
+    if "use_skill" not in available_native:
+        return []
+    return [
+        s for s in skills
+        if not (MCP_GATED_AGENT_SKILLS.get(s.get("name") or "", set()) - available_tools)
+        and not (NATIVE_GATED_AGENT_SKILLS.get(s.get("name") or "", set()) - available_native)
+    ]
+
+
+async def _expand_skills_for_step(query: str, known_names: set,
+                                  available_tools: set, available_native: set,
+                                  on_event=None) -> tuple[list[dict], set]:
+    """Re-seleciona Agent Skills com a query do step (modo sem catálogo) e
+    devolve só as NOVAS visíveis pelo gate. Emite skill_loaded como o
+    hint pré-loop. Nunca levanta."""
+    if not STEP_SKILLS_ENABLED or SKILL_CATALOG_ENABLED or not (query or "").strip():
+        return [], known_names
+    try:
+        matched, _status = await _select_agent_skills(query)
+        fresh = [s for s in (matched or []) if s.get("name") not in known_names]
+        visible = _visible_step_skills(fresh, available_tools, available_native)
+        if visible and on_event:
+            await on_event("skill_loaded", {"skills": [
+                {"name": s.get("name"), "description": s.get("description"),
+                 "score": s.get("score"), "match_type": s.get("match_type")}
+                for s in visible
+            ]})
+        if visible:
+            _metric_inc("step_skills_total", n=len(visible))
+        return visible, known_names | {s.get("name") for s in visible if s.get("name")}
+    except Exception as e:
+        log.debug(f"[_expand_skills_for_step] indisponível ({type(e).__name__}: {e})")
+        return [], known_names
+
+
+def _step_silenced(empty_streak: int) -> bool:
+    """True quando o subsistema deve parar de consultar: N vazios seguidos
+    (com a flag ligada). Query nova (hash diferente) zera o streak no loop."""
+    return STEP_SILENCE_ENABLED and STEP_SILENCE_AFTER > 0 and empty_streak >= STEP_SILENCE_AFTER
+
+
+def _step_metric(kind: str, elapsed_ms: float, new_count: int, chars: int) -> None:
+    """Medição por consulta de step: latência agregada, hits novos e chars
+    injetados. Contadores (sem histograma) — o /metrics já os expõe."""
+    _metric_inc(f"step_{kind}_calls_total")
+    _metric_inc(f"step_{kind}_latency_ms_total", n=int(elapsed_ms))
+    if new_count:
+        _metric_inc(f"step_{kind}_new_total", n=new_count)
+    if chars:
+        _metric_inc(f"step_{kind}_chars_total", n=chars)
 
 
 async def _extract_memories_via_llm(u: str, a: str, sid: str,
@@ -7238,6 +7520,30 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
     silent_streak = 0
     silent_notice_sent = False
     pending_notice: Optional[str] = None
+    # Recall por step: o que o turno já viu (pré-loop + steps) p/ não repetir
+    # fato no tail do system prompt. seen_step_queries evita /read repetido
+    # quando os resultados de tool não mudam entre steps.
+    step_recall_seen_ids: set = {h["id"] for h in recall_hits if isinstance(h.get("id"), int)}
+    step_recall_seen_norms: set = {
+        _norm_dedup_text(h.get("text") or "") for h in recall_hits
+        if (h.get("text") or "").strip()
+    }
+    step_recall_seen_queries: set = set()
+    # Tools por step: servidores/tools já conhecidos no turno (pré-loop).
+    # known_tools parte do snapshot vivo — inclui nativas e o execute.
+    step_tools_known_servers: set = set(chosen_skills or [])
+    step_tools_known_tools: set = set(tool_snapshot.specs) if tool_snapshot is not None else set()
+    step_tools_seen_queries: set = set()
+    # Skills por step: nomes já anunciados no turno (hint pré-loop). Só
+    # vale no modo sem catálogo — com catálogo o modelo já vê todas.
+    step_skills_known_names: set = {
+        s.get("name") for s in (matched_skills or []) if s.get("name")
+    }
+    step_skills_seen_queries: set = set()
+    # Etapa 4: streak de vazios por subsistema p/ auto-silenciamento.
+    step_recall_empty_streak = 0
+    step_tools_empty_streak = 0
+    step_skills_empty_streak = 0
 
     # MCP tools bem-sucedidas nesta execução, NA ORDEM — vai pro /tools/usage
     # no fim do loop (arestas de co-uso + exemplos aprendidos na ToolsDB).
@@ -7699,6 +8005,16 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                 if isinstance(read_path, str):
                     await _load_nearby_agents_md(sid, read_path)
 
+            # ── NEW (livros, Etapa 6): trechos recuperados → barra lateral ──
+            # O marcador AVA_BOOK_EXCERPTS sai do texto antes de persistir;
+            # a WebUI recebe o evento book_excerpt e mostra os trechos.
+            result, _book_payload = _extract_book_excerpts(result)
+            if _book_payload is not None and on_event:
+                try:
+                    await on_event("book_excerpt", _book_payload)
+                except Exception:
+                    pass
+
             sr = StepResult(
                 step=turn, executor=tool_name,
                 action=rec["action"],
@@ -7955,6 +8271,97 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
         if pending_notice:
             history.append({"role": "user", "content": pending_notice})
             pending_notice = None
+        # ── Recall por step ──────────────────────────────────────────────
+        # Os resultados de tool deste step viram query de memória; fatos
+        # novos entram no TAIL do system prompt (append-only: o prefixo
+        # cacheável não muda e os rebuilds do loop — reload/shrink — leem
+        # system_prompt, então o bloco sobrevive). Não é persistido: o
+        # histórico durável continua sendo só user/assistant/tool reais.
+        if STEP_RECALL_ENABLED and not _step_silenced(step_recall_empty_streak):
+            step_query = _step_recall_query(history)
+            qhash = hashlib.sha256(step_query.encode("utf-8", "ignore")).hexdigest() if step_query else ""
+            if step_query and qhash not in step_recall_seen_queries:
+                step_recall_seen_queries.add(qhash)
+                _t0 = time.monotonic()
+                step_block, step_hits, step_recall_seen_ids, step_recall_seen_norms = \
+                    await _recall_for_step(
+                        step_query, sid, step_recall_seen_ids,
+                        step_recall_seen_norms, scope=active_project,
+                    )
+                _step_metric("recall", (time.monotonic() - _t0) * 1000, len(step_hits), len(step_block))
+                step_recall_empty_streak = 0 if step_block else step_recall_empty_streak + 1
+                if step_block:
+                    system_prompt += (
+                        "\n\n## Recovered memory (step recall — new facts surfaced "
+                        "by recent tool results; may be partial or outdated)\n"
+                        + step_block
+                    )
+                    history[0] = {"role": "system", "content": system_prompt}
+                    recall_hits.extend(step_hits)
+                    _metric_inc("step_recalls_total")
+        # ── Tools por step ───────────────────────────────────────────────
+        # Os mesmos resultados recentes re-selecionam servidores no ToolsDB.
+        # Tool nova entra no snapshot/catálogo vivos (chamável já via
+        # execute no Code Mode) e o modelo é avisado por hint append-only
+        # no tail — o schema do provider não muda, então o cache do prefixo
+        # sobrevive. Fora do Code Mode a tool só vale no próximo turno.
+        if STEP_TOOLS_ENABLED and tool_snapshot is not None and not _step_silenced(step_tools_empty_streak):
+            tools_query = _step_tools_query(history, req.input)
+            thash = hashlib.sha256(tools_query.encode("utf-8", "ignore")).hexdigest() if tools_query else ""
+            if tools_query and thash not in step_tools_seen_queries:
+                step_tools_seen_queries.add(thash)
+                _t0 = time.monotonic()
+                new_tools, step_tools_known_servers, step_tools_known_tools = \
+                    await _expand_tools_for_step(
+                        tools_query, req, tool_snapshot, codemode_catalog,
+                        mcp_dispatch, step_tools_known_servers, step_tools_known_tools,
+                    )
+                _step_metric("tools", (time.monotonic() - _t0) * 1000, len(new_tools), sum(len(t) for t in new_tools))
+                step_tools_empty_streak = 0 if new_tools else step_tools_empty_streak + 1
+                if new_tools:
+                    if codemode_catalog is not None:
+                        how = ("They are already callable via the execute tool — "
+                               "find them with search() or call them directly.")
+                    else:
+                        how = ("They are not in this turn's tool schema; "
+                               "they become callable next turn.")
+                    system_prompt += (
+                        "\n\n## New tools surfaced mid-turn (step tools)\n"
+                        "Recent tool results made these tools relevant; they were "
+                        "not offered at the start of this turn. " + how + "\n"
+                        + "\n".join(f"- {n}" for n in new_tools)
+                    )
+                    history[0] = {"role": "system", "content": system_prompt}
+        # ── Skills por step ────────────────────────────────────────────
+        # Modo sem catálogo: os mesmos resultados recentes re-selecionam
+        # Agent Skills; as NOVAS (pelo gate MCP/native) entram como hint
+        # append-only no tail. Com catálogo ligado, o modelo já vê todas
+        # as skills no prompt — _expand_skills_for_step devolve vazio.
+        if STEP_SKILLS_ENABLED and not SKILL_CATALOG_ENABLED and not _step_silenced(step_skills_empty_streak):
+            skills_query = _step_tools_query(history, req.input)
+            shash = hashlib.sha256(skills_query.encode("utf-8", "ignore")).hexdigest() if skills_query else ""
+            if skills_query and shash not in step_skills_seen_queries:
+                step_skills_seen_queries.add(shash)
+                _t0 = time.monotonic()
+                new_skills, step_skills_known_names = await _expand_skills_for_step(
+                    skills_query, step_skills_known_names,
+                    set(mcp_dispatch),
+                    _available_native_tool_names(always_on_mcp_tool_names),
+                    on_event=on_event,
+                )
+                _step_metric("skills", (time.monotonic() - _t0) * 1000, len(new_skills), sum(len(s.get("name") or "") + len(s.get("description") or "") for s in new_skills))
+                step_skills_empty_streak = 0 if new_skills else step_skills_empty_streak + 1
+                if new_skills:
+                    _skill_lines = [
+                        "## Agent skills surfaced mid-turn (step skills)",
+                        "Recent tool results made these skills relevant; they were not "
+                        "announced at the start of this turn. For work in their domain, "
+                        "call use_skill(name) FIRST and follow the loaded playbook:",
+                    ] + [f"- {s['name']}: {s['description']}" for s in new_skills]
+                    system_prompt += "\n\n" + _truncate_block(
+                        "\n".join(_skill_lines), SKILLS_HINT_MAX_CHARS, "step skills"
+                    )
+                    history[0] = {"role": "system", "content": system_prompt}
         turn += 1
 
     # ── Loop de aprendizado do grafo de tools ──
@@ -8067,7 +8474,7 @@ async def _execute_stream_generator(req: ExecuteRequest, *,
     error_msg: Optional[str] = None
 
     # ── Fala progressiva (modo client): streamer vive no gerador ──
-    tts_streamer = _StreamedTTS(req.voice, req.lang) if (req.tts and req.tts_output == "client") else None
+    tts_streamer = _StreamedTTS(_effective_voice(req.voice), req.lang) if (req.tts and req.tts_output == "client") else None
     audio_started = False
 
     def _audio_frames(payload: dict) -> str:
@@ -8699,7 +9106,7 @@ async def chat(req: ChatRequest):
         # NEW (projetos): re-afirma o escopo ativo antes do turno (LLM.py lê
         # memória por conta própria no modo CHAT) e repassa o slug.
         await _ensure_memory_scope()
-        r = await state.llm_client.post("/chat", json={"message": req.message, "voice": req.voice, "lang": req.lang, "max_turns": 10, "tts": req.tts, "watch_confidence": _WATCH_CONFIDENCE, "active_project": _project_active() or "general"})
+        r = await state.llm_client.post("/chat", json={"message": req.message, "voice": _effective_voice(req.voice), "lang": req.lang, "max_turns": 10, "tts": req.tts, "watch_confidence": _WATCH_CONFIDENCE, "active_project": _project_active() or "general"})
         r.raise_for_status()
         return r.json()
     except Exception as e:
@@ -9209,6 +9616,38 @@ async def set_watch_confidence(req: WatchConfidenceRequest):
 class ReasoningEffortRequest(BaseModel):
     effort: Optional[Literal["low", "medium", "high", "none"]] = Field(
         None, description="None = automático (comportamento nativo do modelo).")
+
+
+class VoiceSettingRequest(BaseModel):
+    voice: str = Field("", max_length=64, description="Id da voz global; vazio = voz padrão do servidor.")
+
+
+@app.get("/settings/voice")
+async def get_voice_setting():
+    return {"voice": _SETTINGS.get("voice") or None,
+            "default": SETTINGS_DEFAULT.get("voice") or None}
+
+
+@app.put("/settings/voice")
+async def set_voice_setting(req: VoiceSettingRequest):
+    """Voz global da Alpha (vale para todos os chats). Persistida em
+    resource/settings.json e aplicada no próximo turno."""
+    _SETTINGS["voice"] = (req.voice or "").strip()
+    try:
+        _save_settings(_SETTINGS)
+    except Exception as e:
+        raise HTTPException(500, f"Falha ao persistir settings: {e}")
+    log.info(f"Voz global: {_SETTINGS['voice'] or '(padrão)'} — {SETTINGS_FILE}")
+    return {"voice": _SETTINGS.get("voice") or None}
+
+
+def _effective_voice(voice: Optional[str]) -> str:
+    """Voz do turno: a global das configurações vence quando o request não
+    traz uma voz explícita (ou traz o alias legado M1..F5)."""
+    v = (voice or "").strip()
+    if v and v not in {"M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"}:
+        return v
+    return (_SETTINGS.get("voice") or "").strip() or v or "M1"
 
 
 @app.get("/settings/reasoning-effort")

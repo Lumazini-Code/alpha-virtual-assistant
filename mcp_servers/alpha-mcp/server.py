@@ -1727,6 +1727,153 @@ async def skill_list() -> str:
     return "\n".join(lines)
 
 
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Livros — leitura da Alpha (Etapa 2): descoberta, sumário e leitura unificada
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _fmt_book_chunk(c: dict) -> str:
+    head = f"[chunk {c.get('ordinal')}"
+    if c.get("book_title"):
+        head += f" · {c['book_title']}"
+    if c.get("section_title"):
+        head += f" · {c['section_title']}"
+    head += "]"
+    if c.get("role") == "context":
+        head += " (contexto)"
+    if c.get("activated"):
+        head += f" [ativado {c.get('confidence_before')}→{c.get('confidence_after')}]"
+    elif c.get("score") is not None:
+        head += f" [score {c.get('score')}]"
+    return f"{head}\n{c.get('text') or ''}"
+
+
+@mcp.tool()
+async def book_list() -> str:
+    """Lista os livros importados para leitura da Alpha (título, autor,
+    nº de capítulos/seções e chunks). Use para descobrir o book_id antes de
+    book_toc/book_read, ou quando o usuário perguntar quais livros você tem
+    para ler. NÃO use para ler conteúdo — para isso use book_read."""
+    try:
+        data = await _memory_api_request("GET", "/books")
+    except MemoryToolError as e:
+        return f"Erro ao listar livros: {e.detail}"
+    except Exception:
+        log.exception("book_list falhou")
+        return "Erro ao listar livros."
+    books = data.get("books") or []
+    if not books:
+        return "Nenhum livro importado ainda."
+    lines = []
+    for b in books:
+        autor = f" — {b['author']}" if b.get("author") else ""
+        lines.append(
+            f"#{b['book_id']} {b.get('title') or '?'}{autor} "
+            f"({b.get('section_count', 0)} seções, {b.get('chunk_count', 0)} chunks)"
+        )
+    return "\n".join(lines)
+
+
+@mcp.tool()
+async def book_toc(book_id: int) -> str:
+    """Mostra o sumário de um livro: capítulos/seções com a faixa de chunks
+    de cada uma. Use antes de ler sequencialmente (book_read sem query) para
+    saber onde cada capítulo começa. NÃO devolve o texto dos chunks."""
+    try:
+        data = await _memory_api_request("GET", f"/books/{int(book_id)}")
+    except MemoryToolError as e:
+        return f"Erro ao ler sumário: {e.detail}"
+    except Exception:
+        log.exception("book_toc falhou")
+        return "Erro ao ler sumário."
+    lines = [f"{data.get('title') or '?'}"
+             + (f" — {data['author']}" if data.get("author") else "")]
+    for s in data.get("sections") or []:
+        indent = "  " * max(0, int(s.get("level") or 1) - 1)
+        rng = ""
+        if s.get("chunk_end"):
+            rng = f" [chunks {s.get('chunk_start')}–{s.get('chunk_end')}]"
+        lines.append(f"{indent}- {s.get('title') or '(início)'}{rng}")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+async def book_read(
+    book_id: int | None = None,
+    ordinal: int | None = None,
+    count: int = 1,
+    query: str | None = None,
+    literal: bool = False,
+    context_before: int = 0,
+    context_after: int = 0,
+    activate: bool | None = None,
+    top_k: int = 5,
+) -> str:
+    """Lê trechos de livros importados. UMA tool, três modos:
+
+    - Sequencial (sem query): lê count chunks a partir de ordinal do livro
+      book_id — leitura contínua, capítulo por capítulo. Ativa os chunks
+      lidos por padrão.
+    - Busca semântica (query, literal=false): encontra trechos por sentido
+      em todos os livros (ou só no book_id). NÃO ativa por padrão.
+    - Busca literal (query, literal=true): encontra trechos com o texto
+      exato (FTS). NÃO ativa por padrão.
+
+    context_before/context_after (0–3) incluem chunks vizinhos de cada
+    resultado como contexto — marcados "(contexto)" e nunca ativados.
+    activate força liga/desliga a ativação (boost de leitura + evento):
+    deixe None para o padrão do modo; só ative quando você realmente leu/
+    usou o trecho de forma deliberada. Use book_list para descobrir ids e
+    book_toc para o sumário antes de ler sequencialmente."""
+    payload: dict = {
+        "book_id": book_id,
+        "ordinal": ordinal,
+        "count": count,
+        "query": query,
+        "literal": literal,
+        "context_before": context_before,
+        "context_after": context_after,
+        "activate": activate,
+        "top_k": top_k,
+    }
+    try:
+        data = await _memory_api_request("POST", "/books/read", payload)
+    except MemoryToolError as e:
+        return f"Erro ao ler livro: {e.detail}"
+    except Exception:
+        log.exception("book_read falhou")
+        return "Erro ao ler livro."
+    chunks = data.get("chunks") or []
+    if not chunks:
+        return "Nenhum trecho encontrado."
+    mode = data.get("mode") or "?"
+    header = f"Modo: {mode}" + (" · ativado" if data.get("activated") else "")
+    body = header + "\n\n" + "\n\n".join(_fmt_book_chunk(c) for c in chunks)
+    # Marcador estruturado p/ a barra lateral da WebUI (Etapa 6): o
+    # orchestrator extrai, emite o evento book_excerpt e remove o marcador
+    # do texto que vai para o histórico do modelo.
+    import json as _json
+    marker = {
+        "mode": mode,
+        "activated": bool(data.get("activated")),
+        "chunks": [
+            {
+                "book_title": c.get("book_title") or "",
+                "section_title": c.get("section_title") or "",
+                "ordinal": c.get("ordinal"),
+                "role": c.get("role") or "main",
+                "score": c.get("score"),
+                "confidence_before": c.get("confidence_before"),
+                "confidence_after": c.get("confidence_after"),
+                "activated": bool(c.get("activated")),
+                "text": (c.get("text") or "")[:2000],
+            }
+            for c in chunks
+        ],
+    }
+    return "AVA_BOOK_EXCERPTS:" + _json.dumps(marker, ensure_ascii=False) + "\n" + body
+
+
 if __name__ == "__main__":
     # Boot: com on-demand ligado, derruba searxng/valkey/crawl4ai que o
     # `docker compose up` nasceu subindo — RAM livre desde o boot; sobem

@@ -38,6 +38,7 @@ import scipy.sparse as sp
 from memory_config import (
     ACTIVATION_LOG_MAX_IDS,
     ACTIVATION_LOG_PATH,
+    BOOK_EDGE_FLOOR,
     EDGE_CO_ACTIVATION,
     EDGE_DIRECTED_TYPES,
     EDGE_EXPLICIT_LINK_WEIGHT,
@@ -226,12 +227,28 @@ class EdgeGraphMixin:
                 f"SELECT memory_id_a, memory_id_b, edge_type, weight, last_coactivated "
                 f"FROM {T} WHERE edge_type NOT IN ({ph})", skip,
             ).fetchall()
+            # Arestas entre átomos de livro (source='book' dos dois lados)
+            # nunca são podadas: clampam no piso BOOK_EDGE_FLOOR. A espinha
+            # temporal do livro sobrevive à inatividade; o peso baixo só a
+            # torna quase irrelevante para o PPR até ser relida.
+            book_ids: set[int] = set()
+            try:
+                book_ids = {
+                    int(r[0]) for r in self._conn.execute(
+                        "SELECT id FROM memories WHERE source = 'book'"
+                    ).fetchall()
+                }
+            except Exception:
+                book_ids = set()
             updates = []
             for row in rows:
                 days_idle    = (now - row["last_coactivated"]) / 86400.0
                 decay_factor = 0.5 ** (days_idle / half_life_days)
+                w = row["weight"] * decay_factor
+                if int(row["memory_id_a"]) in book_ids and int(row["memory_id_b"]) in book_ids:
+                    w = max(w, BOOK_EDGE_FLOOR)
                 updates.append((
-                    row["weight"] * decay_factor,
+                    w,
                     row["memory_id_a"], row["memory_id_b"], row["edge_type"],
                 ))
             if updates:
@@ -240,10 +257,18 @@ class EdgeGraphMixin:
                     f"WHERE memory_id_a = ? AND memory_id_b = ? AND edge_type = ?",
                     updates,
                 )
-            cur = self._conn.execute(
-                f"DELETE FROM {T} WHERE weight < ? AND edge_type NOT IN ({ph})",
-                (prune_threshold, *skip),
-            )
+            if book_ids:
+                bph = ",".join("?" * len(book_ids))
+                cur = self._conn.execute(
+                    f"DELETE FROM {T} WHERE weight < ? AND edge_type NOT IN ({ph}) "
+                    f"AND NOT (memory_id_a IN ({bph}) AND memory_id_b IN ({bph}))",
+                    (prune_threshold, *skip, *book_ids, *book_ids),
+                )
+            else:
+                cur = self._conn.execute(
+                    f"DELETE FROM {T} WHERE weight < ? AND edge_type NOT IN ({ph})",
+                    (prune_threshold, *skip),
+                )
             return cur.rowcount
 
     def delete_edges_for_memory(self, memory_id: int):

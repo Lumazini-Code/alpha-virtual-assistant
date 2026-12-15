@@ -568,9 +568,14 @@ EDGE_UPDATES       = "updates"
 # Blocos: contains = bloco → membro; part_of = membro → bloco. Estruturais.
 EDGE_CONTAINS      = "contains"
 EDGE_PART_OF       = "part_of"
+# Livros: ligações entre livros/trechos — sempre explícitas, nunca por
+# co-ativação. cites é dirigido (a cita b); same_concept é simétrico.
+EDGE_CITES         = "cites"
+EDGE_SAME_CONCEPT  = "same_concept"
 EDGE_TYPES          = (EDGE_CO_ACTIVATION, EDGE_TEMPORAL, EDGE_CONTRADICTS, EDGE_UPDATES,
-                       EDGE_CONTAINS, EDGE_PART_OF)
-EDGE_DIRECTED_TYPES = frozenset({EDGE_TEMPORAL, EDGE_UPDATES, EDGE_CONTAINS, EDGE_PART_OF})
+                       EDGE_CONTAINS, EDGE_PART_OF, EDGE_CITES, EDGE_SAME_CONCEPT)
+EDGE_DIRECTED_TYPES = frozenset({EDGE_TEMPORAL, EDGE_UPDATES, EDGE_CONTAINS, EDGE_PART_OF,
+                                 EDGE_CITES})
 # Fator aplicado ao peso da aresta ao PROPAGAR no PPR: (a→b, b→a).
 #   contradicts: (0,0) — não propaga ativação por contradição (o MMR ainda a usa);
 #   updates: de a memória ANTIGA pra NOVA propaga forte (1.0), da nova pra antiga quase nada.
@@ -583,6 +588,10 @@ EDGE_PPR_FACTORS = {
     # "engolir" a leitura a partir de um único átomo).
     EDGE_CONTAINS:      (1.0, 0.2),
     EDGE_PART_OF:       (0.2, 1.0),
+    # Livros: citação propaga do citante ao citado; conceito compartilhado
+    # propaga nos dois sentidos, mas menos que co-ativação.
+    EDGE_CITES:         (0.8, 0.2),
+    EDGE_SAME_CONCEPT:  (0.7, 0.7),
 }
 # Fator do peso da aresta como "similaridade" no MMR (redundância entre candidatos).
 EDGE_MMR_FACTORS = {
@@ -592,14 +601,18 @@ EDGE_MMR_FACTORS = {
     EDGE_UPDATES:       1.0,
     EDGE_CONTAINS:      0.0,   # bloco e membro não são redundantes no MMR
     EDGE_PART_OF:       0.0,
+    EDGE_CITES:         0.3,
+    EDGE_SAME_CONCEPT:  0.5,
 }
 # Arestas estruturais (correção/contradição/blocos) não sofrem decay nem poda por inatividade.
 EDGE_TYPES_NO_DECAY    = frozenset({EDGE_CONTRADICTS, EDGE_UPDATES,
-                                    EDGE_CONTAINS, EDGE_PART_OF})
+                                    EDGE_CONTAINS, EDGE_PART_OF,
+                                    EDGE_CITES, EDGE_SAME_CONCEPT})
 # Peso inicial de arestas criadas de forma EXPLÍCITA (link_to no /write) — o
 # lr hebbiano (0.15) é fraco demais pra um vínculo declarado.
 EDGE_EXPLICIT_LINK_WEIGHT = 0.8
-EDGE_EXPLICIT_TYPES       = frozenset({EDGE_CONTRADICTS, EDGE_UPDATES})
+EDGE_EXPLICIT_TYPES       = frozenset({EDGE_CONTRADICTS, EDGE_UPDATES,
+                                    EDGE_CITES, EDGE_SAME_CONCEPT})
 
 # ── Blocos de memória (agrupamento de átomos em 1 item de recall) ─────────────
 # Flag ativa por padrão (opt-out AVA_MEMORY_BLOCKS=0), conforme regra do projeto.
@@ -635,6 +648,24 @@ EPISODE_MAX_CHARS            = int(os.getenv("EPISODE_MAX_CHARS", "1200"))
 EPISODE_MAX_SUMMARY_CHARS    = int(os.getenv("EPISODE_MAX_SUMMARY_CHARS", "900"))
 EPISODE_MAX_TOOL_RESULTS     = int(os.getenv("EPISODE_MAX_TOOL_RESULTS", "4"))
 EPISODE_RECENT_TURNS_BOOST   = int(os.getenv("EPISODE_RECENT_TURNS_BOOST", "3"))
+
+# ── Livros (leitura da Alpha: ingestão, leitura manual e grafo) ───────────────
+# Um livro importado vira átomos LT (source='book') ligados por arestas
+# estruturais sem decay (contains/part_of/temporal_precedence). Indexar não é
+# ler: chunk recém-importado nasce com confidence baixa; leitura deliberada
+# (tools book_read*) reforça via BOOK_READ_BOOST, maior que o boost de recall.
+BOOKS_ENABLED                = os.getenv("AVA_BOOKS", "1") != "0"
+BOOK_CHUNK_CONFIDENCE        = float(os.getenv("BOOK_CHUNK_CONFIDENCE", "0.3"))
+BOOK_STRUCT_CONFIDENCE       = float(os.getenv("BOOK_STRUCT_CONFIDENCE", "1.0"))
+BOOK_CHUNK_TTL_DAYS          = float(os.getenv("BOOK_CHUNK_TTL_DAYS", "365"))
+BOOK_READ_BOOST              = float(os.getenv("BOOK_READ_BOOST", "0.25"))
+BOOK_MAX_CONTENT_SIZE        = int(os.getenv("BOOK_MAX_CONTENT_SIZE", "5000000"))
+BOOK_DECAY_HALF_LIFE_DAYS    = float(os.getenv("BOOK_DECAY_HALF_LIFE_DAYS", "365"))
+BOOK_CONFIDENCE_FLOOR        = float(os.getenv("BOOK_CONFIDENCE_FLOOR", "0.01"))
+BOOK_EDGE_FLOOR              = float(os.getenv("BOOK_EDGE_FLOOR", "0.01"))
+BOOK_RECALL_WEIGHT           = float(os.getenv("BOOK_RECALL_WEIGHT", "0.15"))
+BOOK_HEBBIAN_MAX_IDS         = int(os.getenv("BOOK_HEBBIAN_MAX_IDS", "4"))
+BOOK_MAX_CHUNKS              = int(os.getenv("BOOK_MAX_CHUNKS", "20000"))
 
 # ── Contexto de trabalho (modo conversacional × execução) ──────────────────────
 # O modo é escolhido pelo usuário na WebUI (Shift+Tab ou clique no composer).
@@ -871,6 +902,18 @@ VECTOR_CACHE_MAX_ENTRIES = 4096
 __all__ = [
     'ACTIVATION_LOG_MAX_IDS',
     'ACTIVATION_LOG_PATH',
+    'BOOKS_ENABLED',
+    'BOOK_CHUNK_CONFIDENCE',
+    'BOOK_STRUCT_CONFIDENCE',
+    'BOOK_CHUNK_TTL_DAYS',
+    'BOOK_READ_BOOST',
+    'BOOK_MAX_CONTENT_SIZE',
+    'BOOK_MAX_CHUNKS',
+    'BOOK_DECAY_HALF_LIFE_DAYS',
+    'BOOK_CONFIDENCE_FLOOR',
+    'BOOK_EDGE_FLOOR',
+    'BOOK_RECALL_WEIGHT',
+    'BOOK_HEBBIAN_MAX_IDS',
     'CHUNK_OVERLAP',
     'CHUNK_SIZE',
     'CONTEXT_MAX_CHARS',

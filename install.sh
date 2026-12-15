@@ -1101,6 +1101,23 @@ register_alpha_mcp() {
       "abra o modelo 3D no visualizador",
       "coloque o PDF/documento na aba Artefatos",
       "exiba o gráfico gerado"
+    ],
+    "book_list": [
+      "quais livros você tem importados",
+      "liste os livros para leitura",
+      "que livros você já leu"
+    ],
+    "book_toc": [
+      "mostre o sumário do livro",
+      "quais são os capítulos do livro",
+      "estrutura do livro importado"
+    ],
+    "book_read": [
+      "leia o capítulo do livro",
+      "busque no livro onde fala de",
+      "procure o trecho exato no livro",
+      "continue a leitura do livro",
+      "o que o livro diz sobre"
     ]
   }
 }

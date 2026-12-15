@@ -34,6 +34,8 @@ from typing import Optional
 from memory_config import (
     BLOCK_MEMBER_DECAY_FACTOR,
     BLOCK_MIN_MEMBERS,
+    BOOK_CONFIDENCE_FLOOR,
+    BOOK_DECAY_HALF_LIFE_DAYS,
     LTP_ACCESS_BOOST,
     log,
 )
@@ -157,6 +159,56 @@ class MemoryDB(EdgeGraphMixin):
             CREATE INDEX IF NOT EXISTS idx_ep_session ON memory_episodes(session_id);
             CREATE INDEX IF NOT EXISTS idx_ep_created ON memory_episodes(created_at);
             CREATE INDEX IF NOT EXISTS idx_ep_parent  ON memory_episodes(parent_episode_id);
+            -- Livros: o texto-fonte é o Markdown importado; cada chunk é um
+            -- átomo LT (source='book') ligado pela espinha estrutural
+            -- contains/part_of/temporal_precedence (sem decay). Eventos de
+            -- leitura registram a ativação deliberada da Alpha.
+            CREATE TABLE IF NOT EXISTS books (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                title         TEXT    NOT NULL,
+                author        TEXT    NOT NULL DEFAULT '',
+                source_path   TEXT,
+                content_hash  TEXT    NOT NULL,
+                memory_id     INTEGER,
+                chunk_count   INTEGER NOT NULL DEFAULT 0,
+                section_count INTEGER NOT NULL DEFAULT 0,
+                created_at    REAL    NOT NULL,
+                updated_at    REAL    NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_books_hash ON books(content_hash);
+            CREATE TABLE IF NOT EXISTS book_sections (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id    INTEGER NOT NULL,
+                parent_id  INTEGER,
+                level      INTEGER NOT NULL DEFAULT 1,
+                title      TEXT    NOT NULL DEFAULT '',
+                ordinal    INTEGER NOT NULL DEFAULT 0,
+                memory_id  INTEGER,
+                char_start INTEGER NOT NULL DEFAULT 0,
+                char_end   INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_booksec_book ON book_sections(book_id, ordinal);
+            CREATE TABLE IF NOT EXISTS book_chunks (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id       INTEGER NOT NULL,
+                section_id    INTEGER,
+                ordinal       INTEGER NOT NULL DEFAULT 0,
+                memory_id     INTEGER,
+                char_start    INTEGER NOT NULL DEFAULT 0,
+                char_end      INTEGER NOT NULL DEFAULT 0,
+                prev_chunk_id INTEGER,
+                next_chunk_id INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_bookchunk_book ON book_chunks(book_id, ordinal);
+            CREATE INDEX IF NOT EXISTS idx_bookchunk_mem ON book_chunks(memory_id);
+            CREATE TABLE IF NOT EXISTS book_reading_events (
+                id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                chunk_id  INTEGER NOT NULL,
+                memory_id INTEGER,
+                event     TEXT    NOT NULL DEFAULT 'read',
+                created_at REAL   NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_bookev_chunk ON book_reading_events(chunk_id, created_at);
         """)
         # Migração leve: bancos criados antes do campo "esquecível?" existir
         # não têm a coluna — adiciona com default 1 (esquecível, comportamento
@@ -568,7 +620,7 @@ class MemoryDB(EdgeGraphMixin):
                 ).fetchall()
             }
             rows = self._conn.execute(
-                "SELECT id, confidence, last_accessed, ttl_days FROM memories "
+                "SELECT id, confidence, last_accessed, ttl_days, source FROM memories "
                 "WHERE confidence > 0.01 AND forgettable = 1"
             ).fetchall()
             updates = []
@@ -578,11 +630,22 @@ class MemoryDB(EdgeGraphMixin):
                 # cai para o default global quando ausente/NULL.
                 row_ttl = row["ttl_days"]
                 effective_half_life = row_ttl if (row_ttl is not None and row_ttl > 0) else half_life_days
+                # Livros: meia-vida própria (mais longa) — um chunk indexado
+                # não pode evaporar na velocidade de um fato de chat.
+                is_book = (row["source"] or "") == "book"
+                if is_book:
+                    effective_half_life = BOOK_DECAY_HALF_LIFE_DAYS
                 if int(row["id"]) in block_members and BLOCK_MEMBER_DECAY_FACTOR > 0:
                     effective_half_life = effective_half_life / BLOCK_MEMBER_DECAY_FACTOR
                 days_idle    = (now - row["last_accessed"]) / 86400.0
                 decay_factor = 0.5 ** (days_idle / effective_half_life)
-                updates.append((row["confidence"] * decay_factor, row["id"]))
+                new_conf = row["confidence"] * decay_factor
+                # Livros nunca expiram: clamp no piso em vez de cair abaixo
+                # de 0.01 e ser deletado — o trecho continua recuperável
+                # pela leitura manual sequencial.
+                if is_book:
+                    new_conf = max(new_conf, BOOK_CONFIDENCE_FLOOR)
+                updates.append((new_conf, row["id"]))
             if updates:
                 self._conn.executemany("UPDATE memories SET confidence = ? WHERE id = ?", updates)
                 # ── NEW (Hebbian graph): antes de apagar as memórias

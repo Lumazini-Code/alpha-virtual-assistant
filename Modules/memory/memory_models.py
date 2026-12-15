@@ -131,6 +131,106 @@ class EpisodeWriteRequest(BaseModel):
     parent_episode_id: Optional[int] = None
     scope: Optional[str] = None
 
+# ── Livros (leitura da Alpha) ─────────────────────────────────────────────────
+class BookImportRequest(BaseModel):
+    title: str
+    author: str = ""
+    content: str
+    source_path: Optional[str] = None
+    scope: Optional[str] = None
+
+class BookSectionOut(BaseModel):
+    section_id: int
+    parent_id: Optional[int] = None
+    level: int = 1
+    title: str = ""
+    ordinal: int = 0
+    chunk_start: int = 0
+    chunk_end: int = 0
+    memory_id: Optional[int] = None
+
+class BookChunkOut(BaseModel):
+    chunk_id: int
+    book_id: int
+    section_id: Optional[int] = None
+    ordinal: int = 0
+    memory_id: Optional[int] = None
+    char_start: int = 0
+    char_end: int = 0
+    text: str = ""
+    prev_chunk_id: Optional[int] = None
+    next_chunk_id: Optional[int] = None
+
+class BookOut(BaseModel):
+    book_id: int
+    title: str = ""
+    author: str = ""
+    source_path: Optional[str] = None
+    content_hash: str = ""
+    chunk_count: int = 0
+    section_count: int = 0
+    memory_id: Optional[int] = None
+    scope: Optional[str] = None
+    sections: list[BookSectionOut] = []
+
+class BookImportResponse(BaseModel):
+    stored: bool
+    book_id: Optional[int] = None
+    reason: str = ""
+    chunk_count: int = 0
+    section_count: int = 0
+
+class BookListResponse(BaseModel):
+    books: list[BookOut] = []
+
+class BookImportFileRequest(BaseModel):
+    file_path: str
+    title: Optional[str] = None
+    author: str = ""
+    scope: Optional[str] = None
+
+class BookLinkRequest(BaseModel):
+    from_book_id: int
+    to_book_id: int
+    from_ordinal: Optional[int] = None
+    to_ordinal: Optional[int] = None
+    edge_type: str = "same_concept"   # cites | same_concept | contradicts
+    scope: Optional[str] = None
+
+class BookReadRequest(BaseModel):
+    book_id: Optional[int] = None
+    ordinal: Optional[int] = None
+    count: int = 1
+    query: Optional[str] = None
+    literal: bool = False
+    context_before: int = 0
+    context_after: int = 0
+    activate: Optional[bool] = None
+    top_k: int = 5
+    scope: Optional[str] = None
+
+class BookReadChunk(BaseModel):
+    chunk_id: int
+    book_id: int
+    book_title: str = ""
+    section_id: Optional[int] = None
+    section_title: str = ""
+    ordinal: int = 0
+    memory_id: Optional[int] = None
+    char_start: int = 0
+    char_end: int = 0
+    text: str = ""
+    role: str = "main"          # main | context
+    score: Optional[float] = None
+    confidence_before: Optional[float] = None
+    confidence_after: Optional[float] = None
+    activated: bool = False
+
+class BookReadResponse(BaseModel):
+    mode: str = ""              # sequential | literal | semantic
+    activated: bool = False
+    chunks: list[BookReadChunk] = []
+
 class EpisodeSearchRequest(BaseModel):
     query: str
     session_id: Optional[str] = None
@@ -526,6 +626,11 @@ class MemoryEntry(BaseModel):
     block_id:     Optional[int]        = None
     block_name:   Optional[str]        = None
     block_role:   Optional[str]        = None
+    # ── NEW (livros): posição do chunk no livro — só p/ source='book' ──
+    book_id:       Optional[int]       = None
+    book_title:    Optional[str]       = None
+    book_section:  Optional[str]       = None
+    book_ordinal:  Optional[int]       = None
     # ── NEW: Indexed file metadata ──
     file_path:    Optional[str]        = None
     file_name:    Optional[str]        = None
@@ -1201,6 +1306,17 @@ class FaceDictUpdateRequest(BaseModel):
 
 
 __all__ = [
+    'BookChunkOut',
+    'BookImportFileRequest',
+    'BookImportRequest',
+    'BookImportResponse',
+    'BookLinkRequest',
+    'BookListResponse',
+    'BookOut',
+    'BookReadChunk',
+    'BookReadRequest',
+    'BookReadResponse',
+    'BookSectionOut',
     'BlockConsolidateRequest',
     'BlockConsolidateResponse',
     'BlockGuideRequest',
@@ -1210,6 +1326,17 @@ __all__ = [
     'BlockProposal',
     'BlockWriteRequest',
     'BlockWriteResponse',
+    'BookChunkOut',
+    'BookImportFileRequest',
+    'BookImportRequest',
+    'BookImportResponse',
+    'BookLinkRequest',
+    'BookListResponse',
+    'BookOut',
+    'BookReadChunk',
+    'BookReadRequest',
+    'BookReadResponse',
+    'BookSectionOut',
     'FaceCandidate',
     'FaceDictEntry',
     'FaceDictReadRequest',
