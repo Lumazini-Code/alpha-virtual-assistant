@@ -24,7 +24,7 @@ O sistema é dividido entre o **container Docker** (serviços Python sem acesso 
 │  │  orchestrator.py :9000   engine de tool-calling (SSE) │                │  │
 │  │  LLM.py :4003            inferência (OpenRouter)      │                │  │
 │  │  memory_api.py :3000     memória (SQLite+LanceDB+grafo)│               │  │
-│  │  TTS.py :3004            fala (Supertonic, streaming) │                │  │
+│  │  TTS/TTS.py :3004         fala (ZONOS3-Mini, streaming)│                │  │
 │  │  onnxManager.py :2002    embeddings E5 + reranker ONNX │                │  │
 │  │  graph_activation.py       worker do grafo (stdio, on-demand)│          │  │
 │  └────────────────────────────────────────────────────────┘                │
@@ -63,7 +63,7 @@ O sistema é dividido entre o **container Docker** (serviços Python sem acesso 
 3. O ASR streaming (nemotron 0.6B GGUF, cache-aware com lookahead) transcreve o comando; a wake word **abre o chat widget do Manager**.
 4. O **speaker embedding CAM++ (192 dims)** é enviado ao orchestrator via `POST /voice/ingest` — fora do caminho crítico do turno. O orchestrator pré-busca a memória de voz (kNN no `voice_dict`) e injeta no próximo `/execute` com custo 0 ms.
 5. Cadastro de voz: pela WebUI/TUI (Configurações → Vozes), o microfone é gravado N segundos (`arecord`/`parec`/`ffmpeg`, Linux) e o embedding é gerado via `POST /voice/register` → `POST /speaker/embed` (:9100) → gravado no `voice_dict` (memory :3000).
-6. A resposta final dispara **TTS automático** (Supertonic :3004) quando habilitado — o modelo nunca chama TTS.
+6. A resposta final dispara **TTS automático** (ZONOS3-Mini :3004) quando habilitado — o modelo nunca chama TTS.
 
 O único jeito de encerrar o turno é **responder em texto puro** — não existe tool de "finish".
 
@@ -314,7 +314,7 @@ O pipeline completo (**Depth Anything V2** → clusterização por camadas → *
 - **Pipeline C++ no host** (transcribe): wake word + ASR streaming + speaker verification, com gate de ASR por wake word (nenhuma inferência gasta sem comando). Supervisionado pelo tray como um processo do host (liveness por pid, restart-on-fail).
 - **Build do transcript**: `./Modules/transcribe/build.sh` compila `main.cpp` para Linux (nativo) e/ou Windows x64 (cross-compile MinGW) contra os binários pré-compilados em `linux/`/`windows/`; detalhes e pré-requisitos em `Modules/transcribe/README.md`.
 - **Identificação de falante**: embeddings CAM++ pré-ingestados injetam "quem está falando" no turno — o assistente sabe diferenciar usuários cadastrados no `voice_dict`.
-- **TTS** (Supertonic, :3004): pipeline estilo Piper (worker pool, fila de texto, heap de áudio ordenado, miniaudio 40 ms): `/speak`, `/stream` (síntese paralela por sentença em ordem), `/cancel`. Disparado automaticamente sobre a resposta final; o modelo nunca decide chamar TTS.
+- **TTS** (ZONOS3-Mini, :3004): pipeline estilo Piper (cliente HTTP do `zonos3-server`, fila de texto, heap de áudio ordenado, miniaudio 40 ms): `/speak`, `/stream` (síntese paralela por sentença em ordem), `/synthesize`, `/cancel`, `/voices` (clones + controls). Disparado automaticamente sobre a resposta final; o modelo nunca decide chamar TTS.
 - **Cadastro de vozes pela WebUI/TUI** (Configurações → Vozes): gravação local de microfone, edição de descrição, listagem — tudo via `voice_dict` na memory API.
 
 ### Busca web (alpha-mcp)
@@ -380,7 +380,7 @@ O Deep Search standalone foi **removido** — a busca web agora é um **servidor
 ├── graph_activation.py      # Worker headless do grafo hebbiano (JSON via stdio; render no WebUI)
 ├── Modules/
 │   ├── LLM.py               # Cliente OpenRouter + prompts + memory-watch (:4003)
-│   ├── TTS.py               # Supertonic streaming (:3004)
+│   ├── TTS/TTS.py           # ZONOS3-Mini streaming (:3004) — cliente HTTP do zonos3-server
 │   ├── vision.py            # Depth/SAM/DINOv3/YuNet/EdgeFace (:4002) — desligado por padrão
 │   ├── onnxManager.py       # E5 embed + ms-marco rerank, API única (:2002)
 │   ├── onnx_client.py       # Cliente httpx do onnxManager (embed/rerank/score)
@@ -419,7 +419,7 @@ O Deep Search standalone foi **removido** — a busca web agora é um **servidor
 | orchestrator.py | container | 9000 | API de chat (SSE) + tool loop + Conversation Hub |
 | ava-tray (Manager) | host | 9001 | Controle do docker/browser/mcp_manager + chat widget |
 | memory_api.py | container | 3000 | Memória (grafo/vetores/dicionários/planos) |
-| TTS.py | container | 3004 | Síntese e playback de fala (Supertonic) — **opt-in** (`AVA_TTS_ENABLED=1`) |
+| TTS/TTS.py | container | 3004 | Síntese e playback de fala (ZONOS3-Mini) — **opt-in** (`AVA_TTS_ENABLED=1`) |
 | LLM.py | container | 4003 | Inferência (OpenRouter) — mesclado no processo do orchestrator (`AVA_MERGED_SERVICES=1`) |
 | onnxManager.py | container | 2002 | E5 embeddings + rerank (API única ONNX) |
 | graph_activation.py | container | — | Worker do grafo (stdio, sob demanda via `docker exec`); renderização embutida no WebUI |
@@ -438,8 +438,8 @@ O Deep Search standalone foi **removido** — a busca web agora é um **servidor
 
 - **Linux** (recomendado; `network_mode: host`, áudio via PulseAudio, GPU opcional via Vulkan `/dev/dri`) ou **Windows** (Docker Desktop + WSL2; portas publicadas em `127.9.12.22` no override).
 - Docker Engine + plugin compose v2; arquitetura **x86_64**.
-- ~2,5 GB livres além do Docker (pesos extraídos) e internet no primeiro boot (build + download do Supertonic no HF).
-- Áudio e GPU são **opcionais** — tudo roda em CPU (ONNX Runtime). Otimizações de memória já embutidas (`MALLOC_ARENA_MAX`, threads limitados do ONNX/Supertonic): o stack rodou de ~4,5 GB para ~1,4 GB — e, com o **perfil econômico** do instalador (default), fica em **~500 MB** sem voz (LLM + grafo mesclados no processo do orchestrator, TTS/graph UI/voz desligados, web stack on-demand). Voz ligada: ~1,1 GB.
+- ~2,5 GB livres além do Docker (pesos extraídos) e internet no primeiro boot (build da imagem).
+- Áudio e GPU são **opcionais** — tudo roda em CPU (ONNX Runtime; o zonos3-server cai para CPU sem Vulkan). Otimizações de memória já embutidas (`MALLOC_ARENA_MAX`, threads limitados do ONNX): o stack rodou de ~4,5 GB para ~1,4 GB — e, com o **perfil econômico** do instalador (default), fica em **~500 MB** sem voz (LLM + grafo mesclados no processo do orchestrator, TTS/graph UI/voz desligados, web stack on-demand). Voz ligada: ~1,1 GB.
 - Para voz: microfone + `arecord`/`parec`/`ffmpeg` no Linux (gravação de voz pela WebUI/TUI ainda não suportada no Windows — o pipeline C++ de voz contínua tem build para ambas as plataformas). A voz é **opt-in**: `AVA_VOICE=1` em `Modules/.env` (o tray pulando o transcript economiza ~600 MB de RAM no host; `POST /transcript/start` sobe manualmente sem reiniciar nada).
 
 ## Instalação
@@ -496,7 +496,7 @@ curl -s localhost:9001/browser/status   # Chrome do host
 | `AVA_INTERNAL_TOKEN` | `Modules/.env` | — | Bearer token interno (memory/orchestrator/mcp_manager/TUI) |
 | `CRAWL4AI_API_TOKEN` | `Modules/.env` | — | Token do crawl4ai (falha de boot se ausente) |
 | ~~`AVA_DOCKER_IDLE_MINUTES`~~ | tray | — | Removido: o Docker não é mais encerrado por inatividade; só por `/docker/stop` ou pela UI |
-| `AVA_TTS_ENABLED` | `start.sh` | `0` | Liga o serviço de TTS (Supertonic, ~470 MB/worker na RAM). Desligado = fala não sintetiza |
+| `AVA_TTS_ENABLED` | `start.sh` | `0` | Liga o serviço de TTS (zonos3-server, ~460 MB na RAM). Desligado = fala não sintetiza |
 | `AVA_VOICE` | tray | `0` | Liga o pipeline de voz no host (wake word + ASR, ~600 MB). Desligado = transcript não sobe no auto-init; `POST /transcript/start` sobe à mão |
 | `AVA_MERGED_SERVICES` | orchestrator/start.sh | `1` | LLM (:4003) mesclado no processo do orchestrator (um interpreter Python). `0` volta ao modo standalone |
 | `AVA_SESSION_STORE` | LLM.py (CHAT) | `1` | Fallback do modo CHAT; o orchestrator usa o session store sempre |
@@ -698,7 +698,7 @@ também serve via "Outro provedor OpenAI-compatible":
 | Camada | Tecnologias |
 |---|---|
 | Orquestração | Python 3.11, FastAPI, httpx, SSE |
-| IA/ML | OpenRouter (LLM), ONNX Runtime (E5, ms-marco, DINOv3, EdgeSAM, Depth Anything V2, YuNet, EdgeFace, nemotron-ASR, sherpa-onnx KWS, CAM++), Supertonic (TTS), LanceDB, SQLite |
+| IA/ML | OpenRouter (LLM), ONNX Runtime (E5, ms-marco, DINOv3, EdgeSAM, Depth Anything V2, YuNet, EdgeFace, nemotron-ASR, sherpa-onnx KWS, CAM++), ZONOS3-Mini (TTS), LanceDB, SQLite |
 | Voz | C++ (miniaudio, ten-vad, sherpa-onnx, GGUF streaming) — host |
 | Tools | MCP (mcp_manager próprio em Rust, **embutido no tray**, com CWD por turno/projeto), Playwright MCP (extensão), SearXNG + Valkey + Crawl4AI + docker-socket-proxy |
 | Manager / WebUI | Rust, axum, tokio, eframe/egui, tray-icon; `ava-web` com WebKitGTK/WebView2 |

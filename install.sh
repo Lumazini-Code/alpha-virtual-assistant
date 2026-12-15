@@ -359,7 +359,7 @@ ensure_exec() {
 }
 
 ensure_exec Manager/ava-tray Manager/ava-web docker-start.sh start.sh \
-            install.sh uninstall.sh
+            install.sh uninstall.sh Modules/TTS/bin/zonos3-server
 [ -x Manager/ava-tray ] || die "Manager/ava-tray não ficou executável — verifique o zip do release."
 [ -x Manager/ava-web ] || die "Manager/ava-web não ficou executável — verifique o zip do release."
 ok "Arquivos extraídos."
@@ -1450,7 +1450,7 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
 
 
 
-  # Espera o /status do orchestrator (1º boot baixa Supertonic do HF)
+  # Espera o /status do orchestrator (1º boot sobe os serviços)
   STATUS_URL="http://127.9.12.22:9000/status"
   MAX_WAIT=1200   # 20 min
   ELAPSED=0

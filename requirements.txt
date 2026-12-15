@@ -39,8 +39,10 @@ ddgs>=4.0.0
 # Audio playback
 miniaudio>=1.59
 
-# TTS Engine
-supertonic>=0.1.0
+# TTS Engine (zonos3-server é binário; o TTS.py é cliente HTTP)
+# Limpeza de Markdown/LaTeX do texto falado (TTS.py)
+markdown-it-py>=4.0.0
+mdit-py-plugins>=0.7.0
 
 # Document conversion
 markitdown>=0.1.9

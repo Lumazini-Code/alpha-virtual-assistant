@@ -1,12 +1,14 @@
 # TTS — notas de implementação (ZONOS3-Mini como substituto do Supertonic)
 
-Estado em 2026-12-14: benchmark concluído, **nada integrado ainda** no `Modules/TTS.py`.
-Este arquivo é o ponto de partida para a implementação. Números e metodologia completos
-estão em `bench/REPORT.md`.
+Estado em 2026-12-15: **integrado** (Etapas 1–5 concluídas). O `Modules/TTS/TTS.py`
+é cliente HTTP do `zonos3-server` (`:1919`), o Supertonic foi removido, os pesos estão em
+`Modules/Models/zonos3/` (via `Models.zip`) e o binário em `Modules/TTS/bin/` (overlay do
+release). O servidor sobe pelo `start.sh` atrás de `AVA_TTS_ENABLED=1`. Números e metodologia
+completos estão em `bench/REPORT.md`.
 
 ## Decisão
 
-Trocar o engine do `Modules/TTS.py` de **Supertonic** (ONNX, 10 vozes fixas) para
+Trocar o engine do `Modules/TTS/TTS.py` de **Supertonic** (ONNX, 10 vozes fixas) para
 **ZONOS3-Mini** (Zyphra, Apache 2.0, GGUF/ggml, Vulkan na iGPU Vega).
 
 | Métrica (8 frases pt-BR, 69 s de áudio) | Supertonic (atual) | OmniVoice | ZONOS3-Mini |
@@ -28,48 +30,43 @@ steering), streaming real e roda na máquina atual (Ryzen 5 5600G, iGPU Vega via
 15 GB RAM). O OmniVoice é 8x mais lento (RTF 2,28) e não tem streaming; o Supertonic não
 tem controle de voz nem clonagem.
 
-## O que já está pronto em `bench/`
+## O que está versionado em `Modules/TTS/`
 
-- `bench/zonos3/repo/` — clone do repo `Zyphra/ZONOS3-Mini` (submódulos ggml e zyphra-textnorm)
-- `bench/zonos3/repo/servers/ggml/build/zonos3-server` — binário compilado (34 MB, Vulkan + CPU)
-- `bench/zonos3/gguf/` — pesos (1,16 GB, ignorados pelo git por `*.gguf`):
-  `backbone-ptq.gguf` (663 MB), `zac-keep2.gguf` (452 MB), `spk-encoder.gguf` (45 MB),
-  `steer.gguf` (0,2 MB), `voices/Portuguese/` (Leonor e Thiago: wav + embedding + codes)
-- `bench/bench_zonos3_server.py` — runner do benchmark (RTF por frase)
-- `bench/bench_asr.py` — WER via faster-whisper (`.venv-asr/`)
-- `bench/vulkan-sdk/` — headers Vulkan + `glslc` + SPIRV-Headers extraídos de `.deb` (sem sudo)
-- `bench/out/zonos3/` — WAVs e `metrics.json` do benchmark
+- `TTS.py` — a API pública (:3004), cliente HTTP do `zonos3-server`.
+- `NOTES.md` — este arquivo.
+- `bench/REPORT.md` — benchmark completo (Supertonic vs OmniVoice vs ZONOS3-Mini).
+- `bench/corpus.json` — 8 frases pt-BR usadas no benchmark.
+- `bench/bench_zonos3_server.py` — runner do benchmark (RTF por frase).
+- `bench/bench_asr.py` — WER via faster-whisper.
+- `bench/zonos3/dl.sh` — baixa os pesos do ZONOS3-Mini do Hugging Face.
+
+Fora do git (ignorados por `.gitignore`): `bin/` (binário + libs ggml, overlay do release),
+`voices.json` (vozes clonadas), `bench/zonos3/gguf/` (pesos), `bench/out/`, `.venv-asr/`,
+`bench/zonos3/repo/` (clone do repo para recompilar) e `bench/vulkan-sdk/`.
 
 ### Como subir o servidor (testado)
 
 ```bash
-cd Modules/TTS/bench/zonos3
-./repo/servers/ggml/build/zonos3-server gguf/backbone-ptq.gguf \
-  --tts-default-voices-dir gguf/voices --port 1919 --gpu
+cd Modules/TTS/bin
+LD_LIBRARY_PATH=$PWD ./zonos3-server /app/Modules/Models/zonos3/backbone-ptq.gguf \
+  --tts-default-voices-dir /app/Modules/Models/zonos3/voices \
+  --spk-encoder /app/Modules/Models/zonos3/spk-encoder.gguf --port 1919 --gpu
 ```
 
 - `--gpu` usa Vulkan na iGPU (log: `zonos3: backend = Vulkan0 | AMD Radeon Graphics (RADV RENOIR)`);
   `--cpu` força CPU. Sem flag, o default é CPU fora do Apple Silicon.
 - Startup ~6 s (warmup do backbone 1,9 s + decoder). Escuta em `127.0.0.1:1919`.
 - O decoder `zac-keep2.gguf` é achado ao lado do backbone; `spk-encoder.gguf` e `steer.gguf` idem.
+- No fluxo normal quem sobe é o `start.sh` (gate `AVA_TTS_ENABLED=1`).
 
 ### Como recompilar (se precisar)
 
-```bash
-cd Modules/TTS/bench/zonos3/repo/servers/ggml
-SDK="$PWD/../../../../vulkan-sdk"
-cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON \
-  -DVulkan_GLSLC_EXECUTABLE="$SDK/glslc-wrapper.sh" \
-  -DVulkan_INCLUDE_DIR="$SDK/root/usr/include" \
-  -DVulkan_LIBRARY="$SDK/root/usr/lib/x86_64-linux-gnu/libvulkan.so" \
-  -DSPIRV-Headers_DIR="$SDK/root/usr/share/cmake/SPIRV-Headers"
-cmake --build build -j12
-```
-
-Requer Rust (cargo 1.99.1 usado) para o normalizador `zyphra-textnorm`, cmake 3.31 e o SDK
-Vulkan local. O `glslc-wrapper.sh` exporta `LD_LIBRARY_PATH` para achar `libshaderc.so.1`.
-Sem sudo: os `.deb` (`libvulkan-dev glslc spirv-headers spirv-tools libshaderc1`) foram
-extraídos com `dpkg-deb -x` em `bench/vulkan-sdk/root`.
+O repo `Zyphra/ZONOS3-Mini` e o SDK Vulkan local não ficam no git; clone/baixe de novo
+(`git clone --recursive https://github.com/Zyphra/ZONOS3-Mini`) e compile com
+`-DGGML_VULKAN=ON` apontando `Vulkan_GLSLC_EXECUTABLE`/`Vulkan_INCLUDE_DIR`/`Vulkan_LIBRARY`/
+`SPIRV-Headers_DIR` para o SDK. Requer Rust (cargo 1.99.1 usado) para o normalizador
+`zyphra-textnorm` e cmake 3.31. O binário resultante vai para `Modules/TTS/bin/` junto com
+`libggml*.so*` e `libggml-vulkan.so*` (RUNPATH `$ORIGIN`).
 
 ## API do zonos3-server (contrato verificado)
 
@@ -116,7 +113,7 @@ extraídos com `dpkg-deb -x` em `bench/vulkan-sdk/root`.
 8. **O servidor não tem rota de cancelamento** — para `/cancel` do `TTS.py`, descartar a resposta
    no cliente (fechar a conexão) e limpar a fila, como já é feito com o pool atual.
 
-## Plano de integração no `Modules/TTS.py`
+## Plano de integração no `Modules/TTS/TTS.py`
 
 O `TTS.py` é FastAPI em `:3004` com: `normalizar_texto` → `split_chunks` → `TTSPool` (workers
 Supertonic) → `HeapPlayer` (miniaudio) / `/synthesize` (WAV/PCM base64 para o orchestrator) /
@@ -181,11 +178,51 @@ Supertonic) → `HeapPlayer` (miniaudio) / `/synthesize` (WAV/PCM base64 para o 
     pré-compilados por plataforma (`Modules/transcribe/windows/`); seguir o mesmo se for suportar
     Windows.
 
+## Configuração de geração com melhor qualidade (medido em 2026-12-14)
+
+**Voz e prosódia — usar este preset.** É o que deu o menor WER no corpus de 8 frases pt-BR
+(faster-whisper small) e corrige o timbre "robótico" (f0 p10–p90 de ~45 Hz para ~110 Hz,
+perto dos ~91 Hz da voz de referência):
+
+```json
+{
+  "language": "pt_br",
+  "speaker_embedding_id": "default_e11f53895cad62fa",
+  "speaker_mode": "embedding",
+  "controls": {
+    "expressive.expressive": 2.0,
+    "delivery.conversational": 2.0,
+    "pitch.pitch_range": 1.5
+  }
+}
+```
+
+- WER **2,1 %** (baseline sem controls: 6,3 %); RTF médio **0,26**, máx **0,31** — custo zero
+  em relação ao baseline. (Referência: Supertonic 9,19 %, OmniVoice 2,12 %.)
+- `pitch.pitch_range` (e `texture.*`, `pitch.*`) **exigem** `speaker_mode: "embedding"` —
+  com `reference` o servidor devolve 400 ("move the speaker embedding and need
+  speaker_mode=embedding").
+- `controls` só existem porque `steer.gguf` está ao lado do backbone (o servidor acha sozinho).
+- Streaming: usar o padrão (`stream_decode: "prefix"`), primeiro chunk ~0,25 s.
+  `stream_codebooks: 1` + `stream_codebooks_scope: "all"` antecipa para ~0,18 s sem custo.
+
+### O que foi testado e NÃO deve ser usado
+
+- **Combo de amostragem `temperature: 1.0, top_p: 0.95, topk: 0, repetition_penalty: 1.3`**:
+  degrada a fala. `repetition_penalty: 1.3` (o default do modelo é 2.4) tira a trava de
+  repetição e a geração entra em loop (WER 93 % em "Olá, tudo bem?", 8,7 s de áudio para 1,2 s).
+  Com `repetition_penalty: 1.8` ainda deu WER 22,5 % (artefatos como "LookyTube no Pang!").
+  Valores 1.5–2.4 sozinhos dão WER 0–2 %, mas o combo inteiro não traz benefício.
+- `speaker_cfg_scale: 1.5`: dobra a passada do backbone, sem ganho de prosódia.
+- `speaker_mode: "reference"`: mais plano (f0 p10–p90 ~64 Hz) que o embedding.
+- Decoder grande `zac.gguf` / `full_mr` (2,2 GB): decode sozinho dá RTF 1,55 no Vulkan
+  (estoura o orçamento de 1,5x); além disso carregava corrompido (dois `curl -C -` concorrentes)
+  e devolvia NaN — o arquivo foi apagado.
+
 ## Referências
 
 - `bench/REPORT.md` — benchmark completo (Supertonic vs OmniVoice vs ZONOS3-Mini)
-- `bench/zonos3/repo/servers/ggml/README.md` — flags do CLI/servidor, API, build
-- `bench/zonos3/repo/servers/api/openapi.yaml` — contrato HTTP completo
-- `bench/zonos3/repo/model/src/zonos3/registries/languages.json` — códigos de idioma (`pt_br`)
-- `bench/zonos3/repo/model/src/zonos3/registries/generation.json` — defaults de geração
-- `bench/zonos3/repo/README.md` — visão geral do projeto
+- Repo `Zyphra/ZONOS3-Mini` (não versionado): `servers/ggml/README.md` (flags do CLI/servidor,
+  API, build), `servers/api/openapi.yaml` (contrato HTTP completo),
+  `model/src/zonos3/registries/languages.json` (códigos de idioma, `pt_br`) e
+  `generation.json` (defaults de geração).

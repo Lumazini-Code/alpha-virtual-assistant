@@ -32,7 +32,7 @@ Serviços (ordem de boot importa: memory fala com onnx no startup):
                         ._start_merged_services — gates AVA_MERGED_SERVICES
                         e AVA_GRAPH_UI, mesmos contratos do modo standalone)
 
-TTS (:3004) e Vision (:4002) NÃO entram: nativos pesados (Supertonic/ORT)
+TTS (:3004) e Vision (:4002) NÃO entram: nativos pesados (zonos3-server/ORT)
 — segfault neles derrubaria o processo único inteiro. Seguem como processos
 standalone no start.sh, atrás dos mesmos gates (AVA_TTS_ENABLED,
 VISION_OBJECTS_ENABLED).
@@ -81,7 +81,6 @@ for _p in (_APP, os.path.join(_APP, "Modules"),
 
 # ── defaults de runtime que o start.sh exportava ─────────────────────────────
 os.environ.setdefault("MALLOC_ARENA_MAX", "2")
-os.environ.setdefault("SUPERTONIC_INTRA_OP_THREADS", "2")
 os.environ.setdefault("OMP_NUM_THREADS", "4")
 # Canal p/ os módulos saberem que estão no processo único (onnxManager:
 # _fatal_exit levanta SystemExit + flag em vez de os._exit; orchestrator:

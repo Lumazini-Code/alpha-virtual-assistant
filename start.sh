@@ -29,11 +29,8 @@ export ALPHA_ENABLE_GIT=0
 # ── Otimização de memória/CPU (onnxManager, TTS, vision) ──────────────────────
 # MALLOC_ARENA_MAX=2 — glibc aloca 1 arena heap por thread; serviços ONNX têm
 #   dezenas de threads e isso inflava o RSS (regiões anônimas fantasma).
-# SUPERTONIC_INTRA_OP_THREADS=2 — o default do ORT usa TODOS os cores por
-#   sessão; com workers + warmup isso causava spike de CPU no boot.
 # OMP_NUM_THREADS — teto de segurança para libs que consultam OpenMP.
 export MALLOC_ARENA_MAX=2
-export SUPERTONIC_INTRA_OP_THREADS=2
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}
 
 # cwd fixo do Memory Server — isolado do resto do script (nenhum outro `cd`
@@ -51,17 +48,16 @@ _cleanup() {
 trap _cleanup SIGTERM SIGINT
 
 # ── TTS é opt-in (AVA_TTS_ENABLED, default 0) ────────────────────────────────
-# O Supertonic carrega ~470MB de pesos+arena por worker na RAM. Com a flag em
-# 0 (default), o TTS.py não sobe e o pre-download é pulado — economia de
+# O engine é o zonos3-server (binário ggml/Vulkan, ~460MB RSS) + o TTS.py como
+# cliente HTTP. Com a flag em 0 (default), nenhum dos dois sobe — economia de
 # ~500MB. Quem usa fala liga AVA_TTS_ENABLED=1 no Modules/.env.
+# Pesos em Modules/Models/zonos3/ (vêm no Models.zip); binário em
+# Modules/TTS/bin/ (overlay do release, como o transcribe).
+ZONOS3_DIR="/app/Modules/TTS/bin"
+ZONOS3_MODELS="/app/Modules/Models/zonos3"
+ZONOS3_PORT="${AVA_ZONOS3_PORT:-1919}"
 if [ "${AVA_TTS_ENABLED:-0}" = "1" ]; then
-    # Baixa Supertonic se não estiver em cache
-    python3 -c "
-import os; os.environ['HF_HUB_TIMEOUT'] = '600'
-try:
-    from supertonic import TTS; TTS(auto_download=True); print('✓ Supertonic pronto')
-except Exception as e: print(f'⚠ Supertonic: {e}')
-"
+    export AVA_TTS_ENGINE="${AVA_TTS_ENGINE:-zonos3}"
 else
     echo "  • TTS desligado (AVA_TTS_ENABLED=0) — economia de ~500MB de RAM"
 fi
@@ -141,13 +137,24 @@ if [ "${AVA_MERGED_SERVICES:-1}" = "0" ]; then
 fi
 
 # ── TTS (ver gate AVA_TTS_ENABLED no topo do script) ─────────────────────────
-# O Supertonic carrega ~470MB/worker na RAM — por default (AVA_TTS_ENABLED=0)
-# o serviço não sobe. A forma como ele foi projetado (agente totalmente
-# autônomo, com fala constante) ainda não é suportada; quem usa fala liga a
-# flag no Modules/.env.
+# O engine é o zonos3-server (binário ggml/Vulkan, ~460MB RSS) + o TTS.py como
+# cliente HTTP. Por default (AVA_TTS_ENABLED=0) nenhum dos dois sobe; quem usa
+# fala liga a flag no Modules/.env.
 if [ "${AVA_TTS_ENABLED:-0}" = "1" ]; then
+    if [ -x "$ZONOS3_DIR/zonos3-server" ] && [ -f "$ZONOS3_MODELS/backbone-ptq.gguf" ]; then
+        echo "  • ZONOS3 server (Vulkan/CPU)..."
+        # --gpu escolhe GPU/IGPU e cai para CPU sozinho se não houver Vulkan.
+        restart_on_fail "ZONOS3" "cd '$ZONOS3_DIR' && LD_LIBRARY_PATH='$ZONOS3_DIR' ./zonos3-server '$ZONOS3_MODELS/backbone-ptq.gguf' --tts-default-voices-dir '$ZONOS3_MODELS/voices' --spk-encoder '$ZONOS3_MODELS/spk-encoder.gguf' --port $ZONOS3_PORT --gpu" &
+        # Espera o /v2/health (startup ~6s) antes de o TTS.py começar a sintetizar.
+        for _ in $(seq 1 30); do
+            python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$ZONOS3_PORT/v2/health', timeout=2)" 2>/dev/null && break
+            sleep 1
+        done
+    else
+        echo "  ⚠ ZONOS3: binário ou pesos ausentes ($ZONOS3_DIR/zonos3-server, $ZONOS3_MODELS/backbone-ptq.gguf)"
+    fi
     echo "  • TTS API..."
-    restart_on_fail "TTS" "python3 TTS.py" &
+    restart_on_fail "TTS" "cd /app/Modules/TTS && python3 TTS.py" &
 fi
 
 # ── Vision (gate VISION_OBJECTS_ENABLED, default 0) ──────────────────────────

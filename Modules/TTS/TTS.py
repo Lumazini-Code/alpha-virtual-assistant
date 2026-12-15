@@ -1,4 +1,4 @@
-# Alpha AI (AVA) — TTS API — Supertonic + Arquitetura Piper Battle-Tested
+# Alpha AI (AVA) — TTS API — ZONOS3-Mini + Arquitetura Piper Battle-Tested
 # Copyright (C) 2026  Felipe lumazini
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU Affero General Public License as
@@ -13,21 +13,26 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
-AVA TTS API — Supertonic + Arquitetura Piper Battle-Tested
+AVA TTS API — ZONOS3-Mini + Arquitetura Piper Battle-Tested
 ===========================================================
-Engine   : Supertonic (mantido do módulo novo)
+Engine   : ZONOS3-Mini (zonos3-server, binário ggml/Vulkan em :1919) via HTTP
 Playback : miniaudio 40ms, heap ordenado por seq_idx (do módulo Piper)
-Pipeline : FastAPI REST + worker pool + fila de texto + heap de áudio
+Pipeline : FastAPI REST + cliente HTTP + fila de texto + heap de áudio
 
 Endpoints:
   POST /speak   — sintetiza texto e toca (blocking por sentença)
   POST /stream  — divide em chunks, sintetiza em paralelo, toca em ordem
+  POST /synthesize — devolve o áudio (WAV/PCM base64) sem tocar
   POST /cancel  — interrompe fala e limpa filas
-  GET  /voices  — lista vozes disponíveis
+  GET  /voices  — lista vozes (default do servidor + clones persistidos)
+  POST /voices/clone — clona voz a partir de um áudio (até 60 s)
+  PATCH/DELETE /voices/{id} — renomeia/ajusta controls ou remove um clone
+  POST /voices/preview — amostra WAV de uma voz
+  GET  /voices/controls — documento de controls do servidor
   GET  /status  — status do servidor
 
 Dependências:
-  pip install fastapi uvicorn supertonic numpy miniaudio pydantic
+  pip install fastapi uvicorn numpy miniaudio pydantic markdown-it-py mdit-py-plugins
 
 Uso:
   uvicorn tts_api:app --host localhost --port 3004 --log-level info
@@ -52,22 +57,51 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import json
+import urllib.error
+import urllib.request
+
 import numpy as np
 import miniaudio
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
-from supertonic import TTS
+
+from markdown_it import MarkdownIt
+from mdit_py_plugins.texmath import texmath_plugin
 
 # ════════════════════════════════════════════════════════════════════════════
 # CONFIGURAÇÃO
 # ════════════════════════════════════════════════════════════════════════════
 
-DEFAULT_VOICE    = "M1"
-DEFAULT_LANG     = "pt"
-SAMPLE_RATE      = 48000
-# 1 worker = 1 cópia do Supertonic (~470MB de pesos+arena). A fila de fala é
-# sequencial de qualquer forma (sentenças em ordem), então workers extras
-# só multiplicam RAM sem ganho perceptível. Antes: 3 → ~1.4GB de RSS.
+# Engine: ZONOS3-Mini via cliente HTTP do zonos3-server (binário ggml/Vulkan
+# residente em :1919). O contrato HTTP do TTS.py é o mesmo de sempre.
+TTS_ENGINE       = "zonos3"
+ZONOS3_URL       = os.getenv("AVA_ZONOS3_URL", "http://127.0.0.1:1919").rstrip("/")
+ZONOS3_TIMEOUT   = float(os.getenv("AVA_ZONOS3_TIMEOUT", "60"))
+ZONOS3_SEED      = int(os.getenv("AVA_ZONOS3_SEED", "42"))
+# Preset medido no benchmark (WER 2,1 % em pt-BR, RTF ~0,26). pitch.* exige
+# speaker_mode=embedding; com reference o servidor devolve 400.
+ZONOS3_CONTROLS  = {
+    "expressive.expressive": 2.0,
+    "delivery.conversational": 2.0,
+    "pitch.pitch_range": 1.5,
+}
+ZONOS3_DEFAULT_VOICE = "default_e11f53895cad62fa"   # Leonor pt F 1
+# Sessão fixa do TTS.py no zonos3-server: vozes clonadas são registradas nela
+# (POST /v2/speakers) e resolvidas por X-TTS-Session-ID em toda requisição.
+ZONOS3_SESSION   = os.getenv("AVA_ZONOS3_SESSION", "ava")
+# Registro persistente das vozes clonadas (embedding + controls por voz).
+VOICES_FILE      = Path(os.getenv(
+    "AVA_TTS_VOICES_FILE",
+    str(Path(__file__).resolve().parent / "voices.json"),
+))
+
+DEFAULT_VOICE    = ZONOS3_DEFAULT_VOICE
+DEFAULT_LANG     = "pt_br"
+# O ZONOS3 gera 44100 (o header 48000 anterior era bug: áudio ~8,8 % rápido).
+SAMPLE_RATE      = 44100
+# 1 worker = 1 cliente HTTP (o servidor já faz batching interno). A fila de
+# fala é sequencial de qualquer forma (sentenças em ordem).
 NUM_WORKERS      = max(1, int(os.getenv("TTS_NUM_WORKERS", "1")))
 WORKER_TIMEOUT   = 30.0
 
@@ -78,8 +112,6 @@ SKIP_TIMEOUT_MS  = 5000     # ms máximos esperando chunk atrasado antes de pula
 # Chunking para /stream
 MIN_PALAVRAS     = 4        # mínimo de palavras por chunk
 
-AVAILABLE_VOICES = ["M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"]
-
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] [TTS] %(message)s")
 log = logging.getLogger("ava.tts")
@@ -88,39 +120,14 @@ log = logging.getLogger("ava.tts")
 # NORMALIZAÇÃO DE TEXTO PT-BR (portado do módulo Piper)
 # ════════════════════════════════════════════════════════════════════════════
 
-_RE_MD_CODE_BLOCK  = re.compile(r"```[\s\S]*?```")
-_RE_MD_CODE_INLIN  = re.compile(r"`([^`\n]+)`")
-_RE_MD_BOLD3       = re.compile(r"\*{3}(.+?)\*{3}", re.DOTALL)
-_RE_MD_UNDER3      = re.compile(r"_{3}(.+?)_{3}",     re.DOTALL)
-_RE_MD_BOLD        = re.compile(r"\*{2}(.+?)\*{2}", re.DOTALL)
-_RE_MD_UNDER2      = re.compile(r"_{2}(.+?)_{2}",     re.DOTALL)
-_RE_MD_ITALIC_S    = re.compile(r"\*(.+?)\*",       re.DOTALL)
-_RE_MD_ITALIC_U    = re.compile(r"_(.+?)_",           re.DOTALL)
-_RE_MD_HEADER      = re.compile(r"^\s*#{1,6}\s+",   re.MULTILINE)
-_RE_MD_HR          = re.compile(r"^\s*[-*_]{3,}\s*$", re.MULTILINE)
-_RE_MD_BLOCKQUOTE  = re.compile(r"^\s*>+\s?",       re.MULTILINE)
-_RE_MD_TABLE_SEP   = re.compile(r"^\s*\|[\s\-:|]+\|\s*$", re.MULTILINE)
-_RE_MD_TABLE_ROW   = re.compile(r"^\s*\|(.+)\|\s*$", re.MULTILINE)
-_RE_MD_IMAGE       = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
-_RE_MD_LINK        = re.compile(r"\[([^\]]+)\]\([^)]*\)")
-_RE_MD_LIST_UL     = re.compile(r"^\s*[-*+]\s+",    re.MULTILINE)
-_RE_MD_LIST_OL     = re.compile(r"^\s*\d+[.)]\s+", re.MULTILINE)
-_RE_MD_STRIKE      = re.compile(r"~~(.+?)~~")
-_RE_MD_ESCAPE      = re.compile(r"\\([*_#\[\]()!`>~|])")
-_RE_HTML_BR        = re.compile(r"<br\s*/?>", re.IGNORECASE)
-_RE_HTML_INLINE    = re.compile(
-    r"<(b|strong|em|i|u|s|del|ins|mark|small|sub|sup)>(.+?)</\1>",
-    re.IGNORECASE | re.DOTALL,
-)
-_RE_HTML_TAG       = re.compile(r"<[^>]+>")
 _RE_DIMENSAO       = re.compile(r"(\d+)[xX×](\d+)")
 _RE_MULTI_EXCL     = re.compile(r"[!]{2,}")
 _RE_MULTI_QUEST    = re.compile(r"[?]{2,}")
 _RE_ESPACO_MULTI   = re.compile(r" {2,}")
-_RE_CHARS_ILEGAIS  = re.compile(r"[<>|\\^~@#]")
+# @ e # ficam: fazem parte de e-mail e de "C#" (o markdown-it já tratou os
+# marcadores de título); remover os dois corrompia os dois casos.
+_RE_CHARS_ILEGAIS  = re.compile(r"[<>|\\^~]")
 _RE_RETICENCIAS    = re.compile(r"\.{2,}")
-_RE_LATEX_BLOCK    = re.compile(r'\$\$(.+?)\$\$', re.DOTALL)
-_RE_LATEX_INLINE   = re.compile(r'\$([^$\n]+?)\$')
 _RE_LATEX_CMD_BARE = re.compile(
     r'\\(?:frac|sqrt|sum|prod|int|lim|infty?|alpha|beta|gamma|delta|theta|lambda|mu|'
     r'pi|sigma|omega|sin|cos|tan|log|ln|exp|partial|nabla|forall|exists|in|notin|'
@@ -141,7 +148,6 @@ _RE_SPLIT_SENTENCA = re.compile(
     r'(?!\.)'
     r'\s+'
 )
-_RE_SPLIT_SUBPARTE = re.compile(r'(?<=[,;:])\s+')
 
 
 def _latex_para_fala(expr: str) -> str:
@@ -174,21 +180,67 @@ def _tem_bloco_aberto(texto: str) -> bool:
     return texto.count("```") % 2 != 0
 
 
+# ── Limpeza de Markdown/HTML/LaTeX via markdown-it-py + texmath ──────────────
+# O parser CommonMark/GFM evita os erros do regex: R$ 10,00 e US$ 5 (o $...$ do
+# LaTeX engolia o R$), a < b e c > d (o <...> do HTML comia o meio), snake_case,
+# C#, email@x.com e tabelas colando células. Custo ~0,43 ms por chunk.
+
+_MD = MarkdownIt("gfm-like").use(texmath_plugin)
+
+_MD_CLOSE_NEWLINE = {
+    "paragraph_close", "heading_close", "list_item_close", "tr_close",
+    "blockquote_close", "table_close", "thead_close", "tbody_close",
+}
+_MD_CELL_OPEN = {"td_open", "th_open"}
+_RE_HTML_BR_ONLY = re.compile(r"<br\s*/?>", re.IGNORECASE)
+
+
+def _md_para_texto(texto: str) -> str:
+    """Percorre os tokens do markdown-it e devolve só o que deve ser falado."""
+    out: list[str] = []
+    for tok in _MD.parse(texto):
+        t = tok.type
+        if t in ("fence", "code_block", "html_block"):
+            continue  # código e bloco HTML não se falam
+        if t == "math_block":
+            out.append(_latex_para_fala(tok.content))
+            out.append("\n")
+            continue
+        if t == "inline":
+            for c in (tok.children or []):
+                ct = c.type
+                if ct in ("text", "code_inline"):
+                    out.append(c.content)
+                elif ct == "math_inline":
+                    out.append(_latex_para_fala(c.content))
+                elif ct == "html_inline":
+                    if _RE_HTML_BR_ONLY.fullmatch(c.content.strip()):
+                        out.append(" ")
+                elif ct in ("softbreak", "hardbreak"):
+                    out.append(" ")
+                elif ct in _MD_CELL_OPEN:
+                    out.append(" ")
+                elif ct in _MD_CLOSE_NEWLINE:
+                    out.append("\n")
+                # strong_open/em_open/s_open/link_open/... : marcação ignorada
+            continue
+        if t in _MD_CELL_OPEN:
+            out.append(" ")
+        elif t in _MD_CLOSE_NEWLINE:
+            out.append("\n")
+    return "".join(out)
+
+
 def normalizar_texto(texto: str) -> str:
     """Limpa Markdown, LaTeX, HTML e normaliza PT-BR para síntese de voz."""
     if not texto:
         return ""
 
-    # Fecha ``` incompleto antes de qualquer regex (flush no meio de bloco)
+    # Fecha ``` incompleto antes do parse (flush no meio de bloco)
     if _tem_bloco_aberto(texto):
         texto += "```"
 
-    texto = _RE_MD_CODE_BLOCK.sub("", texto)
-    texto = _RE_MD_CODE_INLIN.sub(r"\1", texto)
-
-    # LaTeX delimitado
-    texto = _RE_LATEX_BLOCK.sub(lambda m: _latex_para_fala(m.group(1)), texto)
-    texto = _RE_LATEX_INLINE.sub(lambda m: _latex_para_fala(m.group(1)), texto)
+    texto = _md_para_texto(texto)
 
     # LaTeX bare (sem $) — converte linha inteira se detectar comando
     def _converter_linha_latex(linha: str) -> str:
@@ -196,29 +248,6 @@ def normalizar_texto(texto: str) -> str:
 
     texto = "\n".join(_converter_linha_latex(l) for l in texto.split("\n"))
 
-    texto = _RE_MD_ESCAPE.sub(r"\1", texto)
-    texto = _RE_HTML_BR.sub(" ", texto)
-    texto = _RE_HTML_INLINE.sub(r"\2", texto)
-    texto = _RE_HTML_TAG.sub("", texto)
-    texto = _RE_MD_HEADER.sub("", texto)
-    texto = _RE_MD_HR.sub("", texto)
-    texto = _RE_MD_BLOCKQUOTE.sub("", texto)
-    texto = _RE_MD_TABLE_SEP.sub("", texto)
-    texto = _RE_MD_TABLE_ROW.sub(
-        lambda m: "  ".join(c.strip() for c in m.group(1).split("|") if c.strip()),
-        texto,
-    )
-    texto = _RE_MD_IMAGE.sub(r"\1", texto)
-    texto = _RE_MD_LINK.sub(r"\1", texto)
-    texto = _RE_MD_STRIKE.sub(r"\1", texto)
-    texto = _RE_MD_BOLD3.sub(r"\1",    texto)
-    texto = _RE_MD_UNDER3.sub(r"\1",   texto)
-    texto = _RE_MD_BOLD.sub(r"\1",     texto)
-    texto = _RE_MD_UNDER2.sub(r"\1",   texto)
-    texto = _RE_MD_ITALIC_S.sub(r"\1", texto)
-    texto = _RE_MD_ITALIC_U.sub(r"\1", texto)
-    texto = _RE_MD_LIST_UL.sub("", texto)
-    texto = _RE_MD_LIST_OL.sub("", texto)
     texto = texto.replace("\r\n", " ").replace("\n", " ").replace("\t", " ")
     texto = texto.replace("R$",     "reais ")
     texto = texto.replace("US$",    "dolares ")
@@ -506,54 +535,307 @@ class HeapPlayer:
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# WORKER TTS (Supertonic)
+# WORKER TTS (ZONOS3)
 # ════════════════════════════════════════════════════════════════════════════
+
+# ════════════════════════════════════════════════════════════════════════════
+# CLIENTE ZONOS3 (engine HTTP — zonos3-server em :1919)
+# ════════════════════════════════════════════════════════════════════════════
+
+# Vozes legadas (M1..F5) → voz padrão do ZONOS3 (alias de compatibilidade:
+# o WebUI e o orchestrator ainda mandam "M1" por default).
+_ZONOS3_LEGACY_VOICES = {"M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"}
+
+# delivery.tempo: dose 1.0 → duração ×0,779 (tabela de /v2/controls). Inverter
+# para que speed=2.0 (2× mais rápido) vire a dose correspondente.
+_ZONOS3_TEMPO_AT_DOSE1 = 0.779
+
+
+def _zonos3_lang(lang: str) -> str:
+    """Normaliza o código de idioma para o que o servidor espera (pt_br/en_us)."""
+    l = (lang or "").strip().lower()
+    if l in ("pt", "pt-br", "pt_br", "portuguese"):
+        return "pt_br"
+    if l in ("en", "en-us", "en_us", "english"):
+        return "en_us"
+    return l or "pt_br"
+
+
+def _zonos3_tempo_dose(speed: float) -> float:
+    """Converte o fator de velocidade do TTS.py numa dose de delivery.tempo."""
+    if speed <= 0 or abs(speed - 1.0) < 1e-3:
+        return 0.0
+    import math
+    dose = math.log(1.0 / speed) / math.log(_ZONOS3_TEMPO_AT_DOSE1)
+    return max(-4.0, min(4.0, dose))
+
+
+class Zonos3Client:
+    """Cliente HTTP do zonos3-server. Sem modelo no processo Python."""
+
+    def __init__(self, url: str = ZONOS3_URL, timeout: float = ZONOS3_TIMEOUT,
+                 session: str = ZONOS3_SESSION):
+        self.url     = url.rstrip("/")
+        self.timeout = timeout
+        self.session = session
+
+    def _request(self, method: str, path: str, payload: dict | None = None,
+                 timeout: float | None = None, session: str | None = None) -> bytes:
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        sess = self.session if session is None else session
+        if sess:
+            headers["X-TTS-Session-ID"] = sess
+        req = urllib.request.Request(self.url + path, data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace")[:500]
+            raise RuntimeError(f"zonos3 {e.code}: {body}") from e
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"zonos3 inacessível em {self.url}: {e.reason}") from e
+
+    def health(self) -> bool:
+        try:
+            self._request("GET", "/v2/health", timeout=3.0)
+            return True
+        except Exception:
+            return False
+
+    def speakers(self) -> list[dict]:
+        raw = self._request("GET", "/v2/speakers", timeout=5.0)
+        return json.loads(raw).get("speakers", [])
+
+    def controls_doc(self) -> dict:
+        raw = self._request("GET", "/v2/controls", timeout=5.0)
+        return json.loads(raw)
+
+    def register_audio(self, audio_b64: str, label: str, name: str = "voice.wav") -> dict:
+        """POST /v2/speakers com um clipe de áudio (até 60 s)."""
+        raw = self._request("POST", "/v2/speakers", {
+            "label": label,
+            "speaker_audio_base64": audio_b64,
+            "speaker_audio_name": name,
+        }, timeout=180.0)
+        return json.loads(raw)
+
+    def register_embedding(self, embedding_b64: str, label: str,
+                           name: str = "voice.npy") -> dict:
+        """POST /v2/speakers com um embedding .npy (float32 [192])."""
+        raw = self._request("POST", "/v2/speakers", {
+            "label": label,
+            "speaker_embedding_base64": embedding_b64,
+            "speaker_embedding_name": name,
+        }, timeout=60.0)
+        return json.loads(raw)
+
+    def embedding(self, speaker_id: str) -> list[float]:
+        raw = self._request("GET", f"/v2/speakers/{speaker_id}/embedding", timeout=30.0)
+        return json.loads(raw).get("embedding", [])
+
+    def synthesize(self, text: str, voice: str, lang: str, speed: float,
+                   controls: dict | None = None) -> tuple[np.ndarray, float]:
+        """POST /v1/audio/speech (pcm float32 LE mono 44,1 kHz) → (float32, duração)."""
+        if voice in _ZONOS3_LEGACY_VOICES or not voice:
+            voice = ZONOS3_DEFAULT_VOICE
+
+        merged = dict(ZONOS3_CONTROLS)
+        if controls:
+            merged.update(controls)
+        dose = _zonos3_tempo_dose(speed)
+        if dose:
+            merged["delivery.tempo"] = dose
+
+        payload = {
+            "model": "zonos3-mini",
+            "input": text,
+            "voice": voice,
+            "response_format": "pcm",
+            "language": _zonos3_lang(lang),
+            "seed": ZONOS3_SEED,
+            "speaker_mode": "embedding",
+            "controls": merged,
+        }
+        raw = self._request("POST", "/v1/audio/speech", payload)
+        if len(raw) % 4:
+            raise RuntimeError(f"zonos3: PCM float32 com tamanho inválido ({len(raw)} bytes)")
+        wav = np.frombuffer(raw, dtype="<f4").astype(np.float32, copy=True)
+        return wav, float(len(wav) / SAMPLE_RATE)
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# REGISTRO DE VOZES (default do servidor + clones persistidos em voices.json)
+# ════════════════════════════════════════════════════════════════════════════
+
+_voices_lock = threading.Lock()
+_voices_data: dict | None = None          # cache do voices.json
+_server_ids: dict[str, str] = {}          # id local (clone_*) -> id da sessão do servidor
+_zonos3_speakers_cache: tuple[float, list[dict]] = (0.0, [])
+
+
+def _voices_load() -> dict:
+    """Lê voices.json (cria a estrutura vazia se não existir)."""
+    global _voices_data
+    if _voices_data is not None:
+        return _voices_data
+    data = {"version": 1, "voices": {}}
+    try:
+        if VOICES_FILE.exists():
+            data = json.loads(VOICES_FILE.read_text(encoding="utf-8"))
+            data.setdefault("voices", {})
+    except Exception as e:
+        log.warning(f"[VOICES] voices.json ilegível ({VOICES_FILE}): {e}")
+    _voices_data = data
+    return data
+
+
+def _voices_save() -> None:
+    data = _voices_load()
+    try:
+        VOICES_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = VOICES_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(VOICES_FILE)
+    except Exception as e:
+        log.error(f"[VOICES] falha ao gravar {VOICES_FILE}: {e}")
+
+
+def _embedding_to_npy_b64(embedding: list[float]) -> str:
+    """float32 [192] → .npy em base64 (formato que o servidor aceita)."""
+    arr = np.asarray(embedding, dtype=np.float32)
+    buf = io.BytesIO()
+    np.save(buf, arr)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _clone_register_server(voice: dict) -> str:
+    """Registra o embedding de um clone na sessão do servidor e devolve o id."""
+    client = Zonos3Client()
+    sp = client.register_embedding(
+        _embedding_to_npy_b64(voice["embedding"]),
+        voice.get("label") or voice["id"],
+        f"{voice['id']}.npy",
+    )
+    sid = sp["id"]
+    _server_ids[voice["id"]] = sid
+    return sid
+
+
+def _clone_ensure_registered(voice_id: str) -> str | None:
+    """Garante que o clone está na sessão do servidor (re-registra após restart)."""
+    if voice_id in _server_ids:
+        return _server_ids[voice_id]
+    data = _voices_load()
+    voice = data["voices"].get(voice_id)
+    if not voice or not voice.get("embedding"):
+        return None
+    try:
+        return _clone_register_server(voice)
+    except Exception as e:
+        log.warning(f"[VOICES] clone {voice_id} não registrou no servidor: {e}")
+        return None
+
+
+def _resolve_voice(voice: str) -> str:
+    """Traduz o id local (clone_*) para o id da sessão do servidor."""
+    if not voice or voice in _ZONOS3_LEGACY_VOICES:
+        return ZONOS3_DEFAULT_VOICE
+    if voice in _server_ids:
+        return _server_ids[voice]
+    sid = _clone_ensure_registered(voice)
+    return sid or voice
+
+
+def _voice_controls(voice: str) -> dict:
+    """Controls efetivos da voz: preset padrão + ajustes salvos do clone."""
+    data = _voices_load()
+    v = data["voices"].get(voice)
+    if not v:
+        return {}
+    return dict(v.get("controls") or {})
+
+
+def _zonos3_speakers() -> list[dict]:
+    """Lista de speakers do servidor (cache 60 s)."""
+    global _zonos3_speakers_cache
+    ts, sps = _zonos3_speakers_cache
+    if sps and (time.monotonic() - ts) < 60.0:
+        return sps
+    try:
+        sps = Zonos3Client().speakers()
+        if sps:
+            _zonos3_speakers_cache = (time.monotonic(), sps)
+            return sps
+    except Exception as e:
+        log.warning(f"[VOICES] zonos3 /v2/speakers falhou: {e}")
+    return sps
+
+
+def _voice_items() -> list[dict]:
+    """Vozes disponíveis para a UI: default do servidor + clones persistidos."""
+    items: list[dict] = []
+    for sp in _zonos3_speakers():
+        if sp.get("scope") != "default":
+            continue
+        items.append({
+            "id": sp["id"],
+            "label": sp.get("label") or sp["id"],
+            "source": "default",
+            "controls": {},
+        })
+    data = _voices_load()
+    for vid, v in data["voices"].items():
+        items.append({
+            "id": vid,
+            "label": v.get("label") or vid,
+            "source": "clone",
+            "controls": dict(v.get("controls") or {}),
+            "created_at": v.get("created_at"),
+        })
+    return items
+
+
+def _voice_list() -> list[str]:
+    """Ids válidos: default do servidor + clones persistidos."""
+    ids = [it["id"] for it in _voice_items()]
+    return ids or [DEFAULT_VOICE]
+
+
+def _voice_ok(voice: str) -> bool:
+    # Alias legado (M1..F5) é resolvido para a voz padrão no cliente.
+    return voice in _ZONOS3_LEGACY_VOICES or voice in _voice_list()
+
 
 class TTSWorker(threading.Thread):
     """
-    Worker dedicado com instância própria do modelo Supertonic.
-    Recebe (task_id, seq_idx, text, voice, lang, speed, event, holder) da task_queue.
+    Worker dedicado: cliente HTTP do zonos3-server. Recebe (task_id, seq_idx,
+    text, voice, lang, speed, event, holder) da task_queue.
     """
 
     def __init__(self, worker_id: int, task_queue: queue.Queue):
         super().__init__(daemon=True, name=f"tts-worker-{worker_id}")
         self.worker_id  = worker_id
         self._task_q    = task_queue
-        self._tts: TTS  = None
-        self._vc_cache: dict[str, object] = {}
+        self._zonos3: Zonos3Client | None = None
 
     def _load(self):
-        log.info(f"[W{self.worker_id}] Carregando Supertonic...")
-        self._tts = TTS(auto_download=True)
-
-    def _style(self, voice: str) -> object:
-        if voice not in self._vc_cache:
-            self._vc_cache[voice] = self._tts.get_voice_style(voice_name=voice)
-        return self._vc_cache[voice]
+        self._zonos3 = Zonos3Client()
+        if not self._zonos3.health():
+            log.warning(f"[W{self.worker_id}] zonos3-server não respondeu em {ZONOS3_URL} — "
+                        "sínteses vão falhar até o servidor subir")
+        else:
+            log.info(f"[W{self.worker_id}] Cliente ZONOS3 pronto ({ZONOS3_URL})")
 
     def _synth(self, text: str, voice: str, lang: str, speed: float) -> tuple[np.ndarray, float]:
-        style  = self._style(voice)
-        kwargs = {"text": text, "voice_style": style, "lang": lang}
-        if speed != 1.0:
-            kwargs["speed"] = speed
-
-        wav, duration = self._tts.synthesize(**kwargs)
-
-        if hasattr(wav, "cpu"):
-            wav = wav.cpu().numpy()
-        wav = np.asarray(wav, dtype=np.float32).squeeze()
-
-        if hasattr(duration, "cpu"):
-            duration = duration.cpu().numpy()
-        dur_arr  = np.asarray(duration).reshape(-1)
-        duration = float(dur_arr[0]) if len(dur_arr) > 0 else float(len(wav) / SAMPLE_RATE)
-
-        return wav, duration
+        return self._zonos3.synthesize(
+            text, _resolve_voice(voice), lang, speed, controls=_voice_controls(voice)
+        )
 
     def run(self):
         self._load()
 
-        # Pre-warm: elimina ~300-500ms de lag ORT na 1ª síntese real
+        # Pre-warm: aquece o servidor e valida o caminho HTTP no start
         try:
             self._synth(".", DEFAULT_VOICE, DEFAULT_LANG, 1.0)
             log.info(f"[W{self.worker_id}] Pronto (pré-aquecido)")
@@ -591,7 +873,7 @@ class TTSWorker(threading.Thread):
 # ════════════════════════════════════════════════════════════════════════════
 
 class TTSPool:
-    """Pool de workers Supertonic com fila compartilhada."""
+    """Pool de workers (clientes HTTP do zonos3-server) com fila compartilhada."""
 
     def __init__(self, num_workers: int = NUM_WORKERS):
         self._q:        queue.Queue  = queue.Queue()
@@ -708,9 +990,31 @@ class StreamResponse(BaseModel):
     total_duration_s: float
     latency_ms:       float
 
+class VoiceItem(BaseModel):
+    id:       str
+    label:    str
+    source:   str = "default"          # default | clone
+    controls: dict = {}
+    created_at: float | None = None
+
 class VoicesResponse(BaseModel):
     voices:  list[str]
     default: str
+    items:   list[VoiceItem] = []
+    controls_default: dict = {}
+
+class CloneVoiceRequest(BaseModel):
+    label:      str
+    audio_b64:  str
+    audio_name: str = "voice.wav"
+
+class VoicePatchRequest(BaseModel):
+    label:    str | None = None
+    controls: dict | None = None      # {} ou null = volta ao preset padrão
+
+class VoicePreviewRequest(BaseModel):
+    voice: str = DEFAULT_VOICE
+    text:  str = "Olá! Esta é uma amostra da minha voz."
 
 
 def _malloc_trim_watchdog(interval_s: float = 60.0) -> None:
@@ -766,6 +1070,11 @@ async def lifespan(app: FastAPI):
 # APP
 # ════════════════════════════════════════════════════════════════════════════
 
+# O TTS.py vive em Modules/TTS/: o internal_auth está um nível acima.
+_MODULES_DIR = str(Path(__file__).resolve().parent.parent)
+if _MODULES_DIR not in sys.path:
+    sys.path.insert(0, _MODULES_DIR)
+
 try:
     from Modules.internal_auth import install_internal_auth, internal_bind_host
 except ImportError:
@@ -786,8 +1095,8 @@ async def speak(req: SpeakRequest):
     texto = normalizar_texto(req.text.strip())
     if not texto:
         raise HTTPException(status_code=400, detail="texto vazio após normalização")
-    if req.voice not in AVAILABLE_VOICES:
-        raise HTTPException(status_code=400, detail=f"voz inválida — use: {AVAILABLE_VOICES}")
+    if not _voice_ok(req.voice):
+        raise HTTPException(status_code=400, detail=f"voz inválida — use: {_voice_list()}")
 
     chunks = split_chunks(texto)
     if not chunks:
@@ -847,8 +1156,8 @@ async def stream(req: StreamRequest):
     texto = normalizar_texto(req.text.strip())
     if not texto:
         raise HTTPException(status_code=400, detail="texto vazio após normalização")
-    if req.voice not in AVAILABLE_VOICES:
-        raise HTTPException(status_code=400, detail=f"voz inválida — use: {AVAILABLE_VOICES}")
+    if not _voice_ok(req.voice):
+        raise HTTPException(status_code=400, detail=f"voz inválida — use: {_voice_list()}")
 
     sentencas = split_chunks(texto)
     if not sentencas:
@@ -940,8 +1249,8 @@ async def synthesize(req: SpeakRequest):
     texto = normalizar_texto(req.text.strip())
     if not texto:
         raise HTTPException(status_code=400, detail="texto vazio após normalização")
-    if req.voice not in AVAILABLE_VOICES:
-        raise HTTPException(status_code=400, detail=f"voz inválida — use: {AVAILABLE_VOICES}")
+    if not _voice_ok(req.voice):
+        raise HTTPException(status_code=400, detail=f"voz inválida — use: {_voice_list()}")
     if req.format not in ("wav", "pcm"):
         raise HTTPException(status_code=400, detail="format inválido — use 'wav' ou 'pcm'")
 
@@ -1003,18 +1312,138 @@ async def cancel():
 
 @app.get("/voices", response_model=VoicesResponse)
 async def voices():
-    return VoicesResponse(voices=AVAILABLE_VOICES, default=DEFAULT_VOICE)
+    items = _voice_items()
+    return VoicesResponse(
+        voices=[it["id"] for it in items],
+        default=DEFAULT_VOICE,
+        items=[VoiceItem(**it) for it in items],
+        controls_default=dict(ZONOS3_CONTROLS),
+    )
+
+
+@app.get("/voices/controls")
+async def voice_controls_doc():
+    """Documento de controls do servidor (direções, faixas e UI)."""
+    try:
+        return Zonos3Client().controls_doc()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"zonos3 /v2/controls falhou: {e}")
+
+
+@app.post("/voices/clone")
+async def clone_voice(req: CloneVoiceRequest):
+    """Clona uma voz a partir de um clipe (até 60 s): registra no servidor,
+    extrai o embedding e persiste em voices.json."""
+    label = (req.label or "").strip()
+    if not label:
+        raise HTTPException(status_code=400, detail="informe um nome para a voz")
+    if not req.audio_b64:
+        raise HTTPException(status_code=400, detail="áudio vazio")
+
+    loop = asyncio.get_event_loop()
+
+    def _do_clone() -> dict:
+        client = Zonos3Client()
+        sp = client.register_audio(req.audio_b64, label, req.audio_name or "voice.wav")
+        emb = client.embedding(sp["id"])
+        if not emb:
+            raise RuntimeError("servidor não devolveu embedding para a voz clonada")
+        vid = "clone_" + sp["id"].removeprefix("spk_")
+        with _voices_lock:
+            data = _voices_load()
+            data["voices"][vid] = {
+                "id": vid,
+                "label": label,
+                "embedding": emb,
+                "controls": {},
+                "created_at": time.time(),
+                "original_name": req.audio_name or "voice.wav",
+            }
+            _voices_save()
+            _server_ids[vid] = sp["id"]
+        return {"id": vid, "label": label, "source": "clone", "controls": {},
+                "created_at": data["voices"][vid]["created_at"]}
+
+    try:
+        item = await loop.run_in_executor(None, _do_clone)
+    except RuntimeError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"clonagem falhou: {e}")
+    return item
+
+
+@app.patch("/voices/{voice_id}")
+async def patch_voice(voice_id: str, req: VoicePatchRequest):
+    """Renomeia um clone e/ou ajusta os controls de geração ({} = padrão)."""
+    with _voices_lock:
+        data = _voices_load()
+        v = data["voices"].get(voice_id)
+        if not v:
+            raise HTTPException(status_code=404, detail=f"voz clonada '{voice_id}' não encontrada")
+        if req.label is not None:
+            label = req.label.strip()
+            if not label:
+                raise HTTPException(status_code=400, detail="nome vazio")
+            v["label"] = label
+        if req.controls is not None:
+            v["controls"] = {k: float(x) for k, x in req.controls.items() if float(x) != 0.0}
+        _voices_save()
+        return {"id": voice_id, "label": v["label"], "source": "clone",
+                "controls": dict(v.get("controls") or {}),
+                "created_at": v.get("created_at")}
+
+
+@app.delete("/voices/{voice_id}")
+async def delete_voice(voice_id: str):
+    """Remove um clone persistido (vozes default do servidor não são apagáveis)."""
+    with _voices_lock:
+        data = _voices_load()
+        if voice_id not in data["voices"]:
+            raise HTTPException(status_code=404, detail=f"voz clonada '{voice_id}' não encontrada")
+        data["voices"].pop(voice_id, None)
+        _voices_save()
+        _server_ids.pop(voice_id, None)
+    return {"deleted": voice_id}
+
+
+@app.post("/voices/preview")
+async def preview_voice(req: VoicePreviewRequest):
+    """Sintetiza uma frase curta com a voz (e controls atuais) e devolve WAV base64."""
+    if not _voice_ok(req.voice):
+        raise HTTPException(status_code=400, detail=f"voz inválida — use: {_voice_list()}")
+    texto = normalizar_texto(req.text.strip()) or "Olá."
+    loop = asyncio.get_event_loop()
+
+    def _synth_preview() -> tuple[np.ndarray, float]:
+        return state.pool.synthesize(texto, req.voice, DEFAULT_LANG, 1.0, seq_idx=0)
+
+    try:
+        wav, dur = await loop.run_in_executor(None, _synth_preview)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"síntese falhou: {e}")
+    pcm = (np.clip(np.asarray(wav, dtype=np.float32), -1.0, 1.0) * 32767).astype(np.int16)
+    return {
+        "mime": "audio/wav",
+        "sample_rate": SAMPLE_RATE,
+        "duration_s": round(float(dur), 3),
+        "audio_b64": base64.b64encode(_wav_bytes([pcm])).decode("ascii"),
+    }
 
 
 @app.get("/status")
 async def status():
+    client = Zonos3Client()
     return {
+        "engine":          TTS_ENGINE,
         "workers":         NUM_WORKERS,
         "default_voice":   DEFAULT_VOICE,
         "sample_rate":     SAMPLE_RATE,
         "buffer_ms":       BUFFER_MS,
         "skip_timeout_ms": SKIP_TIMEOUT_MS,
-        "voices":          AVAILABLE_VOICES,
+        "voices":          _voice_list(),
+        "zonos3_url":      ZONOS3_URL,
+        "zonos3_healthy":  client.health(),
     }
 
 

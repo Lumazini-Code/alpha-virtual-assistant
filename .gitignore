@@ -131,5 +131,20 @@ Modules/memory/models/triage_v1_allsources_es_report.json
 Modules/memory/models/gold_review_queue.jsonl
 Modules/memory/models/encoder_cache/
 Modules/memory/models/*.pt
-Modules/TTS/bench/vulkan-sdk/
-Modules/TTS/bench/out/
+# ── TTS (ZONOS3-Mini) ────────────────────────────────────────────────────────
+# A pasta é ignorada por padrão: só o código (TTS.py), a documentação e os
+# scripts de benchmark vão para o git. Binário, pesos, vozes clonadas e
+# artefatos de bench ficam fora (o binário vai no release como overlay; os
+# pesos vão no Models.zip).
+Modules/TTS/*
+!Modules/TTS/TTS.py
+!Modules/TTS/NOTES.md
+!Modules/TTS/bench/
+Modules/TTS/bench/*
+!Modules/TTS/bench/REPORT.md
+!Modules/TTS/bench/corpus.json
+!Modules/TTS/bench/bench_zonos3_server.py
+!Modules/TTS/bench/bench_asr.py
+!Modules/TTS/bench/zonos3/
+Modules/TTS/bench/zonos3/*
+!Modules/TTS/bench/zonos3/dl.sh

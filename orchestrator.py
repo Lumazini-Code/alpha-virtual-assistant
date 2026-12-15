@@ -78,7 +78,7 @@ Tools via MCP (descoberta em duas etapas — ver Manager/src/mcp_server.rs):
   de curto prazo, limpeza de sessão) passam pelo helper `_memory_request(...)`.
 
 Integra os microserviços AVA que continuam como acesso HTTP direto:
-  - TTS             (port 3004)  — text-to-speech (Supertonic) — SISTEMA, não tool
+  - TTS             (port 3004)  — text-to-speech (ZONOS3-Mini) — SISTEMA, não tool
   - LLM Chat        (port 4003)  — conversational inference (OpenRouter)
   - Vision / VQA    (port 4002)  — image understanding (tool nativa)
   - MCP Manager     (port 9001)  — registro + executor de servidores MCP
@@ -2074,7 +2074,7 @@ class ReadUrlRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str = Field(..., max_length=200_000)
-    voice: str = Field("M1", max_length=20)
+    voice: str = Field("M1", max_length=64)
     lang: str = Field("pt", max_length=20)
     tts: bool = True
 
@@ -9077,6 +9077,67 @@ async def list_voices():
         return r.json()
     except Exception as e:
         raise HTTPException(502, f"TTS voices falhou: {e}")
+
+@app.get("/tts/voices/controls")
+async def tts_voice_controls():
+    try:
+        r = await state.tts_client.get("/voices/controls", timeout=5.0)
+        r.raise_for_status()
+        return r.json()
+    except Exception as e:
+        raise HTTPException(502, f"TTS controls falhou: {e}")
+
+@app.post("/tts/voices/clone")
+async def tts_clone_voice(payload: dict):
+    try:
+        r = await state.tts_client.post("/voices/clone", json=payload, timeout=180.0)
+        if r.status_code >= 400:
+            detail = r.json().get("detail") if r.headers.get("content-type", "").startswith("application/json") else r.text
+            raise HTTPException(r.status_code, detail)
+        return r.json()
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, f"TTS clone falhou: {e}")
+
+@app.patch("/tts/voices/{voice_id}")
+async def tts_patch_voice(voice_id: str, payload: dict):
+    try:
+        r = await state.tts_client.patch(f"/voices/{voice_id}", json=payload, timeout=10.0)
+        if r.status_code >= 400:
+            detail = r.json().get("detail") if r.headers.get("content-type", "").startswith("application/json") else r.text
+            raise HTTPException(r.status_code, detail)
+        return r.json()
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, f"TTS patch falhou: {e}")
+
+@app.delete("/tts/voices/{voice_id}")
+async def tts_delete_voice(voice_id: str):
+    try:
+        r = await state.tts_client.delete(f"/voices/{voice_id}", timeout=10.0)
+        if r.status_code >= 400:
+            detail = r.json().get("detail") if r.headers.get("content-type", "").startswith("application/json") else r.text
+            raise HTTPException(r.status_code, detail)
+        return r.json()
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, f"TTS delete falhou: {e}")
+
+@app.post("/tts/voices/preview")
+async def tts_preview_voice(payload: dict):
+    try:
+        r = await state.tts_client.post("/voices/preview", json=payload, timeout=60.0)
+        if r.status_code >= 400:
+            detail = r.json().get("detail") if r.headers.get("content-type", "").startswith("application/json") else r.text
+            raise HTTPException(r.status_code, detail)
+        return r.json()
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, f"TTS preview falhou: {e}")
 
 
 # ── Persona (system prompt editável pela TUI — settings → persona) ────────────

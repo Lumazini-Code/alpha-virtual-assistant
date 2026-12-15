@@ -21,6 +21,7 @@ RUN apt-get update \
         libc++1 \
         libvulkan1 \
         mesa-vulkan-drivers \
+        ffmpeg \
         ripgrep \
         nodejs \
     && rm -rf /var/lib/apt/lists/*

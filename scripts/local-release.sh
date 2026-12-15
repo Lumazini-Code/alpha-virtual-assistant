@@ -146,11 +146,12 @@ MODELS=(
     sherpa-onnx
     3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
     nemotron-3.5-asr-streaming-0.6b-Q4_K_M.gguf
+    zonos3
 )
 for m in "${MODELS[@]}"; do
     [[ -e "Modules/Models/$m" ]] || die "Modelo ausente: Modules/Models/$m"
 done
-info "Gerando Modules/Models.zip (apenas os 5 modelos em uso)…"
+info "Gerando Modules/Models.zip (apenas os modelos em uso)…"
 (
     cd Modules/Models
     zip -qr "$TMP_ROOT/Models.zip" "${MODELS[@]}"
@@ -182,6 +183,12 @@ cp -a Modules/transcribe/transcript "$STAGE_L/Modules/transcribe/"
 # O RPATH do exe é $ORIGIN: todas as .so (incluindo libc++/libc++abi/libunwind,
 # exigidas por libten_vad.so) precisam ficar ao lado dele, não em linux/.
 cp -a Modules/transcribe/linux/. "$STAGE_L/Modules/transcribe/"
+# zonos3-server (TTS): binário + libs ggml ao lado (RUNPATH $ORIGIN). Roda
+# DENTRO do container Linux, então vai nos dois zips (inclusive no Windows).
+for st in "$STAGE_L" "$STAGE_W"; do
+    mkdir -p "$st/Modules/TTS/bin"
+    cp -a Modules/TTS/bin/. "$st/Modules/TTS/bin/"
+done
 
 cp -a Manager/ava-tray.exe Manager/ava-web.exe Manager/WebView2Loader.dll "$STAGE_W/Manager/"
 mkdir -p "$STAGE_W/Modules/transcribe"
@@ -194,8 +201,9 @@ find "$STAGE_L" -type f \( -name '*.exe' -o -name '*.dll' \) -delete
 rm -rf "$STAGE_L/Modules/transcribe/windows"
 rm -f "$STAGE_L/install.ps1" "$STAGE_L/install.bat" "$STAGE_L/docker-start.bat"
 
-# Windows: nada de Linux (inclui os ELFs sem extensão).
-find "$STAGE_W" -type f -name '*.so' -delete
+# Windows: nada de Linux (inclui os ELFs sem extensão) — exceto o
+# zonos3-server, que roda no container Linux mesmo numa instalação Windows.
+find "$STAGE_W" -type f -name '*.so' -not -path "$STAGE_W/Modules/TTS/bin/*" -delete
 rm -rf "$STAGE_W/Modules/transcribe/linux"
 rm -f "$STAGE_W/Modules/transcribe/transcript"
 rm -f "$STAGE_W/Manager/ava-tray" "$STAGE_W/Manager/ava-web"
@@ -217,11 +225,13 @@ validate_zip() {
     local required
     if [[ "$platform" == linux ]]; then
         required=(install.sh 'Manager/ava-tray' 'Manager/ava-web' 'Modules/Models.zip'
-                  'Modules/transcribe/transcript' 'Modules/transcribe/libtranscribe.so')
+                  'Modules/transcribe/transcript' 'Modules/transcribe/libtranscribe.so'
+                  'Modules/TTS/bin/zonos3-server' 'Modules/TTS/bin/libggml-vulkan.so.0')
     else
         required=(install.ps1 'Manager/ava-tray.exe' 'Manager/ava-web.exe'
                   'Manager/WebView2Loader.dll' 'Modules/Models.zip'
-                  'Modules/transcribe/transcript.exe' 'Modules/transcribe/transcribe.dll')
+                  'Modules/transcribe/transcript.exe' 'Modules/transcribe/transcribe.dll'
+                  'Modules/TTS/bin/zonos3-server' 'Modules/TTS/bin/libggml-vulkan.so.0')
     fi
     local f
     for f in "${required[@]}"; do

@@ -484,6 +484,42 @@ body.preview #chat,body.preview #cm,body.preview #sbar,body.preview #graph-view{
   #drawer .drhead{display:flex;align-items:center;justify-content:space-between;gap:8px}
   @media(max-width:760px){#drawer{width:100%;right:-100%}}
 
+  /* ══ seletor de voz + diálogo de vozes ══ */
+  .modelbar #vbtn{flex:0 1 auto}
+  .mb-voice{color:var(--ink);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #vdl{width:min(680px,96vw)}
+  #vdl .db{max-height:78vh}
+  .vrow{display:flex;align-items:center;gap:8px;border:1px solid var(--ln);border-radius:10px;padding:8px 10px;background:var(--bg);margin:6px 0}
+  .vrow.on{border-color:var(--ac);background:var(--acs)}
+  .vrow .vmain{flex:1;min-width:0;cursor:pointer}
+  .vrow .vmain b{display:block;font-weight:500;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .vrow .vmain small{display:block;color:var(--mu);font-size:12px}
+  .vrow .vacts{display:flex;gap:4px;flex:none}
+  .vrow .vacts button{border:1px solid var(--ln);border-radius:8px;padding:4px 8px;font-size:12px;color:var(--mu)}
+  .vrow .vacts button:hover{color:var(--ink);background:var(--ln)}
+  .vrow .vacts button.danger{color:var(--rd)}
+  .vbadge{font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;color:var(--ac);border:1px solid var(--ac);border-radius:6px;padding:1px 5px;margin-left:6px}
+  .vctl{margin-top:8px;border-top:1px solid var(--ln);padding-top:8px}
+  .vctl .ctlrow{display:grid;grid-template-columns:1fr auto;gap:4px 10px;align-items:center;margin:6px 0}
+  .vctl .ctlrow label{font-size:12.5px;color:var(--ink);margin:0}
+  .vctl .ctlrow small{display:block;color:var(--mu);font-size:11px}
+  .vctl .ctlrow input[type=range]{width:100%;grid-column:1/2}
+  .vctl .ctlrow .ctlval{font:12px 'JetBrains Mono',monospace;color:var(--ac);min-width:44px;text-align:right}
+  .vctl .ctlgroup{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--mu);font-weight:600;margin:10px 0 2px}
+  .vctl .ctlacts{display:flex;gap:6px;justify-content:flex-end;margin-top:8px}
+  .vctl .ctlacts button{border:1px solid var(--ln);border-radius:8px;padding:5px 10px;font-size:12.5px;color:var(--mu)}
+  .vctl .ctlacts button:hover{color:var(--ink);background:var(--ln)}
+  .vctl .ctlacts button.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+  .vclone{border:1px dashed var(--ln);border-radius:10px;padding:10px;margin:8px 0}
+  .vclone label{display:block;font-size:13px;margin:8px 0 3px}
+  .vclone input[type=text],.vclone input[type=file]{width:100%;border:1px solid var(--ln);border-radius:10px;padding:7px 9px;background:var(--bg)}
+  .vclone .hint{font-size:12px;color:var(--mu);margin-top:4px;line-height:1.4}
+  .vclone .acts{display:flex;gap:6px;margin-top:8px}
+  .vclone .acts button{border:1px solid var(--ln);border-radius:8px;padding:6px 11px;font-size:12.5px;color:var(--mu)}
+  .vclone .acts button.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+  .vclone .acts button:hover{background:var(--ln);color:var(--ink)}
+  .vclone .acts button.primary:hover{background:var(--ink);color:var(--bg)}
+
 </style>
 </head>
 <body>
@@ -657,7 +693,7 @@ body.preview #chat,body.preview #cm,body.preview #sbar,body.preview #graph-view{
       <span class="sp"></span>
       <button class="go" id="go" aria-label="Enviar" disabled>↑</button>
     </div>
-    <div class="modelbar"><button id="modebtn" title="Modo de contexto (Shift+Tab alterna)" aria-label="Modo de contexto"><span class="mb-mode" id="mb-mode">Conversacional</span></button><span class="mb-sep">·</span><button id="mbtn" title="Trocar modelo" aria-haspopup="dialog"><span class="mb-model" id="mb-model">Escolha um modelo</span><span class="mb-prov" id="mb-prov"></span><span class="mb-sep" id="mb-effsep" hidden>·</span><span class="mb-eff" id="mb-eff" hidden></span></button></div>
+    <div class="modelbar"><button id="modebtn" title="Modo de contexto (Shift+Tab alterna)" aria-label="Modo de contexto"><span class="mb-mode" id="mb-mode">Conversacional</span></button><span class="mb-sep">·</span><button id="mbtn" title="Trocar modelo" aria-haspopup="dialog"><span class="mb-model" id="mb-model">Escolha um modelo</span><span class="mb-prov" id="mb-prov"></span><span class="mb-sep" id="mb-effsep" hidden>·</span><span class="mb-eff" id="mb-eff" hidden></span></button><span class="mb-sep">·</span><button id="vbtn" title="Escolher voz" aria-haspopup="dialog"><span class="mb-voice" id="mb-voice">Voz</span></button></div>
     <input type="file" id="fi" hidden multiple>
     <input type="file" id="fdir" hidden webkitdirectory directory multiple>
   </div>
@@ -759,6 +795,28 @@ body.preview #chat,body.preview #cm,body.preview #sbar,body.preview #graph-view{
   </div>
 </dialog>
 
+<dialog id="vdl">
+  <div class="dh"><span>Vozes</span><button class="ib" id="vdl-close" aria-label="Fechar">✕</button></div>
+  <div class="db">
+    <div id="vdl-list" class="list"><div class="empty">Carregando vozes…</div></div>
+    <details class="add" id="vclone-add">
+      <summary>＋ Clonar voz a partir de um áudio</summary>
+      <div class="addbody vclone">
+        <label for="vc-name">Nome da voz</label>
+        <input type="text" id="vc-name" placeholder="Ex.: Minha voz">
+        <label for="vc-file">Áudio de referência</label>
+        <input type="file" id="vc-file" accept="audio/*">
+        <div class="hint">Use um áudio limpo, de preferência com o máximo de fala possível dentro de ~60 s (o servidor aceita até 60 s). Fala contínua, sem música nem ruído de fundo, dá o melhor resultado.</div>
+        <div class="acts">
+          <button class="primary" id="vc-go">Clonar voz</button>
+        </div>
+        <div class="note" id="vc-note"></div>
+      </div>
+    </details>
+    <div class="note" id="vdl-note"></div>
+  </div>
+</dialog>
+
 <dialog id="mdl">
   <div class="dh"><span>Selecionar modelo</span><button class="ib" id="mdl-close" aria-label="Fechar">✕</button></div>
   <div class="db">
@@ -830,7 +888,7 @@ function saveChats(){
   try{
     localStorage.setItem(CHAT_KEY,JSON.stringify({
       active:S.active,
-      chats:S.chats.filter(c=>c.sid).map(c=>({id:c.id,sid:c.sid,title:c.title,project:c.project,model:c.model||null,mode:c.mode||'conversational',
+      chats:S.chats.filter(c=>c.sid).map(c=>({id:c.id,sid:c.sid,title:c.title,project:c.project,model:c.model||null,voice:c.voice||null,mode:c.mode||'conversational',
         previews:Array.isArray(c.previews)?c.previews.map(p=>({id:p.id,title:p.title||'',description:p.description||'',artifact_kind:p.artifact_kind||'',path:p.path,cwd:p.cwd||null,url:p.url||'',created_ms:p.created_ms||0,mtime_ms:p.mtime_ms||null,size:p.size||null,missing:!!p.missing})):[],preview:c.preview||null})),
     }));
   }catch{}
@@ -838,7 +896,7 @@ function saveChats(){
 function restoreChats(){
   let saved=null;try{saved=JSON.parse(localStorage.getItem(CHAT_KEY)||'null')}catch{}
   if(!saved||!Array.isArray(saved.chats)||!saved.chats.length)return false;
-  S.chats=saved.chats.map(c=>({id:c.id,sid:c.sid,title:c.title||'',project:c.project||'general',model:c.model||null,
+  S.chats=saved.chats.map(c=>({id:c.id,sid:c.sid,title:c.title||'',project:c.project||'general',model:c.model||null,voice:c.voice||null,
     mode:c.mode||'conversational',previews:Array.isArray(c.previews)?c.previews:[],preview:c.preview||null,
     cwd:null,ms:[],busy:false,ctl:null,usage:null,jobs:[],unread:false,hydrated:false,streaming:false,err:false}));
   S.active=saved.active&&S.chats.some(c=>c.id===saved.active)?saved.active:S.chats[0].id;
@@ -1739,7 +1797,7 @@ async function send(text){
   $('#in').value='';fit();ui();draw(true);saveChats();
   c.ctl=new AbortController();
   ensureDocker();
-  const body={input:text,session_id:c.sid,project:c.project,voice:'M1',lang:'pt',tts:false,tts_output:'client',
+  const body={input:text,session_id:c.sid,project:c.project,voice:chatVoice()||'M1',lang:'pt',tts:false,tts_output:'client',
     model:mInfo?mInfo.id:null,context_mode:c.mode||'conversational',
     images:imgs,documents:docs,
     // Campos legados: compatibilidade com orchestrators antigos (1º anexo).
@@ -2361,7 +2419,265 @@ function renderModelBar(){
   const eff=String(cfg.effort||'').trim();
   $('#mb-effsep').hidden=!eff;$('#mb-eff').hidden=!eff;$('#mb-eff').textContent=eff;
   renderModeBar();
+  renderVoiceBar();
 }
+
+/* ---------- Vozes (TTS :3004 via orchestrator /tts/voices) ---------- */
+const VOICE={items:[],default:'',controlsDefault:{},doc:null,edit:null,loading:false};
+function voiceLabel(id){
+  const it=VOICE.items.find(x=>x.id===id);
+  if(it)return it.label;
+  // Id desconhecido (voz removida em outro lugar): cai na voz padrão.
+  const def=VOICE.items.find(x=>x.id===VOICE.default);
+  return def?def.label:(id||'Voz padrão');
+}
+function chatVoice(){
+  const c=chat();
+  return (c&&c.voice)||VOICE.default||'';
+}
+function renderVoiceBar(){
+  const el=$('#mb-voice');if(!el)return;
+  const id=chatVoice();
+  el.textContent=id?voiceLabel(id):'Voz';
+}
+async function loadVoiceItems(){
+  if(VOICE.loading)return;
+  VOICE.loading=true;
+  try{
+    const d=await jf('orch','/tts/voices');
+    VOICE.items=Array.isArray(d.items)?d.items:[];
+    VOICE.default=d.default||'';
+    VOICE.controlsDefault=d.controls_default||{};
+    if(!VOICE.items.length&&Array.isArray(d.voices))
+      VOICE.items=d.voices.map(v=>({id:v,label:v,source:'default',controls:{}}));
+  }catch(e){
+    VOICE.items=[];VOICE.default='';
+  }finally{VOICE.loading=false}
+  // Voz salva que não existe mais (removida em outro lugar) volta para a padrão.
+  if(VOICE.items.length){
+    let changed=false;
+    for(const c of S.chats){
+      if(c.voice&&!VOICE.items.some(x=>x.id===c.voice)){c.voice=VOICE.default||null;changed=true}
+    }
+    if(changed)saveChats();
+  }
+  renderVoiceBar();
+}
+async function loadVoiceControlsDoc(){
+  if(VOICE.doc)return VOICE.doc;
+  try{VOICE.doc=await jf('orch','/tts/voices/controls')}catch{VOICE.doc={ui:{controls:[]}}}
+  return VOICE.doc;
+}
+/* Converte o valor do slider (faixa da UI) nas doses de direção do servidor. */
+function ctlDoses(ctl,val){
+  const out={};
+  const map=ctl.map||{};
+  if(ctl.type==='bipolar'){
+    if(val>=0){for(const [k,m] of Object.entries(map['+']||{}))out[k]=m*val}
+    else{for(const [k,m] of Object.entries(map['-']||{}))out[k]=m*(-val)}
+  }else{
+    if(val>0){for(const [k,m] of Object.entries(map['+']||{}))out[k]=m*val}
+  }
+  return out;
+}
+/* Inverso: doses salvas → valor do slider. */
+function ctlValue(ctl,controls){
+  const map=ctl.map||{};
+  const plus=map['+']||{},minus=map['-']||{};
+  const keys=Object.keys(plus);
+  if(keys.length){
+    const k=keys[0];
+    if(controls[k]!=null)return Number(controls[k])/Number(plus[k]);
+  }
+  const mk=Object.keys(minus);
+  if(mk.length){
+    const k=mk[0];
+    if(controls[k]!=null)return -Number(controls[k])/Number(minus[k]);
+  }
+  return 0;
+}
+function voiceControlsFor(id){
+  const it=VOICE.items.find(x=>x.id===id);
+  return (it&&it.controls)?it.controls:{};
+}
+function renderVoiceList(){
+  const box=$('#vdl-list');if(!box)return;
+  if(!VOICE.items.length){box.innerHTML='<div class="empty">Nenhuma voz disponível.</div>';return}
+  const cur=chatVoice();
+  box.innerHTML=VOICE.items.map(it=>{
+    const on=it.id===cur,clone=it.source==='clone';
+    const ctlCount=Object.keys(it.controls||{}).length;
+    return `<div class="vrow${on?' on':''}" data-vid="${esc(it.id)}">
+      <div class="vmain" data-vpick="${esc(it.id)}">
+        <b>${esc(it.label||it.id)}${clone?'<span class="vbadge">clonada</span>':''}</b>
+        <small>${clone?(ctlCount?ctlCount+' ajuste(s) de geração':'parâmetros padrão'):'voz padrão do servidor'}</small>
+      </div>
+      <div class="vacts">
+        <button data-vplay="${esc(it.id)}" title="Ouvir amostra">▶</button>
+        ${clone?`<button data-vedit="${esc(it.id)}" title="Ajustar parâmetros">⚙</button><button class="danger" data-vdel="${esc(it.id)}" title="Remover voz">🗑</button>`:''}
+      </div>
+    </div>`;
+  }).join('');
+  if(VOICE.edit)renderVoiceEditor(VOICE.edit);
+}
+function renderVoiceEditor(id){
+  const box=$('#vdl-list');if(!box)return;
+  const row=box.querySelector(`.vrow[data-vid="${CSS.escape(id)}"]`);if(!row)return;
+  const it=VOICE.items.find(x=>x.id===id);if(!it)return;
+  const doc=VOICE.doc||{ui:{controls:[]}};
+  const ctls=(doc.ui&&doc.ui.controls)||[];
+  const saved=it.controls||{};
+  const groups={};
+  for(const c of ctls){(groups[c.group]=groups[c.group]||[]).push(c)}
+  const gLabel=g=>({who:'Quem é',accent:'Sotaque',texture:'Textura',room:'Ambiente',delivery:'Entrega',mood:'Humor'}[g]||g);
+  let html='<div class="vctl">';
+  html+='<div class="note">Ajustes manuais de geração para esta voz. O botão “Padrão” limpa todos e volta ao preset do sistema.</div>';
+  for(const [g,list] of Object.entries(groups)){
+    html+=`<div class="ctlgroup">${esc(gLabel(g))}</div>`;
+    for(const c of list){
+      const val=ctlValue(c,saved);
+      const [mn,mx]=c.range||[0,1];
+      const step=(mx-mn)<=8?0.5:1;
+      html+=`<div class="ctlrow" data-ctl="${esc(c.id)}">
+        <label>${esc(c.label||c.id)}<small>${esc(c.effect||'')}</small></label>
+        <span class="ctlval">${Number(val).toFixed(1)}</span>
+        <input type="range" min="${mn}" max="${mx}" step="${step}" value="${val}" data-ctlrange="${esc(c.id)}">
+      </div>`;
+    }
+  }
+  html+='<div class="ctlacts"><button data-vreset="'+esc(id)+'">Padrão</button><button class="primary" data-vsave="'+esc(id)+'">Salvar ajustes</button></div>';
+  html+='</div>';
+  row.insertAdjacentHTML('beforeend',html);
+}
+function collectVoiceControls(id){
+  const row=$('#vdl-list').querySelector(`.vrow[data-vid="${CSS.escape(id)}"]`);
+  if(!row)return {};
+  const doc=VOICE.doc||{ui:{controls:[]}};
+  const ctls=(doc.ui&&doc.ui.controls)||[];
+  const out={};
+  for(const c of ctls){
+    const inp=row.querySelector(`input[data-ctlrange="${CSS.escape(c.id)}"]`);
+    if(!inp)continue;
+    const v=Number(inp.value);
+    if(Math.abs(v)<1e-6)continue;
+    Object.assign(out,ctlDoses(c,v));
+  }
+  return out;
+}
+function playVoicePreview(id){
+  const btn=document.querySelector(`[data-vplay="${CSS.escape(id)}"]`);
+  if(btn)btn.disabled=true;
+  jf('orch','/tts/voices/preview','POST',{voice:id,text:'Olá! Esta é uma amostra da minha voz.'})
+    .then(d=>{
+      if(!d.audio_b64)throw new Error('sem áudio');
+      const a=new Audio('data:audio/wav;base64,'+d.audio_b64);
+      a.play().catch(()=>{});
+    })
+    .catch(e=>toast('Prévia falhou: '+e.message))
+    .finally(()=>{if(btn)btn.disabled=false});
+}
+async function openVoices(){
+  $('#vdl-note').textContent='';
+  $('#vc-note').textContent='';
+  if(!$('#vdl').open)$('#vdl').showModal();
+  await Promise.all([loadVoiceItems(),loadVoiceControlsDoc()]);
+  renderVoiceList();
+}
+$('#vbtn').onclick=openVoices;
+$('#vdl-close').onclick=()=>$('#vdl').close();
+$('#vdl-list').onclick=async e=>{
+  const play=e.target.closest('[data-vplay]');
+  if(play){playVoicePreview(play.dataset.vplay);return}
+  const del=e.target.closest('[data-vdel]');
+  if(del){
+    const id=del.dataset.vdel;
+    if(!confirm('Remover a voz clonada "'+voiceLabel(id)+'"?'))return;
+    try{
+      await jf('orch','/tts/voices/'+encodeURIComponent(id),'DELETE');
+      toast('Voz removida.');
+      await loadVoiceItems();
+      // Se a voz removida era a selecionada em algum chat, volta para a padrão.
+      let changed=false;
+      for(const c of S.chats){if(c.voice===id){c.voice=VOICE.default||null;changed=true}}
+      if(changed){saveChats();renderVoiceBar()}
+      if(VOICE.edit===id)VOICE.edit=null;
+      renderVoiceList();
+    }
+    catch(err){toast('Falha ao remover: '+err.message)}
+    return;
+  }
+  const edit=e.target.closest('[data-vedit]');
+  if(edit){
+    const id=edit.dataset.vedit;
+    VOICE.edit=VOICE.edit===id?null:id;
+    renderVoiceList();
+    return;
+  }
+  const reset=e.target.closest('[data-vreset]');
+  if(reset){
+    const id=reset.dataset.vreset;
+    const row=$('#vdl-list').querySelector(`.vrow[data-vid="${CSS.escape(id)}"]`);
+    if(row)row.querySelectorAll('input[data-ctlrange]').forEach(inp=>{
+      const c=(VOICE.doc?.ui?.controls||[]).find(x=>x.id===inp.dataset.ctlrange);
+      inp.value=0;
+      const v=row.querySelector(`.ctlrow[data-ctl="${CSS.escape(inp.dataset.ctlrange)}"] .ctlval`);
+      if(v)v.textContent='0.0';
+    });
+    return;
+  }
+  const save=e.target.closest('[data-vsave]');
+  if(save){
+    const id=save.dataset.vsave;
+    const controls=collectVoiceControls(id);
+    try{
+      const r=await jf('orch','/tts/voices/'+encodeURIComponent(id),'PATCH',{controls});
+      const it=VOICE.items.find(x=>x.id===id);
+      if(it)it.controls=r.controls||{};
+      toast('Ajustes salvos.');
+      renderVoiceList();
+    }catch(err){toast('Falha ao salvar: '+err.message)}
+    return;
+  }
+  const pick=e.target.closest('[data-vpick]');
+  if(pick){
+    const id=pick.dataset.vpick;
+    const c=chat();if(!c)return;
+    c.voice=id;saveChats();renderVoiceBar();renderVoiceList();
+    toast('Voz: '+voiceLabel(id));
+    return;
+  }
+};
+$('#vdl-list').oninput=e=>{
+  const inp=e.target.closest('input[data-ctlrange]');if(!inp)return;
+  const row=inp.closest('.ctlrow');
+  const v=row&&row.querySelector('.ctlval');
+  if(v)v.textContent=Number(inp.value).toFixed(1);
+};
+$('#vc-go').onclick=async()=>{
+  const name=$('#vc-name').value.trim();
+  const file=$('#vc-file').files&&$('#vc-file').files[0];
+  const note=$('#vc-note');
+  if(!name){note.textContent='Informe um nome para a voz.';return}
+  if(!file){note.textContent='Escolha um arquivo de áudio.';return}
+  note.textContent='Enviando e clonando…';
+  const btn=$('#vc-go');btn.disabled=true;
+  try{
+    const b64=await new Promise((res,rej)=>{
+      const rd=new FileReader();
+      rd.onload=()=>{const s=String(rd.result||'');res(s.slice(s.indexOf(',')+1))};
+      rd.onerror=()=>rej(new Error('falha ao ler o arquivo'));
+      rd.readAsDataURL(file);
+    });
+    const r=await jf('orch','/tts/voices/clone','POST',{label:name,audio_b64:b64,audio_name:file.name||'voice.wav'});
+    note.textContent='Voz clonada: '+r.label;
+    $('#vc-name').value='';$('#vc-file').value='';
+    await loadVoiceItems();
+    const c=chat();if(c){c.voice=r.id;saveChats();renderVoiceBar()}
+    renderVoiceList();
+    toast('Voz clonada e selecionada.');
+  }catch(err){note.textContent='✗ '+err.message}
+  finally{btn.disabled=false}
+};
 function spIsLocal(base){
   return /^https?:\/\/(localhost|127\.|\[::1\]|[^/]+\.local)([:/]|$)/i.test(String(base||''));
 }
@@ -2773,6 +3089,7 @@ hubStart();
   if(c&&!c.configured){openSetup();return}
   try{const e=await jf('orch','/settings/reasoning-effort');if(e&&e.effort){cfg.effort=String(e.effort).toLowerCase();keep();renderModelBar()}}catch{}
   S.chats.forEach(x=>ensureChatModel(x));saveChats();renderModelBar();
+  void loadVoiceItems();
 })();
 void syncChats();
 setInterval(()=>{if(!document.hidden)poll()},5000);
