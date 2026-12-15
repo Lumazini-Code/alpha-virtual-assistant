@@ -1,0 +1,46 @@
+{
+  "dataset_hash": "a9a4cef455ff0d6c",
+  "audit": {
+    "episodes": 271,
+    "sessions": 46,
+    "segments": 1691,
+    "segments_labeled": 1674,
+    "by_action": {
+      "DISCARD": 207,
+      "ADD": 1306,
+      "MERGE": 161
+    },
+    "by_source": {
+      "hard": 688,
+      "gate": 865,
+      "gold": 121
+    },
+    "pointer_pairs_resolved": 291,
+    "pointer_targets_unresolved": 13,
+    "segments_multivote": 217,
+    "vote_agreement_mean": 0.7545,
+    "segments_ambiguous": 54,
+    "segments_excluded_from_training": {
+      "vote_ambiguous": 9,
+      "text_truncated": 2
+    },
+    "segments_reconstructed_from_session": 0,
+    "candidates_per_episode_median": 10,
+    "candidates_per_episode_max": 24,
+    "segments_per_episode_median": 6
+  },
+  "dev_episodes": 206,
+  "holdout_episodes": 65,
+  "models": [
+    "sequential"
+  ],
+  "repeats": 1,
+  "folds": 5,
+  "generated_at": 1797372698.8707523,
+  "cv": {
+    "sequential": {}
+  },
+  "cv_folds": {
+    "sequential": 0
+  }
+}

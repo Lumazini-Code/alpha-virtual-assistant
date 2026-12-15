@@ -933,6 +933,20 @@ SELF_RESUME_PROMPT = (
     "call self_update again for this same change."
 )
 _RESTART_REQUESTS: dict[str, dict[str, Any]] = {}
+
+# ── Shell em background: job desacoplado com notificação ao loop ──────────
+# host_shell(background=true) devolve job_id na hora; o processo continua no
+# host (Manager). Um poller consulta o status: se o loop da sessão está
+# ativo, a notificação entra no histórico (recarregado a cada passo); se o
+# turno já acabou, a pendência vai para session_resume (kind=shell_job) e o
+# loop é retomado com a resposta injetada — mesmo mecanismo do self_update.
+try:
+    SHELL_BACKGROUND_ENABLED = os.getenv("AVA_SHELL_BACKGROUND", "1") != "0"
+except Exception:
+    SHELL_BACKGROUND_ENABLED = True
+SHELL_JOB_POLL_S = 5.0
+SHELL_JOB_TAIL_CHARS = 8000
+_SHELL_JOB_WATCHING: set[str] = set()
 _RESUMING: set[str] = set()
 
 
@@ -1065,6 +1079,15 @@ async def _fire_self_update_restart(restart: dict[str, Any]) -> None:
         "retomando o turno localmente."
     )
     await _resume_pending_turns()
+    # Shell jobs que sobreviveram ao restart: reanexa o watcher de cada
+    # sessão com job pendente (o processo continua no host, via Manager).
+    try:
+        _store0 = _session_store()
+        if _store0 is not None:
+            for _job in _store0.pending_shell_jobs(limit=50):
+                _spawn(_watch_shell_jobs(str(_job.get("session_id") or "")))
+    except Exception as e:
+        log.warning(f"[shell_job] falha ao reanexar watchers no boot: {type(e).__name__}: {e}")
 
 
 async def _resume_pending_turns() -> None:
@@ -1106,6 +1129,8 @@ async def _resume_pending_turns() -> None:
             resume = {
                 "resume_of": row.get("execution_id"),
                 "spec": data.get("restart") or {},
+                "kind": data.get("kind") or "self_update",
+                "shell_job": data.get("shell_job"),
             }
             log.warning(
                 f"[self_update] retomando turno de {sid[:8]} "
@@ -5319,6 +5344,182 @@ def _preview_from_tool(tool_name: str, output: Any) -> Optional[dict[str, Any]]:
     }
 
 
+def _shell_job_from_tool(tool_name: str, output: Any) -> Optional[dict[str, Any]]:
+    """Detecta o resultado de host_shell(background=true) e devolve o job.
+
+    O Manager responde {ok, job_id, status:"running", pid, log_path}; o
+    alpha-mcp repassa como JSON. Só interessa quando há job_id — o shell
+    síncrono (stdout/exit_code) nunca entra aqui.
+    """
+    name = str(tool_name or "")
+    if not name.endswith("__host_shell"):
+        return None
+    data: Any = output
+    if isinstance(data, str):
+        try:
+            data = json.loads(data.strip())
+        except Exception:
+            return None
+    if not isinstance(data, dict):
+        return None
+    job_id = str(data.get("job_id") or "").strip()
+    if not job_id or data.get("status") != "running":
+        return None
+    return {
+        "job_id": job_id,
+        "pid": data.get("pid"),
+        "log_path": str(data.get("log_path") or ""),
+    }
+
+
+def _record_shell_job(
+    job: dict[str, Any], args: dict[str, Any], sid: str, eid: str
+) -> None:
+    """Persiste o vínculo sessão↔job e garante o watcher da sessão."""
+    if not SHELL_BACKGROUND_ENABLED:
+        return
+    store = _session_store()
+    if store is None:
+        return
+    try:
+        store.record_shell_job(
+            job_id=str(job["job_id"]),
+            session_id=sid,
+            execution_id=eid,
+            command=str(args.get("command") or ""),
+            cwd=str(args.get("cwd") or "") or None,
+            log_path=str(job.get("log_path") or "") or None,
+        )
+    except Exception as e:
+        log.warning(f"[shell_job] falha ao registrar job: {type(e).__name__}: {e}")
+        return
+    _spawn(_watch_shell_jobs(sid))
+
+
+def _shell_job_notification(job: dict[str, Any], status: dict[str, Any]) -> str:
+    tail = str(status.get("stdout_tail") or "")
+    exit_code = status.get("exit_code")
+    lines = [
+        f'<shell_job jobID="{job.get("job_id")}" status="{status.get("status")}" '
+        f'exit_code={exit_code}>',
+        f"Comando: {job.get('command') or '(desconhecido)'}",
+        f"Log completo: {status.get('log_path') or job.get('log_path') or ''}",
+    ]
+    if tail:
+        lines.append("Saída (tail):")
+        lines.append(tail)
+    lines.append("</shell_job>")
+    return "\n".join(lines)
+
+
+def _session_turn_active(sid: str) -> bool:
+    """True se há um turno em execução para a sessão neste processo."""
+    return sid in _TURN_TASKS and bool(_TURN_TASKS.get(sid))
+
+
+async def _deliver_shell_job(job: dict[str, Any], status: dict[str, Any]) -> None:
+    """Entrega o resultado ao modelo: injeta no histórico e, se o loop já
+    acabou, agenda a retomada via session_resume (kind=shell_job)."""
+    store = _session_store()
+    if store is None:
+        return
+    sid = str(job.get("session_id") or "")
+    if not sid:
+        return
+    text = _shell_job_notification(job, status)
+    try:
+        store.append_message(
+            sid,
+            {
+                "role": "user",
+                "content": text,
+                "metadata": {
+                    "shell_job": {
+                        "job": job.get("job_id"),
+                        "status": status.get("status"),
+                        "exit_code": status.get("exit_code"),
+                    }
+                },
+            },
+        )
+    except Exception as e:
+        log.warning(f"[shell_job] falha ao injetar notificação: {type(e).__name__}: {e}")
+        return
+    try:
+        store.mark_shell_job_notified(str(job.get("job_id") or ""))
+    except Exception:
+        pass
+    if _session_turn_active(sid):
+        # O loop recarrega o histórico do store a cada passo: a notificação
+        # entra na próxima chamada ao LLM sem nenhum empurrão extra.
+        return
+    # Loop encerrado: persiste a pendência e retoma já, sem esperar reboot.
+    payload = {
+        "kind": "shell_job",
+        "input": "(continuar)",
+        "cwd": job.get("cwd"),
+        "lang": "pt",
+        "source": None,
+        "model": None,
+        "context_mode": None,
+        "project": "general",
+        "shell_job": str(job.get("job_id") or ""),
+    }
+    try:
+        store.set_resume(sid, str(job.get("execution_id") or ""), payload, attempts=0)
+    except Exception as e:
+        log.warning(f"[shell_job] falha ao persistir resume: {type(e).__name__}: {e}")
+        return
+    _spawn(_resume_pending_turns())
+
+
+async def _watch_shell_jobs(sid: str) -> None:
+    """Poller por sessão: consulta os jobs pendentes no Manager até não
+    restar nenhum sem notificação."""
+    if sid in _SHELL_JOB_WATCHING:
+        return
+    _SHELL_JOB_WATCHING.add(sid)
+    try:
+        while True:
+            store = _session_store()
+            if store is None:
+                return
+            try:
+                jobs = [
+                    j for j in store.pending_shell_jobs(limit=50)
+                    if str(j.get("session_id") or "") == sid
+                ]
+            except Exception as e:
+                log.warning(f"[shell_job] falha ao listar jobs: {type(e).__name__}: {e}")
+                return
+            if not jobs:
+                return
+            for job in jobs:
+                job_id = str(job.get("job_id") or "")
+                try:
+                    r = await state.process_manager_client.post(
+                        "/host/shell/status",
+                        json={"job_id": job_id, "tail_chars": SHELL_JOB_TAIL_CHARS},
+                        timeout=15.0,
+                    )
+                    status = r.json() if r.status_code < 400 else {}
+                except Exception:
+                    continue
+                if not isinstance(status, dict) or not status.get("status"):
+                    continue
+                st = str(status.get("status"))
+                if st == "running":
+                    continue
+                try:
+                    store.finish_shell_job(job_id, st, status.get("exit_code"))
+                except Exception:
+                    pass
+                await _deliver_shell_job(job, status)
+            await asyncio.sleep(SHELL_JOB_POLL_S)
+    finally:
+        _SHELL_JOB_WATCHING.discard(sid)
+
+
 def _native_input_schema(spec: dict[str, Any]) -> dict[str, Any]:
     properties: dict[str, Any] = {}
     required: list[str] = []
@@ -7823,6 +8024,9 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                                     # Code Mode não expõe os args aqui; o
                                     # script usa os defaults (reload, ~/.local/opt).
                                     restart_spec = {}
+                                _job = _shell_job_from_tool(name, call.get("result"))
+                                if _job is not None:
+                                    _record_shell_job(_job, {}, sid, eid)
                         err = None
                     else:
                         result = None
@@ -7890,6 +8094,9 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             # as chamadas MCP acontecem dentro de `execute` e são repassadas
             # pelo callback de make_execute_spec; aqui cobre a chamada direta.
             if success and tool_name != "execute":
+                _job = _shell_job_from_tool(tool_name, result)
+                if _job is not None:
+                    _record_shell_job(_job, args if isinstance(args, dict) else {}, sid, eid)
                 preview = _preview_from_tool(tool_name, result)
                 if preview and on_event:
                     await on_event("preview", preview)
@@ -8975,7 +9182,8 @@ async def host_tool_proxy(action: str, payload: dict):
     processo do tray (`PROCESS_MANAGER_URL`) é quem executa no filesystem e
     no shell do usuário. A autenticação é a mesma do resto do serviço.
     """
-    allowed = {"read", "read_image", "list", "glob", "grep", "write", "edit", "shell"}
+    allowed = {"read", "read_image", "list", "glob", "grep", "write", "edit", "shell",
+               "shell/background", "shell/status", "shell/kill"}
     if action not in allowed:
         raise HTTPException(404, f"ação de host desconhecida: {action}")
     timeout = 30.0

@@ -1459,17 +1459,46 @@ async def host_edit(path: str, old_string: str, new_string: str,
 
 
 @mcp.tool()
-async def host_shell(command: str, cwd: str = "", timeout_s: int = 60) -> str:
+async def host_shell(command: str, cwd: str = "", timeout_s: int = 60,
+                     background: bool = False) -> str:
     """Executa um comando de shell NO HOST (bash -lc; cmd no Windows), com o
     mesmo usuário do desktop — sem isolamento do container. Use para build,
     testes, git, scripts e inspeção do sistema. `cwd` é o diretório de
     trabalho (padrão: home) e `timeout_s` vai de 1 a 600.
     Retorna `ok`, `exit_code`, `stdout`, `stderr`, `timed_out` e `duration_ms`.
-    Prefira comandos não interativos e limites de saída."""
+    Prefira comandos não interativos e limites de saída.
+
+    Com `background=true`, o comando roda desacoplado, sem timeout, e a tool
+    retorna na hora com `job_id`, `pid` e `log_path`. Consulte o progresso
+    com `host_shell_status` e encerre com `host_shell_kill`. O processo
+    sobrevive ao fim do turno e a restarts dos serviços."""
+    if background:
+        return await _host_tool("shell/background", {
+            "command": command, "cwd": cwd or None,
+        }, timeout=30.0)
     return await _host_tool("shell", {
         "command": command, "cwd": cwd or None,
         "timeout_s": int(timeout_s or 60),
     }, timeout=float(max(1, min(600, int(timeout_s or 60))) + 15))
+
+
+@mcp.tool()
+async def host_shell_status(job_id: str, tail_chars: int = 8000) -> str:
+    """Consulta um job de shell em background iniciado com
+    `host_shell(background=true)`. Retorna `job_id`, `status`
+    (`running`/`done`/`unknown`), `pid`, `exit_code`, `log_path` e o tail
+    da saída em `stdout_tail` (o log completo está em `log_path`)."""
+    return await _host_tool("shell/status", {
+        "job_id": job_id,
+        "tail_chars": int(tail_chars or 8000),
+    }, timeout=30.0)
+
+
+@mcp.tool()
+async def host_shell_kill(job_id: str) -> str:
+    """Encerra um job de shell em background (SIGTERM no grupo do processo,
+    com SIGKILL de reserva). Retorna o mesmo formato de `host_shell_status`."""
+    return await _host_tool("shell/kill", {"job_id": job_id}, timeout=30.0)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

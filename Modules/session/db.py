@@ -160,6 +160,25 @@ class SessionDatabase:
                     time_updated  REAL NOT NULL
                 );
 
+                -- Job de shell em background (host_shell background=true):
+                -- o processo vive no host (Manager); aqui fica só o vínculo
+                -- sessão↔job para o watcher injetar o resultado no loop.
+                CREATE TABLE IF NOT EXISTS shell_job (
+                    job_id        TEXT PRIMARY KEY,
+                    session_id    TEXT NOT NULL,
+                    execution_id  TEXT,
+                    command       TEXT NOT NULL,
+                    cwd           TEXT,
+                    status        TEXT NOT NULL DEFAULT 'running',
+                    exit_code     INTEGER,
+                    log_path      TEXT,
+                    notified      INTEGER NOT NULL DEFAULT 0,
+                    time_created  REAL NOT NULL,
+                    time_updated  REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_shell_job_session
+                    ON shell_job(session_id, status);
+
                 -- Persona efetivamente usada em cada turno. Rede de
                 -- segurança: uma reinstalação (self_update/release) extrai o
                 -- zip por cima e sobrescreve resource/persona.json com o texto

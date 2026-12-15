@@ -32,6 +32,9 @@ def _repo_root() -> Path:
 
 
 def _install_root() -> Path:
+    env = os.getenv("AVA_INSTALL_DIR", "")
+    if env:
+        return Path(env)
     return Path.home() / ".local" / "opt" / "alpha-ai"
 
 

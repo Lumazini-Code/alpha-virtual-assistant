@@ -456,6 +456,7 @@ class GraphState:
     MCP_ID_PREFIX = "m"
     PERSON_ID_PREFIX = "u"
     IDENTITY_ID_PREFIX = "a"   # card singleton da Alpha (tabela `identity`)
+    BOOK_ID_PREFIX = "b"       # livro colapsado: 1 nó-retângulo por livro (chunks fora do grafo)
     VIRTUAL_EDGE_WEIGHT = 0.5   # peso fixo das arestas virtuais entre grafos
     GENERAL_SCOPE = "general"   # MESMO valor de memory_config.GENERAL_SCOPE —
                                 # o badge da memory API tem que casar com o
@@ -564,12 +565,98 @@ class GraphState:
                             "coactivation_count, last_coactivated FROM memory_edges"
                         )
                     }
+                    # Livros colapsados: milhares de chunks (source='book')
+                    # viram UM nó-retângulo por livro no grafo. Os chunks
+                    # saem de snodes; arestas internas somem e as externas
+                    # são remapeadas pro nó do livro (agregadas por tipo).
+                    # DBs antigos sem as tabelas de livro: sem colapso.
+                    try:
+                        book_rows = conn.execute(
+                            "SELECT b.id AS book_id, b.title, b.author, "
+                            "COUNT(c.id) AS n_chunks, c.memory_id "
+                            "FROM books b JOIN book_chunks c ON c.book_id = b.id "
+                            "GROUP BY b.id, c.memory_id"
+                        ).fetchall()
+                        # átomos de seção e o nó-raiz do livro também são
+                        # source='book' mas não estão em book_chunks — sem
+                        # incluí-los, sobram centenas de nós órfãos no grafo.
+                        struct_rows = conn.execute(
+                            "SELECT book_id, memory_id FROM book_sections "
+                            "WHERE memory_id IS NOT NULL"
+                        ).fetchall()
+                        root_rows = conn.execute(
+                            "SELECT id AS book_id, memory_id FROM books "
+                            "WHERE memory_id IS NOT NULL"
+                        ).fetchall()
+                    except sqlite3.Error:
+                        book_rows = []
+                        struct_rows = []
+                        root_rows = []
+                    if book_rows:
+                        chunk_book: dict[int, int] = {}
+                        book_meta: dict[int, dict] = {}
+                        for r in book_rows:
+                            bid = int(r["book_id"])
+                            if r["memory_id"] is not None:
+                                chunk_book[int(r["memory_id"])] = bid
+                            m = book_meta.setdefault(bid, {
+                                "title": r["title"] or "", "author": r["author"] or "",
+                                "n_chunks": 0})
+                            m["n_chunks"] += 1
+                        for r in struct_rows + root_rows:
+                            if r["memory_id"] is not None:
+                                chunk_book[int(r["memory_id"])] = int(r["book_id"])
+                        for mid in chunk_book:
+                            snodes.pop(f"{scope}:{mid}", None)
+                        remapped: dict[str, dict] = {}
+                        for e in sedges.values():
+                            a_id = int(str(e["from"]).split(":", 1)[-1])
+                            b_id = int(str(e["to"]).split(":", 1)[-1])
+                            ba, bb = chunk_book.get(a_id), chunk_book.get(b_id)
+                            if ba is None and bb is None:
+                                remapped[e["key"]] = e
+                                continue
+                            if ba is not None and ba == bb:
+                                continue  # aresta interna ao livro: fora do grafo
+                            frm = f"{scope}:{self.BOOK_ID_PREFIX}{ba}" if ba is not None else e["from"]
+                            to = f"{scope}:{self.BOOK_ID_PREFIX}{bb}" if bb is not None else e["to"]
+                            if frm == to:
+                                continue
+                            key = f"{frm}|{to}|{e['type']}"
+                            cur = remapped.get(key)
+                            if cur is None:
+                                ne = dict(e)
+                                ne.update({"key": key, "from": frm, "to": to})
+                                remapped[key] = ne
+                            else:
+                                # peso agregado com teto: somar milhares de
+                                # arestas estruturais (contains/part_of do
+                                # livro) estoura a escala visual do cliente.
+                                cur["weight"] = round(min(1.0, cur["weight"] + e["weight"]), 4)
+                                cur["count"] = int(cur.get("count") or 0) + int(e.get("count") or 0)
+                                cur["last"] = max(cur.get("last") or 0, e.get("last") or 0)
+                        sedges = remapped
+                        for bid, m in book_meta.items():
+                            nid = f"{scope}:{self.BOOK_ID_PREFIX}{bid}"
+                            snodes[nid] = {
+                                "id": nid, "kind": "book",
+                                "label": (m["title"] or f"Livro #{bid}")[:60],
+                                "title": m["title"], "text": m["title"],
+                                "name": m["title"], "author": m["author"],
+                                "book_id": bid, "chunk_count": m["n_chunks"],
+                                "source": "book", "scope": scope,
+                                "confidence": 1.0, "forgettable": False,
+                                "created_at": 0, "access_count": 0,
+                            }
                 finally:
                     conn.close()
             except (sqlite3.Error, FileNotFoundError, OSError):
                 failed_scopes.add(scope)
                 continue
-            mem_ids[scope] = {int(nid.split(":", 1)[1]) for nid in snodes}
+            # ids de memória são inteiros; o nó-livro colapsado ("{scope}:b{id}")
+            # não é memória — fica fora do conjunto de resolução de identidade.
+            mem_ids[scope] = {int(nid.split(":", 1)[1]) for nid in snodes
+                              if nid.split(":", 1)[-1].lstrip('-').isdigit()}
             nodes.update(snodes)
             nodes.update(bnodes)
             edges.update(sedges)
@@ -853,6 +940,10 @@ class GraphState:
                     # cobrem o vínculo auto-curativo e a edição do card.
                     sig = (node["name"], node["text"], node.get("memory_id"),
                            node.get("roles"), node.get("updated_at"))
+                elif node["kind"] == "book":
+                    # Nó-livro colapsado: título/autor/contagem de chunks.
+                    sig = (node.get("name"), node.get("author"),
+                           node.get("chunk_count"), node.get("book_id"))
                 elif node["kind"] == "block":
                     # Bloco muda por edição de gist/nome/membros/hierarquia/
                     # guia — sem `text`/`forgettable` (não são memórias).

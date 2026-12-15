@@ -24,6 +24,7 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import torch
 
 _HERE = Path(__file__).resolve().parent
@@ -98,6 +99,7 @@ def _make_batches(encoded: list[dict], order: list[int], batch_size: int,
 
 def _train_fold(train_eps: list[dict], encoded_tr: list[dict], args, seed: int) -> TriageSeqModel:
     torch.manual_seed(seed)
+    np.random.seed(seed)
     random.seed(seed)
     use_es = bool(getattr(args, "early_stop", True)) and len(encoded_tr) >= 20
     val_idx: list[int] = []

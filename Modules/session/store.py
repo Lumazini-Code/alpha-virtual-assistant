@@ -392,6 +392,57 @@ class SessionStore:
     def clear_resume(self, session_id: str) -> None:
         self.db.execute("DELETE FROM session_resume WHERE session_id = ?", (session_id,))
 
+    # ── shell jobs em background ──────────────────────────────────────────
+    def record_shell_job(
+        self,
+        job_id: str,
+        session_id: str,
+        execution_id: Optional[str],
+        command: str,
+        cwd: Optional[str],
+        log_path: Optional[str],
+    ) -> None:
+        """Registra um job iniciado via host_shell(background=true)."""
+        ts = now()
+        self.db.execute(
+            "INSERT INTO shell_job "
+            "  (job_id, session_id, execution_id, command, cwd, status,"
+            "   exit_code, log_path, notified, time_created, time_updated) "
+            "VALUES (?, ?, ?, ?, ?, 'running', NULL, ?, 0, ?, ?) "
+            "ON CONFLICT(job_id) DO UPDATE SET "
+            "  session_id = excluded.session_id, "
+            "  execution_id = excluded.execution_id, "
+            "  command = excluded.command, "
+            "  cwd = excluded.cwd, "
+            "  log_path = excluded.log_path, "
+            "  time_updated = excluded.time_updated",
+            (job_id, session_id, execution_id, command, cwd, log_path, ts, ts),
+        )
+
+    def pending_shell_jobs(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Jobs ainda não notificados ao modelo (running ou done sem aviso)."""
+        rows = self.db.fetchall(
+            "SELECT * FROM shell_job WHERE notified = 0 "
+            "ORDER BY time_created ASC LIMIT ?",
+            (max(1, int(limit)),),
+        )
+        return [dict(r) for r in rows]
+
+    def finish_shell_job(
+        self, job_id: str, status: str, exit_code: Optional[int]
+    ) -> None:
+        self.db.execute(
+            "UPDATE shell_job SET status = ?, exit_code = ?, time_updated = ? "
+            "WHERE job_id = ?",
+            (status, exit_code, now(), job_id),
+        )
+
+    def mark_shell_job_notified(self, job_id: str) -> None:
+        self.db.execute(
+            "UPDATE shell_job SET notified = 1, time_updated = ? WHERE job_id = ?",
+            (now(), job_id),
+        )
+
     # ── persona ───────────────────────────────────────────────────────────
     def record_persona(self, persona: str, session_id: Optional[str] = None) -> None:
         """Registra a persona usada no turno (rede de segurança do restart).

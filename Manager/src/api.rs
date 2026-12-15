@@ -182,6 +182,9 @@ pub async fn serve(
         .route("/host/write", post(crate::host_tools::write_file))
         .route("/host/edit", post(crate::host_tools::edit_file))
         .route("/host/shell", post(crate::host_tools::shell))
+        .route("/host/shell/background", post(crate::host_tools::shell_background))
+        .route("/host/shell/status", post(crate::host_tools::shell_status))
+        .route("/host/shell/kill", post(crate::host_tools::shell_kill))
         // Preview de HTML gerado pelo modelo. O Manager lê o arquivo do host
         // (mesma validação de cwd dos MCPs) e serve HTML + assets irmãos.
         .route("/preview/register", post(crate::preview::register))

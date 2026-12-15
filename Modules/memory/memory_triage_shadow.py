@@ -18,6 +18,7 @@ import logging
 import os
 import sqlite3
 import time
+from pathlib import Path
 from typing import Any, Optional
 
 log = logging.getLogger("ava.memory_triage_shadow")
@@ -32,7 +33,9 @@ SHADOW_MIN_CONFIDENCE = float(
 
 def _db_for(scope: Optional[str]) -> Optional[str]:
     """Caminho do ava_memory.db do escopo, ou None se nao existir."""
-    base = os.getenv("AVA_MEMORY_DB_DIR", "/app/Modules/memory/db")
+    base = os.getenv("AVA_MEMORY_DB_DIR", "") or str(
+        Path(os.getenv("AVA_INSTALL_DIR", str(Path.home() / ".local" / "opt" / "alpha-ai")))
+        / "Modules" / "memory" / "db")
     if not os.path.isdir(base):
         return None
     if scope:

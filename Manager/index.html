@@ -3289,18 +3289,38 @@ function scopeColor(scope) {
     scopeColorMap.set(scope, SCOPE_PALETTE[scopeColorMap.size % SCOPE_PALETTE.length]);
   return scopeColorMap.get(scope);
 }
-// Posição inicial (seed da física): setor do escopo, raio por tipo, jitter
-// estável por id (mesmo nó sempre nasce no mesmo lugar do setor).
-function scopePos(meta) {
-  const j = (hashStr(String(meta.id)) % 160) - 80;
-  if (!meta.scope) {   // global (tools/pessoas/MCP): núcleo central
-    return { x: (hashStr('g' + String(meta.id)) % 200) - 100,
-             y: (hashStr('h' + String(meta.id)) % 200) - 100 };
-  }
-  const ang = scopeIndex(meta.scope) * GOLDEN_ANGLE;
-  const r = meta.kind === 'plan' ? 330 : 250;   // planos um anel além das memórias
-  return { x: Math.cos(ang) * r + j, y: Math.sin(ang) * r + j };
+// Layout estático (sem física): espiral de sunflower por bucket
+// (escopo × kind). Cada bucket tem centro próprio num anel ao redor da
+// origem e os nós se espalham em espiral dourada a partir dele — nenhum
+// nó nasce sobre outro, e a posição é determinística por id.
+const layoutBuckets = new Map();  // bucketKey -> {cx, cy, n}
+function layoutBucketKey(meta) {
+  // chunks de livro vão pra um bucket próprio e afastado: são milhares
+  // de nós e, no bucket comum de memórias, viram um disco que domina o
+  // enquadramento inicial do grafo.
+  if (meta.source === 'book') return 'book|' + (meta.scope || 'global');
+  return (meta.scope || 'global') + '|' + (meta.kind || 'memory');
 }
+function isBookNode(meta) { return meta && meta.kind === 'book'; }
+function layoutCenter(key) {
+  if (!layoutBuckets.has(key)) {
+    const idx = layoutBuckets.size;
+    const ang = idx * GOLDEN_ANGLE;
+    const r = idx === 0 ? 0 : 420 + idx * 260;
+    // bucket de livro nasce bem longe da origem (periferia do grafo)
+    const rr = key.startsWith('book|') ? Math.max(r, 2600) : r;
+    layoutBuckets.set(key, { cx: Math.cos(ang) * rr, cy: Math.sin(ang) * rr, n: 0 });
+  }
+  return layoutBuckets.get(key);
+}
+function scopePos(meta) {
+  const b = layoutCenter(layoutBucketKey(meta));
+  const i = b.n++;
+  const r = 26 * Math.sqrt(i + 0.5);
+  const a = i * GOLDEN_ANGLE;
+  return { x: b.cx + Math.cos(a) * r, y: b.cy + Math.sin(a) * r };
+}
+function resetLayout() { layoutBuckets.clear(); }
 
 const nodes = new vis.DataSet();
 const edges = new vis.DataSet();
@@ -3345,10 +3365,14 @@ const network = new vis.Network(
   document.getElementById('network'),
   { nodes, edges },
   {
-    // Layout estático: posições vêm de scopePos() (setor por escopo +
-    // jitter estável por id) e ficam fixas. A física forceAtlas2Based
-    // travava a abertura com milhares de nós (chunks de livro).
-    physics: { enabled: false },
+    // Física reativada: o grafo de livros foi colapsado no servidor
+    // (1 nó-retângulo por livro), então o core é leve e a animação
+    // volta a ser barata. O nó-livro nasce fixo na periferia.
+    physics: {
+      solver: 'forceAtlas2Based',
+      forceAtlas2Based: { gravitationalConstant: -55, springLength: 95, springConstant: 0.05 },
+      stabilization: { iterations: 120, fit: true },
+    },
     interaction: { hover: true, tooltipDelay: 120 },
     edges: { smooth: false },
   }
@@ -3361,10 +3385,11 @@ function baseNodeOptions(meta) {
   const isPerson = meta.kind === 'person';
   const isIdentity = meta.kind === 'identity';
   const isBlock = meta.kind === 'block';
+  const isBook = meta.kind === 'book';
   const conf = Math.max(0, Math.min(1, Number(meta.confidence ?? 1)));
-  const label = (isTool || isPlan || isPerson || isIdentity || showMemoryLabels)
+  const label = (isTool || isPlan || isPerson || isIdentity || isBook || showMemoryLabels)
     ? meta.label : undefined;
-  const sizeBase = isTool ? 9 : isPlan ? 8 : isPerson ? 10 : isIdentity ? 12
+  const sizeBase = isBook ? 16 : isTool ? 9 : isPlan ? 8 : isPerson ? 10 : isIdentity ? 12
                   : isBlock ? 10 : 5;
   const sizeGrow = isBlock
     ? Math.min(Number(meta.member_count || 0), 40) * 0.55
@@ -3373,7 +3398,7 @@ function baseNodeOptions(meta) {
     id: meta.id, label, title: nodeTitle(meta),
     hidden: !nodeVisible(meta),
     shape: isTool ? 'hexagon' : isPlan ? 'diamond' : isPerson ? 'triangle'
-                 : isIdentity ? 'star' : isBlock ? 'box' : 'dot',
+                 : isIdentity ? 'star' : (isBlock || isBook) ? 'box' : 'dot',
     size: sizeBase + sizeGrow,
     opacity: (meta.kind === 'memory' || isBlock) ? 0.45 + 0.55 * conf : 1,
     // NEW (multi-escopo): borda na COR DO ESCOPO (memórias e planos);
@@ -3395,6 +3420,11 @@ function baseNodeOptions(meta) {
 }
 
 function nodeTitle(meta) {
+  if (meta.kind === 'book') {
+    return `<b>${escapeHtml(meta.name || meta.label)}</b> <span style="color:#b197fc">livro</span><br>` +
+           `<i>${escapeHtml(meta.author || '')}</i><br>` +
+           `${meta.chunk_count ?? '?'} chunks colapsados · escopo: ${escapeHtml(meta.scope || 'global')}`;
+  }
   if (meta.kind === 'block') {
     const guide = (meta.guide || '').trim();
     const cues = (meta.cues || []).slice(0, 5).map(escapeHtml).join(' · ');
@@ -3461,7 +3491,9 @@ function edgeOptions(meta, isBirth) {
     id: edgeKeyToId.get(meta.key),
     from: meta.from, to: meta.to,
     color: { color: isBirth ? '#51cf66' : st.color, opacity: Math.min(0.8, 0.15 + w * 0.7) },
-    width: 0.5 + w * 4,
+    // teto de largura: aresta agregada do livro soma milhares de pesos
+    // estruturais (3330) — sem teto vira um borrão triangular na tela.
+    width: Math.min(6, 0.5 + w * 4),
     title: `<b>${st.name}</b> · peso ${w.toFixed(3)} · co-ativações: ${meta.count || 0}` +
            (meta.last ? `<br>última: ${new Date(meta.last * 1000).toLocaleString('pt-BR')}` : ''),
   };
@@ -3561,9 +3593,11 @@ function applyNodes(list, birth) {
     if (nodes.get(meta.id)) updates.push(baseNodeOptions(meta));
     else {
       const opt = baseNodeOptions(meta);
-      const pos = scopePos(meta);   // nasce no setor do escopo, posição fixa (sem física)
+      const pos = scopePos(meta);   // seed da física por bucket (escopo × kind)
       opt.x = pos.x; opt.y = pos.y;
-      opt.fixed = { x: true, y: true };
+      // Só o nó-livro (retângulo colapsado) fica fixo, na periferia;
+      // o core anima livre com a física.
+      if (meta.kind === 'book') opt.fixed = { x: true, y: true };
       if (birth) opt.color = { background: BASE_NODE_BG, border: '#51cf66' };
       additions.push(opt);
     }
@@ -3759,7 +3793,7 @@ function tick() {
       edgeUpdates.push({
         id,
         color: { color: st.color, opacity: Math.min(0.95, m + 0.25) },
-        width: 0.5 + (meta.weight || 0) * 4 + m * 2.5,
+        width: Math.min(8, 0.5 + (meta.weight || 0) * 4 + m * 2.5),
       });
     }
   }
@@ -4137,6 +4171,7 @@ function applySnapshot(g){
   }
   if (g && g.rev) lastSnapshotRev = g.rev;
   nodes.clear(); edges.clear();
+  resetLayout();
   nodeMeta.clear(); edgeMeta.clear(); edgeKeyToId.clear(); edgeSeq = 0;
   activation.clear(); isSeed.clear(); bornTs.clear();
   scopeOrder.length = 0; scopeColorMap.clear();
@@ -4145,6 +4180,11 @@ function applySnapshot(g){
   activeScope = g.active_scope || 'general';
   applyNodes(g.nodes || [], false);
   applyEdges(g.edges || [], false);
+  // Enquadramento inicial só nos nós-core (tools/planos/memórias comuns):
+  // os milhares de chunks de livro ficam na periferia, fora do fit.
+  const coreIds = (g.nodes || []).filter(m => !isBookNode(m)).map(m => m.id);
+  if (coreIds.length) network.fit({ nodes: coreIds, animation: false });
+  else network.fit({ animation: false });
   renderScopeBar();
   const key = `${nodeMeta.size}/${edgeMeta.size}/${scopeOrder.length}`;
   if (key !== lastSnapshotKey) {

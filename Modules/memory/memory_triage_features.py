@@ -32,7 +32,7 @@ import numpy as np
 
 # Versao do layout de features. Bump obrigatorio em qualquer mudanca de ordem,
 # dimensao ou normalizacao -- o artefato treinado deixa de casar.
-FEATURE_VERSION = "triage_v2"
+FEATURE_VERSION = "triage_v3"
 
 EMB_DIM = 384
 # SEM blocos de embedding desde a v2. N_BLOCKS=0 mantem a formula
@@ -55,9 +55,9 @@ SCALAR_NAMES: tuple[str, ...] = (
     "has_deictic",     # "isso", "aquilo", "ele"...
     "position_norm",   # indice do segmento no turno / 4
     "attempt_index_norm",
-    "weight",          # peso do exemplo (probe/sintetico < 1)
-    "gate_score",      # score do gate cross-encoder da Fase 1
-    "gate_missing",
+    # weight/gate_score/gate_missing removidos na v3: weight e metadado do
+    # rotulo (origem/forca), nao observacao -- nao existe no serving; gate_score
+    # era constante no treino (11/1144 linhas, todas suprimidas).
     "same_scope_hint", # candidato e segmento no mesmo escopo (nao e o target)
     # ── v2: contexto do par que o vetor de embedding nao carregava ──────────
     # Quantos candidatos aquele segmento enfrentou. Muda a decisao: com 1
@@ -135,9 +135,13 @@ def scalar_block(row: dict, *, now: Optional[float] = None,
     Campos ausentes viram 0.0 e ligam o flag de ausencia correspondente --
     nunca inventamos um valor plausivel para uma feature que nao foi medida.
     """
-    import time as _time
-
-    now = _time.time() if now is None else now
+    # Idade do candidato ancorada no turno (row['created_at']), nao no relogio
+    # de parede: treino e serving precisam produzir o mesmo numero para a mesma
+    # linha, e time.time() deslocaria a distribuicao a cada dia sem mudar o dado.
+    # Sem created_at na linha, cai para o parametro now explicito do chamador.
+    if now is None:
+        turn_at = row.get("created_at")
+        now = _f(turn_at) if turn_at not in (None, "") else 0.0
 
     ce = row.get("cross_encoder_score")
     ce_missing = 1.0 if ce is None or ce == "" else 0.0
@@ -151,9 +155,6 @@ def scalar_block(row: dict, *, now: Optional[float] = None,
         age_days = max(0.0, (now - _f(created)) / 86400.0)
     else:
         age_days = 0.0
-
-    gate = row.get("gate_score")
-    gate_missing = 1.0 if gate is None or gate == "" else 0.0
 
     n_chars = _f(row.get("n_chars"))
 
@@ -186,9 +187,6 @@ def scalar_block(row: dict, *, now: Optional[float] = None,
         1.0 if _f(row.get("has_deictic")) > 0 else 0.0,
         min(max(_f(row.get("segment_index")) / 4.0, 0.0), 1.0),
         min(max(_f(row.get("attempt_index")) / 3.0, 0.0), 1.0),
-        _f(row.get("weight"), 1.0),
-        _f(gate),
-        gate_missing,
         float(same_scope_hint),
         n_cand_norm,
         n_cand_missing,

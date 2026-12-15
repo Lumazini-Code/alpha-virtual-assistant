@@ -2205,7 +2205,7 @@ async def _triage_segment_probe(segments: list[dict], candidates: list[dict],
         keep = bool(r.get("keep")) and bool(text)
         out.append({
             "segment_index": int(items[idx].get("index") or idx),
-            "text": text[:600],
+            "text": text,
             "keep": keep,
             "reason": (r.get("reason") or "probe_keep" if keep else "probe_reject"),
         })
@@ -2250,7 +2250,7 @@ async def _triage_synthetic_probe(items: list[dict], candidates: list[dict]) -> 
             continue  # teacher discordou da perturbação esperada — descarta
         out.append({
             "kind": chosen[idx].get("kind") or "synthetic",
-            "text": (r.get("text") or chosen[idx].get("text") or "").strip()[:600],
+            "text": (r.get("text") or chosen[idx].get("text") or "").strip(),
             "action": actual,
         })
     return out

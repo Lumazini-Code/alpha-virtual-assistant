@@ -25,7 +25,8 @@ use serde_json::json;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
-    time::{Duration, Instant},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::process::Command;
 
@@ -233,6 +234,13 @@ pub struct ShellRequest {
     pub cwd: Option<String>,
     #[serde(default)]
     pub timeout_s: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub struct ShellJobRequest {
+    pub job_id: String,
+    #[serde(default)]
+    pub tail_chars: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -625,6 +633,266 @@ pub async fn shell(
         }))
         .into_response(),
     }
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// Shell em background (job desacoplado do Manager)
+// ════════════════════════════════════════════════════════════════════════
+// O processo nasce via setsid (nova sessão, sem terminal controlador) com
+// stdout/stderr redirecionados para arquivos em
+// ~/.cache/alpha-ai/shell-jobs/<job_id>/. Sobrevive a restart do Manager e
+// do orchestrator: o estado é só arquivo (pid, starttime, exit_code, log).
+// O status confere /proc/<pid>/stat (campo starttime) para não confundir
+// um pid reutilizado com o job original.
+
+static SHELL_JOB_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn shell_jobs_dir() -> PathBuf {
+    crate::api::host_home_dir()
+        .join(".cache")
+        .join("alpha-ai")
+        .join("shell-jobs")
+}
+
+fn shell_job_dir(job_id: &str) -> Option<PathBuf> {
+    // job_id é gerado aqui (timestamp+contador); qualquer coisa fora do
+    // alfabeto esperado é rejeitada para não virar path traversal.
+    if job_id.is_empty()
+        || job_id.len() > 64
+        || !job_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    Some(shell_jobs_dir().join(job_id))
+}
+
+fn new_shell_job_id() -> String {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let seq = SHELL_JOB_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{now_ms:x}-{seq:x}")
+}
+
+fn shell_job_read_pid(dir: &Path) -> Option<(u32, String)> {
+    let raw = std::fs::read_to_string(dir.join("pid")).ok()?;
+    let mut parts = raw.split_whitespace();
+    let pid: u32 = parts.next()?.parse().ok()?;
+    let starttime = parts.next().unwrap_or("").to_string();
+    Some((pid, starttime))
+}
+
+/// Lê o starttime (campo 22) de /proc/<pid>/stat. O campo comm entre
+/// parênteses pode conter espaços/parênteses, então o parse começa depois
+/// do último ')'.
+fn proc_starttime(pid: u32) -> Option<String> {
+    let raw = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after = raw.rsplit(')').next()?;
+    // after começa no campo 3 (state); starttime é o campo 22 -> índice 19.
+    after.split_whitespace().nth(19).map(|s| s.to_string())
+}
+
+fn proc_state(pid: u32) -> Option<String> {
+    let raw = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after = raw.rsplit(')').next()?;
+    // after começa no campo 3 (state).
+    after.split_whitespace().next().map(|s| s.to_string())
+}
+
+fn shell_job_running(dir: &Path) -> Option<u32> {
+    let (pid, starttime) = shell_job_read_pid(dir)?;
+    // Sem /proc/<pid> o processo não existe mais (o wrapper só grava o pid,
+    // sem starttime) — tratar como terminado, nunca como "rodando".
+    let cur_start = proc_starttime(pid)?;
+    if !starttime.is_empty() && cur_start != starttime {
+        // pid reutilizado por outro processo: o job original já acabou.
+        return None;
+    }
+    // Zumbi (Z): o processo terminou, só falta o pai dar wait.
+    match proc_state(pid).as_deref() {
+        Some("Z") | Some("X") | Some("x") => None,
+        _ => Some(pid),
+    }
+}
+
+fn shell_job_exit_code(dir: &Path) -> Option<i32> {
+    std::fs::read_to_string(dir.join("exit_code"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn shell_job_tail(dir: &Path, tail_chars: usize) -> String {
+    let raw = std::fs::read(dir.join("log")).unwrap_or_default();
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let total = text.chars().count();
+    if total <= tail_chars {
+        return text;
+    }
+    let skip = total - tail_chars;
+    let tail: String = text.chars().skip(skip).collect();
+    format!("[…{skip} chars anteriores omitidos…]\n{tail}")
+}
+
+fn shell_job_status_json(dir: &Path, job_id: &str, tail_chars: usize) -> serde_json::Value {
+    let running_pid = shell_job_running(dir);
+    let exit_code = shell_job_exit_code(dir);
+    let (status, pid_out) = match (running_pid, exit_code) {
+        (Some(pid), _) => ("running", Some(pid)),
+        (None, Some(_)) => ("done", shell_job_read_pid(dir).map(|(p, _)| p)),
+        (None, None) => ("unknown", shell_job_read_pid(dir).map(|(p, _)| p)),
+    };
+    json!({
+        "ok": true,
+        "job_id": job_id,
+        "status": status,
+        "pid": pid_out,
+        "exit_code": exit_code,
+        "log_path": dir.join("log").to_string_lossy(),
+        "stdout_tail": shell_job_tail(dir, tail_chars),
+        "stderr_tail": "",
+    })
+}
+
+pub async fn shell_background(
+    headers: HeaderMap,
+    Json(req): Json<ShellRequest>,
+) -> Response {
+    if let Err(resp) = require_token(&headers) {
+        return resp;
+    }
+    if req.command.trim().is_empty() {
+        return err(StatusCode::BAD_REQUEST, "command vazio");
+    }
+    let cwd = match resolve_cwd(req.cwd.as_deref()) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let job_id = new_shell_job_id();
+    let Some(dir) = shell_job_dir(&job_id) else {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "job_id inválido");
+    };
+    if let Err(e) = tokio::fs::create_dir_all(&dir).await {
+        return err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("falha ao criar diretório do job: {e}"),
+        );
+    }
+    let log_path = dir.join("log");
+    let pid_path = dir.join("pid");
+    let exit_path = dir.join("exit_code");
+    // Wrapper: grava pid/starttime do filho e o exit_code ao terminar.
+    // $$ é o pid do bash interno; o setsid externo garante sessão própria.
+    let inner = format!(
+        "echo $$ > {}; ( {} ) > {} 2>&1; echo $? > {}",
+        sh_quote(&pid_path.to_string_lossy()),
+        req.command,
+        sh_quote(&log_path.to_string_lossy()),
+        sh_quote(&exit_path.to_string_lossy()),
+    );
+    let mut cmd = Command::new("setsid");
+    #[cfg(target_os = "windows")]
+    {
+        cmd = Command::new("cmd");
+        cmd.args(["/C", &req.command]);
+    }
+    #[cfg(not(target_os = "windows"))]
+    cmd.args(["bash", "-lc", &inner]);
+    cmd.current_dir(&cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(false);
+    match cmd.spawn() {
+        Ok(_child) => {
+            // O pid/starttime são gravados pelo wrapper; dá uma janela curta
+            // para o arquivo aparecer antes de responder.
+            for _ in 0..20 {
+                if pid_path.exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let pid = shell_job_read_pid(&dir).map(|(p, _)| p);
+            Json(json!({
+                "ok": true,
+                "job_id": job_id,
+                "status": "running",
+                "pid": pid,
+                "cwd": cwd.to_string_lossy(),
+                "log_path": log_path.to_string_lossy(),
+            }))
+            .into_response()
+        }
+        Err(e) => err(
+            StatusCode::BAD_GATEWAY,
+            format!("falha ao iniciar shell em background: {e}"),
+        ),
+    }
+}
+
+pub async fn shell_status(
+    headers: HeaderMap,
+    Json(req): Json<ShellJobRequest>,
+) -> Response {
+    if let Err(resp) = require_token(&headers) {
+        return resp;
+    }
+    let Some(dir) = shell_job_dir(&req.job_id) else {
+        return err(StatusCode::BAD_REQUEST, "job_id inválido");
+    };
+    if !dir.is_dir() {
+        return err(StatusCode::NOT_FOUND, "job não encontrado");
+    }
+    let tail = req.tail_chars.unwrap_or(8000).min(200_000);
+    Json(shell_job_status_json(&dir, &req.job_id, tail)).into_response()
+}
+
+pub async fn shell_kill(
+    headers: HeaderMap,
+    Json(req): Json<ShellJobRequest>,
+) -> Response {
+    if let Err(resp) = require_token(&headers) {
+        return resp;
+    }
+    let Some(dir) = shell_job_dir(&req.job_id) else {
+        return err(StatusCode::BAD_REQUEST, "job_id inválido");
+    };
+    if !dir.is_dir() {
+        return err(StatusCode::NOT_FOUND, "job não encontrado");
+    }
+    let Some(pid) = shell_job_running(&dir) else {
+        let tail = req.tail_chars.unwrap_or(8000).min(200_000);
+        return Json(shell_job_status_json(&dir, &req.job_id, tail)).into_response();
+    };
+    // O job é líder de sessão/grupo (setsid): matar o grupo derruba o
+    // comando e os filhos dele, sem tocar em outros processos.
+    let _ = Command::new("kill")
+        .args(["-TERM", &format!("-{pid}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    if shell_job_running(&dir).is_some() {
+        let _ = Command::new("kill")
+            .args(["-KILL", &format!("-{pid}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
+    let tail = req.tail_chars.unwrap_or(8000).min(200_000);
+    Json(shell_job_status_json(&dir, &req.job_id, tail)).into_response()
+}
+
+/// Aspas simples de shell para um caminho (escapa aspas internas).
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 // ════════════════════════════════════════════════════════════════════════

@@ -45,6 +45,9 @@ def _repo_root() -> Path:
 
 
 def _install_root() -> Path:
+    env = os.getenv("AVA_INSTALL_DIR", "")
+    if env:
+        return Path(env)
     return Path.home() / ".local" / "opt" / "alpha-ai"
 
 
@@ -251,9 +254,19 @@ def _vote_labels(rows: list[dict]) -> tuple[Optional[str], float, bool, int]:
 
 
 def _resolve_segment(rows: list[dict], gold: dict[tuple[str, int], str],
-                     dbkey: str) -> dict:
+                     dbkey: str, session_texts: Optional[dict] = None) -> dict:
     text = max((r["segment_text"] for r in rows), key=len)
     truncated = _sha1(text) != rows[0]["segment_hash"] and len(text.strip()) >= _TRUNCATED_CHARS
+    # Reconstrucao: texto cortado em 600 chars no log antigo pode ser
+    # recuperado integral pelo session store (chave = segment_hash). So vale
+    # se o hash do texto recuperado bater com o gravado.
+    reconstructed = False
+    if truncated and session_texts:
+        full = session_texts.get(rows[0]["segment_hash"]) or ""
+        if full and _sha1(full) == rows[0]["segment_hash"]:
+            text = full
+            truncated = False
+            reconstructed = True
 
     gold_labels = [gold[(dbkey, r["sample_id"])] for r in rows
                    if (dbkey, r["sample_id"]) in gold]
@@ -296,10 +309,14 @@ def _resolve_segment(rows: list[dict], gold: dict[tuple[str, int], str],
     elif vote_raw:
         raw, source = vote_raw, "hard"
         base = max((float(r["weight"] or 1.0) for r in rows), default=1.0)
-        # Discordancia entre execucoes e ruido conhecido: desce o peso em
-        # vez de apagar o exemplo (o sinal fronteira vive nesses casos).
-        factor = agreement if n_votes >= 2 else 1.0
-        weight = base * max(factor, 0.25)
+        # Empate entre execucoes nao e fronteira util: e rotulo sem sinal.
+        # Fica fora do treino (excluded_reason) mas continua no episodio para
+        # avaliacao como fatia separada.
+        if ambiguous:
+            weight = 0.0
+        else:
+            factor = agreement if n_votes >= 2 else 1.0
+            weight = base * max(factor, 0.25)
     elif gate:
         raw, source = _majority(gate), "gate"
         weight = 0.6
@@ -330,7 +347,10 @@ def _resolve_segment(rows: list[dict], gold: dict[tuple[str, int], str],
         "teacher_targets": targets,
         "teacher_emitted": int(any(r["teacher_emitted"] for r in rows)),
         "truncated": bool(truncated),
-        "excluded_reason": "text_truncated" if truncated else "",
+        "reconstructed": bool(reconstructed),
+        "excluded_reason": ("text_truncated" if truncated
+                            else "vote_ambiguous" if ambiguous and not gold_labels
+                            else ""),
     }
 
 
@@ -457,13 +477,14 @@ def build_episodes(memory_dbs: list[str], session_db: str = "") -> list[dict]:
                             "rank": None, "created_at": None,
                         }
                         cand_map[cid] = cur
-                    if len(r["candidate_text"]) > len(cur["text"]):
+                    # Uma linha-fonte por candidato: texto/score/rank da MESMA
+                    # linha. Misturar max de score de outra linha criava um
+                    # candidato que nao existe no serving.
+                    if not cur["text"] and r["candidate_text"]:
                         cur["text"] = r["candidate_text"]
-                    if r["cosine"] is not None:
-                        cur["score"] = r["cosine"] if cur["score"] is None else max(cur["score"], r["cosine"])
+                        cur["score"] = r["cosine"]
+                        cur["rank"] = r["rank"]
                     cur["used_in_answer"] = max(cur["used_in_answer"], r["used_in_answer"])
-                    if r["rank"] is not None:
-                        cur["rank"] = r["rank"] if cur["rank"] is None else min(cur["rank"], r["rank"])
                     if cur["created_at"] is None:
                         cur["created_at"] = r["candidate_created_at"]
 
@@ -485,10 +506,9 @@ def build_episodes(memory_dbs: list[str], session_db: str = "") -> list[dict]:
                         "rank": None, "created_at": None,
                     }
                     cand_map[cid] = cur
-                    if len(c.get("text") or "") > len(cur["text"]):
+                    if not cur["text"] and c.get("text"):
                         cur["text"] = c.get("text") or ""
-                    if c.get("score") is not None:
-                        cur["score"] = c["score"] if cur["score"] is None else max(cur["score"], c["score"])
+                        cur["score"] = c.get("score")
                     cur["used_in_answer"] = max(cur["used_in_answer"],
                                                 int(bool(c.get("used_in_answer"))))
 
@@ -503,7 +523,7 @@ def build_episodes(memory_dbs: list[str], session_db: str = "") -> list[dict]:
 
                 segments = []
                 for seg_hash, srows in seg_rows.items():
-                    seg = _resolve_segment(srows, gold, dbkey)
+                    seg = _resolve_segment(srows, gold, dbkey, session_texts)
                     resolved, unresolved = _resolve_targets(seg, candidates)
                     seg["pointer_targets"] = resolved
                     seg["unresolved_targets"] = unresolved
@@ -584,7 +604,8 @@ def encode_episode(episode: dict, vocab_size: int = DEFAULT_VOCAB_SIZE,
         "action_labels": [action_index.get(s.get("action") or "", -1)
                           if s.get("action") in ACTION_CLASSES else -1
                           for s in episode["segments"]],
-        "action_weights": [float(s.get("weight") or 0.0) for s in episode["segments"]],
+        "action_weights": [0.0 if s.get("excluded_reason") else float(s.get("weight") or 0.0)
+                           for s in episode["segments"]],
         "label_sources": [s.get("label_source") or "" for s in episode["segments"]],
         "pointer_targets": [list(s.get("pointer_targets") or [])
                             for s in episode["segments"]],
@@ -597,13 +618,45 @@ def split_grouped(episodes: Sequence[dict], seed: int = 13,
     """Fold por sessao: nenhuma sessao aparece em dois folds.
 
     Balanceia por numero de episodios (greedy) apos embaralhar com a seed,
-    para nao depender da ordem de insercao dos bancos.
+    para nao depender da ordem de insercao dos bancos. Episodios que dividem
+    um segment_hash caem no mesmo fold (union-find): o mesmo texto em outra
+    sessao nao pode vazar treino/teste.
     """
     import random
 
-    groups: dict[tuple[str, str], list[int]] = collections.defaultdict(list)
+    parent = list(range(len(episodes)))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: int, b: int) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    by_hash: dict[str, int] = {}
+    by_session: dict[tuple[str, str], int] = {}
     for i, ep in enumerate(episodes):
-        groups[((ep.get("db") or ""), (ep.get("session_id") or ""))].append(i)
+        sk = ((ep.get("db") or ""), (ep.get("session_id") or ""))
+        if sk in by_session:
+            _union(i, by_session[sk])
+        else:
+            by_session[sk] = i
+        for s in ep.get("segments") or []:
+            h = s.get("hash") or ""
+            if h and h in by_hash:
+                _union(i, by_hash[h])
+            elif h:
+                by_hash[h] = i
+
+    # Grupo = componente conexo (sessao + hashes compartilhados): sessao e
+    # texto repetido em outra sessao nao podem cair em folds diferentes.
+    groups: dict[int, list[int]] = collections.defaultdict(list)
+    for i in range(len(episodes)):
+        groups[_find(i)].append(i)
     keys = list(groups)
     rng = random.Random(seed)
     rng.shuffle(keys)
@@ -629,6 +682,8 @@ def audit_counts(episodes: Sequence[dict]) -> dict:
     seg_counts: list[int] = []
     agreements: list[float] = []
     ambiguous = 0
+    excluded: collections.Counter = collections.Counter()
+    reconstructed = 0
     for ep in episodes:
         sessions.add((ep.get("db") or "", ep.get("session_id") or ""))
         cand_counts.append(len(ep["candidates"]))
@@ -643,6 +698,10 @@ def audit_counts(episodes: Sequence[dict]) -> dict:
                     ambiguous += 1
             unresolved += len(s.get("unresolved_targets") or [])
             resolved_pairs += len(s.get("pointer_targets") or [])
+            if s.get("excluded_reason"):
+                excluded[s["excluded_reason"]] += 1
+            if s.get("reconstructed"):
+                reconstructed += 1
     cand_counts.sort()
     seg_counts.sort()
 
@@ -663,6 +722,8 @@ def audit_counts(episodes: Sequence[dict]) -> dict:
         "segments_multivote": len(agreements),
         "vote_agreement_mean": round(sum(agreements) / len(agreements), 4) if agreements else 0.0,
         "segments_ambiguous": ambiguous,
+        "segments_excluded_from_training": dict(excluded),
+        "segments_reconstructed_from_session": reconstructed,
         "candidates_per_episode_median": _pct(cand_counts, 0.5),
         "candidates_per_episode_max": cand_counts[-1] if cand_counts else 0,
         "segments_per_episode_median": _pct(seg_counts, 0.5),

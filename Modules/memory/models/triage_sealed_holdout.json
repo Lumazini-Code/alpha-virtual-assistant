@@ -1,0 +1,46 @@
+{
+  "dataset_hash": "a9a4cef455ff0d6c",
+  "seed": 13,
+  "frac": 0.2,
+  "holdout_sessions": [
+    [
+      "db",
+      "diag-nameerror-fix"
+    ],
+    [
+      "db",
+      "ses_mwhzwu3w105g8flf"
+    ],
+    [
+      "db",
+      "ses_mx24yg88nt0u29rc"
+    ],
+    [
+      "db",
+      "ses_mx3o2yjby82vsxtg"
+    ],
+    [
+      "db",
+      "ses_mxd8va6slb6asb1f"
+    ],
+    [
+      "db",
+      "ses_mxdknq0jf1i8u97j"
+    ],
+    [
+      "db",
+      "ses_mxhqa2vna1kfjey8"
+    ],
+    [
+      "db",
+      "ses_mxht1w5syqac5apj"
+    ],
+    [
+      "db",
+      "ses_verify_logging_v2"
+    ]
+  ],
+  "n_sessions_total": 46,
+  "sealed_at": 1797372659.1355968,
+  "note": "Holdout selado Etapa 3: nao usar em decisao de modelo/limiar. --final toca uma vez."
+}
