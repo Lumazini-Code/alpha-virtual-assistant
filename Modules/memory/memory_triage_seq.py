@@ -660,15 +660,44 @@ def split_grouped(episodes: Sequence[dict], seed: int = 13,
     keys = list(groups)
     rng = random.Random(seed)
     rng.shuffle(keys)
-    keys.sort(key=lambda k: -len(groups[k]))
+
+    # Estratificacao por classe RARA, nao por tamanho. Balancear so o numero
+    # de episodios deixava folds com 22 DISCARD e outros com 51 -- a classe
+    # rara e o que a metrica mede, entao e ela que precisa estar distribuida.
+    # O grupo (sessao + hash) continua inteiro: estratificar nao quebra o
+    # isolamento, so muda a ordem de alocacao.
+    rare = ("DISCARD", "MERGE")
+
+    def _rare_count(key: int) -> dict[str, int]:
+        out = {c: 0 for c in rare}
+        for i in groups[key]:
+            for s in episodes[i].get("segments") or []:
+                a = s.get("action")
+                if a in out and not s.get("excluded_reason"):
+                    out[a] += 1
+        return out
+
+    counts = {k: _rare_count(k) for k in keys}
+    # Maior grupo primeiro dentro de cada classe rara: aloca o que e dificil
+    # de encaixar antes de o espaco acabar.
+    keys.sort(key=lambda k: (-sum(counts[k].values()), -len(groups[k])))
 
     fold_of = [0] * len(episodes)
     sizes = [0] * n_folds
+    rare_sizes = {c: [0] * n_folds for c in rare}
     for key in keys:
-        fold = min(range(n_folds), key=lambda f: sizes[f])
+        # Custo = quanto este grupo desequilibraria cada classe rara, somado
+        # ao desequilibrio de tamanho (peso menor: e so para nao degenerar).
+        def _cost(f: int) -> float:
+            c = sum((rare_sizes[r][f] + counts[key][r]) ** 2
+                    for r in rare)
+            return c + 0.01 * (sizes[f] + len(groups[key])) ** 2
+        fold = min(range(n_folds), key=_cost)
         for i in groups[key]:
             fold_of[i] = fold
         sizes[fold] += len(groups[key])
+        for r in rare:
+            rare_sizes[r][fold] += counts[key][r]
     return fold_of
 
 

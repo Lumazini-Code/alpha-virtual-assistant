@@ -1,5 +1,5 @@
 {
-  "dataset_hash": "a9a4cef455ff0d6c",
+  "dataset_hash": "23de9c6794fc5866",
   "seed": 13,
   "frac": 0.2,
   "holdout_sessions": [
@@ -9,7 +9,15 @@
     ],
     [
       "db",
+      "etapa3-smoke"
+    ],
+    [
+      "db",
       "ses_mwhzwu3w105g8flf"
+    ],
+    [
+      "db",
+      "ses_mx0zwdacc3l3tgtl"
     ],
     [
       "db",
@@ -17,15 +25,11 @@
     ],
     [
       "db",
-      "ses_mx3o2yjby82vsxtg"
+      "ses_mx5etzjv3jqixu20"
     ],
     [
       "db",
-      "ses_mxd8va6slb6asb1f"
-    ],
-    [
-      "db",
-      "ses_mxdknq0jf1i8u97j"
+      "ses_mxemr4xahcefh059"
     ],
     [
       "db",
@@ -40,7 +44,7 @@
       "ses_verify_logging_v2"
     ]
   ],
-  "n_sessions_total": 46,
-  "sealed_at": 1797372659.1355968,
+  "n_sessions_total": 48,
+  "sealed_at": 1797382910.4224763,
   "note": "Holdout selado Etapa 3: nao usar em decisao de modelo/limiar. --final toca uma vez."
 }

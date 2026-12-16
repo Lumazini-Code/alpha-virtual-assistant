@@ -1,0 +1,194 @@
+{
+  "model_version": "triage_v1",
+  "feature_version": "triage_v3",
+  "feature_fingerprint": "fc4e68242f66eb7b",
+  "input_dim": 17,
+  "pair_classes": [
+    "ADD",
+    "NOOP",
+    "UPDATE",
+    "MERGE",
+    "DISCARD"
+  ],
+  "pair_classes_all": [
+    "ADD",
+    "NOOP",
+    "UPDATE",
+    "CONFLICT",
+    "MERGE",
+    "DISCARD"
+  ],
+  "head": "logreg_C0.02",
+  "temperature": 1.5381,
+  "calibration": {
+    "method": "oof_temperature",
+    "temperature": 1.5381,
+    "oof_folds": 5,
+    "oof_n": 3183,
+    "ece_before": 0.1354,
+    "ece_after": 0.0548,
+    "ece_holdout_before": 0.13,
+    "ece_holdout_after": 0.0582,
+    "decision_threshold": 0.18,
+    "threshold_metric": "cost_5x_add_vs_rest"
+  },
+  "ece_before": 0.13,
+  "ece_after": 0.0582,
+  "baseline_majority_acc": 0.7229,
+  "model_acc": 0.2736,
+  "beats_baseline": true,
+  "beats_baseline_by": "macro_f1",
+  "classes_predicted": 5,
+  "collapsed": false,
+  "baseline_majority_macro_f1": 0.1678,
+  "macro_f1_holdout": 0.1911,
+  "per_class": {
+    "ADD": {
+      "precision": 0.9127,
+      "recall": 0.2808,
+      "f1": 0.4295,
+      "support": 819
+    },
+    "NOOP": {
+      "precision": 0.0874,
+      "recall": 0.1429,
+      "f1": 0.1085,
+      "support": 112
+    },
+    "UPDATE": {
+      "precision": 0.152,
+      "recall": 0.2313,
+      "f1": 0.1834,
+      "support": 134
+    },
+    "MERGE": {
+      "precision": 0.0494,
+      "recall": 0.3429,
+      "f1": 0.0863,
+      "support": 35
+    },
+    "DISCARD": {
+      "precision": 0.0837,
+      "recall": 0.6364,
+      "f1": 0.1479,
+      "support": 33
+    }
+  },
+  "confusion": {
+    "ADD": {
+      "ADD": 230,
+      "NOOP": 111,
+      "UPDATE": 130,
+      "MERGE": 195,
+      "DISCARD": 153
+    },
+    "NOOP": {
+      "ADD": 11,
+      "NOOP": 16,
+      "UPDATE": 38,
+      "MERGE": 6,
+      "DISCARD": 41
+    },
+    "UPDATE": {
+      "ADD": 6,
+      "NOOP": 39,
+      "UPDATE": 31,
+      "MERGE": 26,
+      "DISCARD": 32
+    },
+    "MERGE": {
+      "ADD": 3,
+      "NOOP": 12,
+      "UPDATE": 4,
+      "MERGE": 12,
+      "DISCARD": 4
+    },
+    "DISCARD": {
+      "ADD": 2,
+      "NOOP": 5,
+      "UPDATE": 1,
+      "MERGE": 4,
+      "DISCARD": 21
+    }
+  },
+  "challenger_gbdt": {
+    "available": true,
+    "acc": 0.6796,
+    "macro_f1": 0.2476,
+    "per_class": {
+      "ADD": {
+        "precision": 0.75,
+        "recall": 0.9158,
+        "f1": 0.8246,
+        "support": 819
+      },
+      "NOOP": {
+        "precision": 0.1538,
+        "recall": 0.0536,
+        "f1": 0.0795,
+        "support": 112
+      },
+      "UPDATE": {
+        "precision": 0.0976,
+        "recall": 0.0299,
+        "f1": 0.0457,
+        "support": 134
+      },
+      "MERGE": {
+        "precision": 0.0769,
+        "recall": 0.0286,
+        "f1": 0.0417,
+        "support": 35
+      },
+      "DISCARD": {
+        "precision": 0.225,
+        "recall": 0.2727,
+        "f1": 0.2466,
+        "support": 33
+      }
+    }
+  },
+  "cv_by_session": {
+    "folds": 5,
+    "macro_f1_mean": 0.1916,
+    "macro_f1_std": 0.0364,
+    "macro_f1_by_fold": [
+      0.1911,
+      0.1498,
+      0.1791,
+      0.259,
+      0.1788
+    ],
+    "acc_mean": 0.2621,
+    "acc_std": 0.0257
+  },
+  "n_train": 3183,
+  "n_test": 1133,
+  "n_rows": 4316,
+  "label_counts": {
+    "ADD": 2986,
+    "NOOP": 477,
+    "UPDATE": 433,
+    "DISCARD": 271,
+    "MERGE": 149
+  },
+  "dataset_hash": "a59cf3f9f79127ec",
+  "trained_at": 1797383322.7153094,
+  "parity_max_diff": 8.940696716308594e-08,
+  "feature_fingerprint_at_train": "fc4e68242f66eb7b",
+  "n_features": 17,
+  "dataset_audit_verdict": "usable_with_caveats",
+  "dataset_audit_problems": [],
+  "trained_on_failing_audit": false,
+  "authority": "none",
+  "authority_reason": "custo 5x empata com o baseline em todos os limiares; veto em P(ADD)<0.20 perde 3,3% dos ADD para pegar 7,2% dos nao-ADD (precisao 0,356) -- nao compensa",
+  "veto_measured": {
+    "threshold": 0.2,
+    "add_lost": "38/1156 (3,3%)",
+    "non_add_caught": "21/291 (7,2%)",
+    "precision": 0.356,
+    "cost_5x": 0.3179,
+    "baseline_cost_5x": 0.2011
+  },
+  "notes": "shadow mode: a rede nao tem autoridade de escrita"
+}

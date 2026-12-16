@@ -168,6 +168,16 @@ async def run_shadow(turn_id: str, scope: Optional[str],
     if resp.get("degraded"):
         return {"ran": False, "reason": resp.get("reason") or "degraded"}
 
+    # Autoridade declarada no artefato. "none" = a rede so observa: grava
+    # shadow_pred e NADA mais. O campo existe para que a promocao seja uma
+    # decisao explicita no artefato, nao um efeito colateral de o modelo
+    # estar carregado. Se um dia virar "veto", o unico efeito permitido e
+    # marcar abstencao -- nunca escrever memoria.
+    authority = str(resp.get("authority") or "none").strip().lower()
+    if authority not in ("none", "veto"):
+        log.info(f"[TRIAGE-SHADOW] autoridade desconhecida "
+                 f"({authority!r}); tratando como none")
+
     pairs = resp.get("pairs") or []
     # Aplica o limiar: confianca baixa vira abstencao explicita.
     for p in pairs:
@@ -211,7 +221,8 @@ async def run_shadow(turn_id: str, scope: Optional[str],
         return {"ran": True, "pairs": len(pairs), "written": 0,
                 "reason": "write_failed"}
 
-    log.info(f"[TRIAGE-SHADOW] turn={turn_id} pares={len(pairs)} "
+    log.info(f"[TRIAGE-SHADOW] turn={turn_id} autoridade={authority} "
+             f"pares={len(pairs)} "
              f"gravados={written} modelo={resp.get('model_version')}")
     return {"ran": True, "pairs": len(pairs), "written": written, "reason": ""}
 

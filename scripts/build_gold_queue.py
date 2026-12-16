@@ -59,6 +59,12 @@ def main(argv: list[str] | None = None) -> int:
             if prio == 0 or (reason == "gate_only" and not args.include_gate):
                 continue
             reasons[reason] += 1
+            # Candidatos do turno: sem eles o revisor julga o segmento no
+            # vacuo e a fronteira MERGE/NOOP que ele aprende nao e a que o
+            # modelo enfrenta (mediana 7-10 candidatos em producao).
+            cands = [{"id": c.get("ref_id"), "text": c.get("text") or "",
+                      "score": c.get("score"), "rank": c.get("rank")}
+                     for c in (ep.get("candidates") or [])]
             items.append({
                 "priority": prio,
                 "reason": reason,
@@ -76,6 +82,8 @@ def main(argv: list[str] | None = None) -> int:
                 "vote_ambiguous": seg.get("vote_ambiguous"),
                 "n_votes": seg.get("n_votes"),
                 "n_pointer_targets": len(seg.get("pointer_targets") or []),
+                "candidates": cands,
+                "n_candidates": len(cands),
             })
     items.sort(key=lambda x: (-x["priority"], x["vote_agreement"] if x["vote_agreement"] is not None else 1.0,
                               x["turn_id"]))

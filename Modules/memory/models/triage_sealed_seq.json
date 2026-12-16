@@ -1,0 +1,57 @@
+{
+  "dataset_hash": "7bd67ac0bd263930",
+  "audit": {
+    "episodes": 278,
+    "sessions": 48,
+    "segments": 1726,
+    "segments_labeled": 1709,
+    "by_action": {
+      "DISCARD": 210,
+      "ADD": 1337,
+      "MERGE": 162
+    },
+    "by_source": {
+      "hard": 704,
+      "gate": 884,
+      "gold": 121
+    },
+    "pointer_pairs_resolved": 295,
+    "pointer_targets_unresolved": 13,
+    "segments_multivote": 220,
+    "vote_agreement_mean": 0.7544,
+    "segments_ambiguous": 54,
+    "segments_excluded_from_training": {
+      "vote_ambiguous": 9,
+      "text_truncated": 2
+    },
+    "segments_reconstructed_from_session": 0,
+    "candidates_per_episode_median": 10,
+    "candidates_per_episode_max": 24,
+    "segments_per_episode_median": 6
+  },
+  "dev_episodes": 233,
+  "holdout_episodes": 45,
+  "models": [
+    "sequential"
+  ],
+  "repeats": 1,
+  "folds": 3,
+  "generated_at": 1797377690.966717,
+  "cv": {
+    "sequential": {
+      "cost_5x": {
+        "mean": 0.3946,
+        "std": 0.0404,
+        "n_folds": 3
+      },
+      "add_lost_rate": {
+        "mean": 0.0,
+        "std": 0.0,
+        "n_folds": 3
+      }
+    }
+  },
+  "cv_folds": {
+    "sequential": 3
+  }
+}

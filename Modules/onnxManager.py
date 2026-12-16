@@ -992,6 +992,10 @@ class TriageResponse(BaseModel):
     unit: str = "pair"
     model_version: str = ""
     feature_fingerprint: str = ""
+    # Autoridade declarada no artefato ("none" | "veto"). O shadow le isto
+    # para saber se pode agir; hoje o artefato declara "none" e a rede so
+    # observa. Sem propagar, o campo no JSON seria decorativo.
+    authority: str = "none"
     degraded: bool = False
     reason: str = ""
     latency_ms: float = 0.0
@@ -1140,6 +1144,7 @@ async def triage(req: TriageRequest):
         return TriageResponse(pairs=[], model_version=model.version,
                               feature_fingerprint=model.meta.get(
                                   "feature_fingerprint", ""),
+                              authority=str(model.meta.get("authority") or "none"),
                               latency_ms=round((time.perf_counter() - t0) * 1000, 2))
 
     loop = asyncio.get_event_loop()
@@ -1312,6 +1317,7 @@ async def triage(req: TriageRequest):
         pairs=out,
         model_version=model.version,
         feature_fingerprint=model.meta.get("feature_fingerprint", ""),
+        authority=str(model.meta.get("authority") or "none"),
         degraded=False,
         reason="cross_encoder_unavailable" if ce_failed else "",
         latency_ms=round((time.perf_counter() - t0) * 1000, 2),

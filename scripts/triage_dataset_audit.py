@@ -64,8 +64,14 @@ MAX_CONFLICT_RATE = 0.15   # fracao de segmentos com rotulos contraditorios
 def _find_dbs(explicit: Optional[str]) -> list[str]:
     if explicit:
         return [explicit]
+    # Ordem: env -> instalacao em uso -> container -> repo. O banco do repo e
+    # um artefato velho e root-owned; auditar ele em vez do banco vivo dava
+    # "0% de cobertura" e abortava o treino por um problema que nao existe.
     roots = [
         os.environ.get("AVA_MEMORY_DB_DIR", ""),
+        os.path.join(os.environ.get("AVA_INSTALL_DIR",
+                                    os.path.expanduser("~/.local/opt/alpha-ai")),
+                     "Modules", "memory", "db"),
         "/app/Modules/memory/db",
         os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                      "Modules", "memory", "db"),

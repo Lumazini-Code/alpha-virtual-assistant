@@ -23,7 +23,12 @@ MANIFEST_PATH = os.path.join(_ROOT, "Modules", "memory", "models", "triage_seale
 REPORT_PATH = os.path.join(_ROOT, "Modules", "memory", "models", "triage_sealed_eval_report.json")
 COSTS = (1.0, 2.0, 5.0)
 
-def _group_folds(keys, hashes, seed, n_folds):
+def _group_folds(keys, hashes, seed, n_folds, episodes=None):
+    """Delega ao split do modulo quando ha episodios (estratifica a classe
+    rara). A implementacao local abaixo fica so como fallback para quando o
+    chamador passa apenas chaves/hashes."""
+    if episodes is not None:
+        return SEQ.split_grouped(episodes, seed=seed, n_folds=n_folds)
     n = len(keys); parent = list(range(n))
     def find(x):
         while parent[x] != x:
@@ -277,13 +282,15 @@ def main(argv=None):
         keys=[(r["db"],r["session_id"]) for r in segs]; hashes=[r["hash"] for r in segs]
         all_reps={m:[] for m in models}
         for ri in range(args.repeats):
-            folds=_group_folds(keys,hashes,seed=args.seed+ri*101,n_folds=args.folds)
+            folds=_group_folds(keys,hashes,seed=args.seed+ri*101,n_folds=args.folds,
+                               episodes=dev)
             reps=_eval_binary(segs,folds,[m for m in models if m!="sequential"],args.seed+ri*101)
             for m,rs in reps.items(): all_reps[m].extend(rs)
             if "sequential" in models:
                 ek=[(e.get("db") or "",e.get("session_id") or "") for e in dev]
                 eh=[((e.get("segments") or [{}])[0].get("hash") or "") if e.get("segments") else "" for e in dev]
-                fe=_group_folds(ek,eh,seed=args.seed+ri*101,n_folds=args.folds)
+                fe=_group_folds(ek,eh,seed=args.seed+ri*101,n_folds=args.folds,
+                                episodes=dev)
                 all_reps["sequential"].extend(_eval_sequential(dev,fe,args.seed+ri*101,args.epochs))
             print(f"  repeat {ri+1}/{args.repeats} ok",flush=True)
         kk=["acc","f1_add","f1_discard","ap_add","auc_add","cost_1x","cost_2x","cost_5x","add_lost_rate","precision_add","recall_add"]

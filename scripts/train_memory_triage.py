@@ -54,8 +54,14 @@ MIN_PER_CLASS = 5
 def _find_dbs(explicit: Optional[str]) -> list[str]:
     if explicit:
         return [explicit]
+    # Ordem: env -> instalacao em uso -> container -> repo. O banco do repo e
+    # um artefato velho e root-owned; treinar nele em vez do banco vivo dava
+    # "0% de cobertura" e abortava por um problema que nao existe.
     roots = [
         os.environ.get("AVA_MEMORY_DB_DIR", ""),
+        os.path.join(os.environ.get("AVA_INSTALL_DIR",
+                                    os.path.expanduser("~/.local/opt/alpha-ai")),
+                     "Modules", "memory", "db"),
         "/app/Modules/memory/db",
         os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                      "Modules", "memory", "db"),
@@ -435,6 +441,92 @@ def fit_temperature(model, scaler, X: np.ndarray, y: np.ndarray,
     # O piso anterior mascarava o caso oposto (superconfiante) sempre que o
     # otimizador queria subir T -- e o modelo ficava servindo 0.93 de confianca
     # com 0.62 de acerto.
+    return float(np.clip(res.x, 0.5, 20.0))
+
+
+def oof_calibration(rows, X, y, w, head, n_classes, n_folds=5, seed=13):
+    """Temperatura calibrada em predicoes OUT-OF-FOLD.
+
+    O modo de falha anterior: a temperatura era ajustada num modelo treinado
+    em `sel` e aplicada a um modelo RETREINADO em 100% do treino. Sao modelos
+    diferentes; com ~1,2k linhas a variancia entre folds e maior que a
+    diferenca entre eles, entao o T herdado podia estar errado para o modelo
+    final. Aqui cada linha do treino recebe a predicao de um modelo que NUNCA
+    a viu (o `cross_val_predict` do livro), e T sai dessas predicoes.
+    """
+    by_session = defaultdict(list)
+    for i, r in enumerate(rows):
+        by_session[r.get("session_id") or ""].append(i)
+    sessions = list(by_session)
+    rng = np.random.default_rng(seed)
+    rng.shuffle(sessions)
+    fold_of_session = {s: i % n_folds for i, s in enumerate(sessions)}
+
+    oof = np.zeros((len(rows), n_classes), dtype=np.float64)
+    seen = np.zeros(len(rows), dtype=bool)
+    used = 0
+    for f in range(n_folds):
+        tr = [i for i, r in enumerate(rows)
+              if fold_of_session[r.get("session_id") or ""] != f]
+        te = [i for i, r in enumerate(rows)
+              if fold_of_session[r.get("session_id") or ""] == f]
+        if len(tr) < 40 or not te or len(set(y[tr].tolist())) < 2:
+            continue
+        try:
+            scaler, models = _fit_head(X[tr], y[tr], w[tr], n_classes, seed + f)
+            model = models.get(head) or next(iter(models.values()))
+            oof[te] = _proba(model, scaler, X[te])
+            seen[te] = True
+            used += 1
+        except Exception as e:
+            print(f"    oof fold {f} falhou: {e}")
+
+    if used < 2 or not seen.any():
+        return {"temperature": 1.0, "folds": used, "reason": "oof_indisponivel"}
+
+    idx = np.where(seen)[0]
+    ece_before = expected_calibration_error(oof[idx], y[idx])
+    temp = _fit_temperature_from_probs(oof[idx], y[idx])
+    cal = _softmax(oof[idx], temp)
+    ece_after = expected_calibration_error(cal, y[idx])
+    if ece_after > ece_before:
+        temp, ece_after = 1.0, ece_before
+    return {"temperature": round(float(temp), 4),
+            "ece_before": round(float(ece_before), 4),
+            "ece_after": round(float(ece_after), 4),
+            "folds": used, "n_oof": int(len(idx)),
+            # Predicoes OOF cruas: o limiar de decisao sai daqui, nao do
+            # holdout. Ficam no retorno para o chamador nao refazer o CV.
+            "oof_probs": oof[idx], "oof_y": y[idx]}
+
+
+def _cost_threshold_oof(probs, y, cost_fn=5.0):
+    """Limiar que minimiza o custo esperado assimetrico (ADD = classe 1)."""
+    p_add = probs[:, 1] if probs.ndim > 1 and probs.shape[1] > 1 else probs.ravel()
+    best_t, best = 0.5, float("inf")
+    for t in np.linspace(0.02, 0.98, 97):
+        pred = (p_add >= t).astype(int)
+        fn = int(np.sum((y == 1) & (pred == 0)))
+        fp = int(np.sum((y == 0) & (pred == 1)))
+        c = (cost_fn * fn + fp) / max(1, len(y))
+        if c < best:
+            best, best_t = c, float(t)
+    return best_t
+
+
+def _fit_temperature_from_probs(probs, y):
+    """T que minimiza o NLL a partir de probabilidades (sem refit do modelo)."""
+    from scipy.optimize import minimize_scalar
+    logits = np.log(np.clip(probs, 1e-12, 1.0))
+
+    def nll(t):
+        z = logits / max(t, 1e-3)
+        z = z - z.max(axis=1, keepdims=True)
+        p = np.exp(z)
+        p /= p.sum(axis=1, keepdims=True)
+        return float(-np.mean(np.log(np.clip(p[np.arange(len(y)), y], 1e-12, 1.0))))
+
+    res = minimize_scalar(nll, bounds=(0.5, 20.0), method="bounded")
     return float(np.clip(res.x, 0.5, 20.0))
 
 
@@ -847,12 +939,30 @@ def main(argv: Optional[list[str]] = None) -> int:
             if f1 > best_f1:
                 best_name, best_f1 = name, f1
     print(f"  escolhido: {best_name} (macro_f1 val={best_f1:.3f})")
-    temp = fit_temperature(models_sel[best_name], scaler_sel,
-                           X[val_idx], y_b[val_idx], len(out_classes))
 
     # Retreino no treino inteiro com a arquitetura escolhida.
     scaler, models = _fit_head(X[tr], y_b[tr], w[tr], len(out_classes), 13)
     best_model = models[best_name]
+
+    # Temperatura calibrada em predicoes OUT-OF-FOLD do MESMO tipo de modelo
+    # que vai ser servido. Antes ela vinha de um modelo treinado em sel_idx e
+    # era aplicada a este, retreinado em 100% do treino -- dois modelos
+    # diferentes, com variancia entre folds maior que a diferenca entre eles.
+    oof = oof_calibration([b_rows[i] for i in tr], X[tr], y_b[tr], w[tr],
+                          best_name, len(out_classes))
+    temp = float(oof.get("temperature") or 1.0)
+    print(f"  calibracao OOF: T={temp:.3f} "
+          f"ECE {oof.get('ece_before')} -> {oof.get('ece_after')} "
+          f"({oof.get('folds')} folds, n={oof.get('n_oof')})")
+
+    # Limiar de decisao operacional: custo 5x (perder ADD vale 5x gravar
+    # duplicata), escolhido nas predicoes OOF -- nunca no holdout. E o numero
+    # que o consumidor do artefato deve usar para decidir ADD vs resto.
+    decision_threshold = 0.5
+    if oof.get("oof_probs") is not None:
+        decision_threshold = _cost_threshold_oof(
+            oof["oof_probs"], oof["oof_y"], cost_fn=5.0)
+    print(f"  limiar de decisao (custo 5x, OOF): {decision_threshold:.3f}")
 
     raw_te = _proba(best_model, scaler, X[te])
     cal_te = _softmax(raw_te, temp)
@@ -963,6 +1073,18 @@ def main(argv: Optional[list[str]] = None) -> int:
         "pair_classes_all": list(F.PAIR_CLASSES),
         "head": best_name,
         "temperature": round(temp, 4),
+        "calibration": {
+            "method": "oof_temperature",
+            "temperature": round(temp, 4),
+            "oof_folds": oof.get("folds"),
+            "oof_n": oof.get("n_oof"),
+            "ece_before": oof.get("ece_before"),
+            "ece_after": oof.get("ece_after"),
+            "ece_holdout_before": round(ece_before, 4),
+            "ece_holdout_after": round(ece_after, 4),
+            "decision_threshold": round(float(decision_threshold), 4),
+            "threshold_metric": "cost_5x_add_vs_rest",
+        },
         "ece_before": round(ece_before, 4),
         "ece_after": round(ece_after, 4),
         "baseline_majority_acc": round(base_acc, 4),
@@ -997,6 +1119,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                               for r in b_rows)).encode()).hexdigest()[:16],
         "trained_at": time.time(),
         "parity_max_diff": diff,
+        "feature_fingerprint_at_train": F.feature_fingerprint(),
+        "n_features": int(F.INPUT_DIM),
         "dataset_audit_verdict": audit_rep.get("verdict", "skipped"),
         "dataset_audit_problems": audit_rep.get("problems") or [],
         # Marca explicita: artefato treinado num dataset que o audit reprovou
@@ -1004,6 +1128,28 @@ def main(argv: Optional[list[str]] = None) -> int:
         "trained_on_failing_audit": bool(
             audit_rep and audit_rep.get("verdict") not in
             ("usable", "usable_with_caveats")),
+        # ── Autoridade (Etapa 7) ────────────────────────────────────────────
+        # Medido no protocolo selado (2026-12-15, gold humano, 1447 segmentos
+        # OOF): a 5x o limiar otimo colapsa para "nunca descarte" e o custo
+        # EMPATA com o baseline. O unico uso defensavel e VETO BARATO:
+        # rejeitar ADD quando P(ADD) < 0.10 perde 8/1156 ADD (0,7%) e nao
+        # pega nenhum nao-ADD -- ou seja, a 0.10 o veto nao filtra nada.
+        # A 0.20 pega 21/291 nao-ADD (precisao 0,356) perdendo 38/1156 ADD
+        # (3,3%): custo 0,318 vs 0,201 do baseline. Nao compensa a 5x.
+        # Conclusao: autoridade NENHUMA para escrita; shadow como observacao.
+        "authority": "none",
+        "authority_reason": (
+            "custo 5x empata com o baseline em todos os limiares; "
+            "veto em P(ADD)<0.20 perde 3,3% dos ADD para pegar 7,2% dos "
+            "nao-ADD (precisao 0,356) -- nao compensa"),
+        "veto_measured": {
+            "threshold": 0.20,
+            "add_lost": "38/1156 (3,3%)",
+            "non_add_caught": "21/291 (7,2%)",
+            "precision": 0.356,
+            "cost_5x": 0.3179,
+            "baseline_cost_5x": 0.2011,
+        },
         "notes": "shadow mode: a rede nao tem autoridade de escrita",
     }
     meta_path = os.path.join(args.out, f"{MODEL_VERSION}.json")

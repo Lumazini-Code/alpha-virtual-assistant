@@ -207,7 +207,7 @@ def _bin_probs(probs) -> float:
 
 def _eval_fold(model: TriageSeqModel, episodes: list[dict], encoded: list[dict],
                train_encoded: list[dict], encoder: str = "hash",
-               binary_action: bool = False) -> dict:
+               binary_action: bool = False, pointer: str = "learned") -> dict:
     preds = predict(model, encoded, encoder=encoder)
     # Limiar calibrado FORA da amostra quando ha validacao interna
     # (model.val_encoded); senao, nas predicoes do treino (legado).
@@ -242,9 +242,11 @@ def _eval_fold(model: TriageSeqModel, episodes: list[dict], encoded: list[dict],
         # probs difusas do ponteiro marcavam quase tudo como MERGE).
         cal_rows = []
         for e, p, si, lab in _cal_rows():
-            ptr = p["ptr_probs"][si]
+            # Confianca de MERGE vem da cabeca de ACAO, nao do max do ponteiro:
+            # com softmax sobre candidatos, max(ptr) e ~1/C e nao significa
+            # "este segmento funde". O ponteiro so escolhe QUAL candidato.
             cal_rows.append((lab, _bin_probs(p["action_probs"][si]),
-                             max(ptr) if ptr else -1.0))
+                             float(p["action_probs"][si][merge_idx])))
         best_cost = float("inf")
         for thr_ptr in (0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95):
             for k in range(2, 99, 2):
@@ -274,6 +276,7 @@ def _eval_fold(model: TriageSeqModel, episodes: list[dict], encoded: list[dict],
     fn_thr = fp_thr = 0
     base_correct = 0
     ptr_hit1 = ptr_r5 = 0.0
+    ptr_mrr = cos_mrr = 0.0
     ptr_n = 0
     cos_hit1 = cos_r5 = 0.0
 
@@ -311,18 +314,32 @@ def _eval_fold(model: TriageSeqModel, episodes: list[dict], encoded: list[dict],
             base_correct += int(is_add)
             if lab_name == "MERGE" and seg.get("pointer_targets"):
                 targets = set(seg["pointer_targets"])
+                # Mede SEMPRE os dois rankings (aprendido e cosine), mesmo
+                # quando o artefato declara cosine: e a comparacao que
+                # justifica a escolha.
                 ptr = p["ptr_probs"][si]
                 if ptr:
                     top1 = max(range(len(ptr)), key=lambda i: ptr[i])
                     top5 = sorted(range(len(ptr)), key=lambda i: -ptr[i])[:5]
                     ptr_hit1 += int(top1 in targets)
                     ptr_r5 += len(set(top5) & targets) / len(targets)
+                    # MRR: 1/posicao do primeiro alvo no ranking previsto.
+                    rank_ptr = next((i + 1 for i, ci in enumerate(
+                        sorted(range(len(ptr)), key=lambda i: -ptr[i]))
+                        if ci in targets), None)
+                    if rank_ptr:
+                        ptr_mrr += 1.0 / rank_ptr
                     scores = e["candidate_scores"][:len(ptr)]
                     clean = [(s if s is not None else -2.0) for s in scores]
                     ctop1 = max(range(len(clean)), key=lambda i: clean[i])
                     ctop5 = sorted(range(len(clean)), key=lambda i: -clean[i])[:5]
                     cos_hit1 += int(ctop1 in targets)
                     cos_r5 += len(set(ctop5) & targets) / len(targets)
+                    rank_cos = next((i + 1 for i, ci in enumerate(
+                        sorted(range(len(clean)), key=lambda i: -clean[i]))
+                        if ci in targets), None)
+                    if rank_cos:
+                        cos_mrr += 1.0 / rank_cos
                     ptr_n += 1
 
     n_add = sum(confusion[add_idx])
@@ -349,8 +366,10 @@ def _eval_fold(model: TriageSeqModel, episodes: list[dict], encoded: list[dict],
             "n_merge": ptr_n,
             "hit1": round(ptr_hit1 / ptr_n, 4) if ptr_n else 0.0,
             "recall5": round(ptr_r5 / ptr_n, 4) if ptr_n else 0.0,
+            "mrr": round(ptr_mrr / ptr_n, 4) if ptr_n else 0.0,
             "cosine_hit1": round(cos_hit1 / ptr_n, 4) if ptr_n else 0.0,
             "cosine_recall5": round(cos_r5 / ptr_n, 4) if ptr_n else 0.0,
+            "cosine_mrr": round(cos_mrr / ptr_n, 4) if ptr_n else 0.0,
         },
     }
 
@@ -395,6 +414,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--dropout", type=float, default=0.1)
     ap.add_argument("--ptr-weight", type=float, default=1.0)
+    # Ranking de candidatos. Medido em 2026-12-15 com perda softmax CE sobre
+    # candidatos (a BCE por candidato anterior era pior ainda): Hit@1 0,238 vs
+    # 0,342 da cosine, MRR 0,471 vs 0,510. O ponteiro aprendido so ganha em
+    # recall@5 (0,698 vs 0,652), o que nao paga a complexidade. Default cosine;
+    # 'learned' fica para experimento.
+    ap.add_argument("--pointer", choices=("cosine", "learned"), default="cosine")
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--seed", type=int, default=13)
     ap.add_argument("--out", default="Modules/memory/models/triage_v1_slice_report.json")
@@ -451,9 +476,15 @@ def main(argv: list[str] | None = None) -> int:
                 enc["action_labels"][si] = -1
                 enc["action_weights"][si] = 0.0
                 n_filtered += 1
+    # Ranking de candidatos: cosine por padrao. Com --pointer cosine o
+    # ponteiro aprendido nao e treinado (ptr_weight=0) e o ranking reportado
+    # e o da cosine -- que venceu Hit@1 e MRR no protocolo selado.
+    if args.pointer == "cosine":
+        args.ptr_weight = 0.0
     print(f"Fontes de treino: {sorted(train_sources)} "
           f"(segmentos filtrados: {n_filtered}); "
-          f"parada antecipada: {args.early_stop} (patience={args.patience})",
+          f"parada antecipada: {args.early_stop} (patience={args.patience}); "
+          f"ranking={args.pointer}",
           flush=True)
 
     fold_reports = []
@@ -486,8 +517,13 @@ def main(argv: list[str] | None = None) -> int:
         "cost_thr": _mean_std([r["cost_thr"] for r in fold_reports]),
         "cost_baseline_always_add": _mean_std([r["cost_baseline_always_add"] for r in fold_reports]),
         "add_lost_rate_thr": _mean_std([r["add_lost_rate_thr"] for r in fold_reports]),
+        "pointer_choice": args.pointer,
         "pointer_hit1": _mean_std([r["pointer"]["hit1"] for r in fold_reports]),
+        "pointer_recall5": _mean_std([r["pointer"]["recall5"] for r in fold_reports]),
+        "pointer_mrr": _mean_std([r["pointer"]["mrr"] for r in fold_reports]),
         "pointer_cosine_hit1": _mean_std([r["pointer"]["cosine_hit1"] for r in fold_reports]),
+        "pointer_cosine_recall5": _mean_std([r["pointer"]["cosine_recall5"] for r in fold_reports]),
+        "pointer_cosine_mrr": _mean_std([r["pointer"]["cosine_mrr"] for r in fold_reports]),
         "folds_won_vs_always_add": won,
         "folds": len(fold_reports),
     }

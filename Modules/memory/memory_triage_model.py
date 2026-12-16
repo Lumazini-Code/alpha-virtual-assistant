@@ -208,10 +208,24 @@ def triage_loss(out: dict, batch: dict, class_weights: torch.Tensor | None = Non
     if merge_idx.any():
         rows_idx = merge_idx.nonzero(as_tuple=True)[0]
         logits = out["ptr_logits"][merge_idx]        # (M, C)
-        targets = batch["ptr_targets"][merge_idx]
+        targets = batch["ptr_targets"][merge_idx]    # (M, C) multi-hot
         cand_valid = batch["cand_mask"][rows_idx]    # (M, C) por turno
-        bce = F.binary_cross_entropy_with_logits(logits, targets, reduction="none")
-        ptr_loss = (bce * cand_valid).sum() / cand_valid.sum().clamp(min=1)
+        # CE sobre CANDIDATOS (softmax), nao BCE independente por candidato.
+        # A BCE tratava cada candidato como decisao binaria isolada e produzia
+        # probabilidades difusas que marcavam quase tudo como MERGE; o que a
+        # tarefa pede e escolher entre candidatos (ranking), que e softmax.
+        # Alvos multiplos viram distribuicao uniforme sobre os alvos.
+        masked = logits.masked_fill(~cand_valid, float("-inf"))
+        logp = torch.log_softmax(masked, dim=-1)
+        logp = torch.nan_to_num(logp, nan=0.0, neginf=0.0)
+        tgt = targets * cand_valid.float()
+        denom = tgt.sum(dim=-1, keepdim=True)
+        has_target = denom.squeeze(-1) > 0
+        if has_target.any():
+            tgt_norm = tgt[has_target] / denom[has_target]
+            ptr_loss = -(tgt_norm * logp[has_target]).sum(dim=-1).mean()
+        else:
+            ptr_loss = out["ptr_logits"].sum() * 0.0
     else:
         ptr_loss = out["ptr_logits"].sum() * 0.0
 
@@ -299,11 +313,17 @@ def predict(model: nn.Module, encoded: Sequence[dict],
         batch = collate_cached(chunk) if encoder == "cached" else collate(chunk)
         out = model(batch)
         probs = torch.softmax(out["action_logits"], dim=-1)
-        ptr = torch.sigmoid(out["ptr_logits"])
+        # Ponteiro = distribuicao sobre CANDIDATOS (mesma familia da perda).
+        # Sigmoid por candidato nao e comparavel entre turnos com 3 e com 24
+        # candidatos; softmax e, e e o que as metricas de ranking esperam.
+        ptr_all = torch.softmax(out["ptr_logits"], dim=-1)
         for b, e in enumerate(chunk):
+            n_seg = e["n_segments"]
+            n_cand = e["n_candidates"]
+            ptr = ptr_all[b, :n_seg, :n_cand]
             results.append({
-                "action_probs": probs[b, :e["n_segments"]].tolist(),
-                "ptr_probs": ptr[b, :e["n_segments"], :e["n_candidates"]].tolist(),
+                "action_probs": probs[b, :n_seg].tolist(),
+                "ptr_probs": ptr.tolist(),
             })
     return results
 

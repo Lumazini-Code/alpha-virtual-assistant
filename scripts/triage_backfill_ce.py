@@ -43,6 +43,9 @@ def _find_dbs(explicit: Optional[str]) -> list[str]:
         return [explicit]
     roots = [
         os.environ.get("AVA_MEMORY_DB_DIR", ""),
+        os.path.join(os.environ.get("AVA_INSTALL_DIR",
+                                    os.path.expanduser("~/.local/opt/alpha-ai")),
+                     "Modules", "memory", "db"),
         "/app/Modules/memory/db",
         os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                      "Modules", "memory", "db"),
