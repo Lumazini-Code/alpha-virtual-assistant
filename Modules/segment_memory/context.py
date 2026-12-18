@@ -87,6 +87,9 @@ def build_turn_spine(
             ante_id = antecedent.get("shadow_id")
             seg_id = seg.get("shadow_id")
             if ante_id and seg_id:
+                seg["antecedent_shadow_id"] = ante_id
+                seg["antecedent_id"] = ante_id
+                seg["antecedent_found"] = 1
                 spine.edges.append(SegmentEdge(
                     source_id=seg_id, target_id=ante_id,
                     edge_type="context_of", weight=0.8,
@@ -108,9 +111,21 @@ def find_antecedent(previous_segments: list[dict]) -> Optional[dict]:
 
 
 def upsert_shadow_edges(db, edges: list[SegmentEdge], scope: str = "general") -> None:
-    """Persiste arestas na tabela shadow de arestas (não toca memory_edges)."""
-    from Modules.memory.memory_db import MemoryDB
-    # Usa a mesma tabela memory_edges mas com escopo separado via nome da tabela
-    # ou poderia ser uma tabela shadow dedicada. Para Estágio 1, usamos uma
-    # tabela shadow dedicada que não interfere no grafo real.
-    pass  # implementado em shadow_schema.py
+    """Persiste arestas na tabela shadow de arestas (não toca memory_edges).
+
+    `part_of` aponta para o átomo-pai (tabela memories); as demais apontam
+    para segmentos shadow (target_table='segment_shadow').
+    """
+    import time
+    now = time.time()
+    for e in edges:
+        target_table = "memories" if e.edge_type == EDGE_PART_OF else "segment_shadow"
+        try:
+            db._conn.execute(
+                "INSERT OR REPLACE INTO segment_shadow_edges "
+                "(source_id, target_id, target_table, edge_type, weight, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (e.source_id, e.target_id, target_table, e.edge_type, e.weight, now),
+            )
+        except Exception:
+            pass

@@ -644,6 +644,8 @@ class MemoryEntry(BaseModel):
     # deixa o LLM downstream distinguir fato diretamente relevante de
     # contexto associativo ──
     match_type:   Literal["primary", "related"] = "primary"
+    # ── Segment memory: papel na expansão de contexto ("main"|"context") ──
+    role:         Optional[str]        = None
     # ── NEW (projetos): escopo dono da entrada na leitura mesclada —
     # "general" (vem com id composta, offset +10^12) ou o slug do projeto
     # ativo. None = modo geral puro (compatibilidade) ou entrada global (ST).

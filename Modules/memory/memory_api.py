@@ -43,12 +43,20 @@ Config via env vars (mesmo padrão MCP_HOST/MCP_PORT do memory_server.py):
 from __future__ import annotations
 
 import os
+import sys
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
+
+# Garante que `Modules.segment_memory` seja importável mesmo quando o processo
+# é iniciado com cwd=Modules/memory (start.sh).
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 import memory as mem
 
@@ -593,6 +601,60 @@ async def plans_update(req: mem.PlanUpdateRequest):
 @app.delete("/plans/delete", response_model=mem.PlanDeleteResponse)
 async def plans_delete(req: mem.PlanDeleteRequest):
     return await mem.plan_delete(req)
+
+
+# ── Segment memory (Estágio 4 — produção por segmentos) ─────────────────────────
+
+@app.post("/segment/process_turn")
+async def segment_process_turn(req: dict):
+    """Segmenta um turno (user + assistant), monta a espinha e aplica o funil
+    de escrita (veto de importância + dedup/rerank) gravando em LT."""
+    try:
+        from Modules.segment_memory import service as seg_service
+    except ImportError:  # pragma: no cover
+        from segment_memory import service as seg_service  # type: ignore
+    return await seg_service.process_turn(
+        user_input=req.get("user_input", "") or "",
+        assistant_response=req.get("assistant_response", "") or "",
+        turn_id=req.get("turn_id", "") or "",
+        session_id=req.get("session_id", "") or "",
+        scope=req.get("scope"),
+        provenance=req.get("provenance"),
+    )
+
+
+@app.post("/segment/record_usage")
+async def segment_record_usage(req: dict):
+    """Registra uso verificado de segmentos recuperados (ledger + treino online)."""
+    try:
+        from Modules.segment_memory import service as seg_service
+    except ImportError:  # pragma: no cover
+        from segment_memory import service as seg_service  # type: ignore
+    return await seg_service.record_usage(
+        turn_id=req.get("turn_id", "") or "",
+        session_id=req.get("session_id", "") or "",
+        query=req.get("query", "") or "",
+        items=req.get("items") or [],
+    )
+
+
+@app.get("/segment/status")
+async def segment_status():
+    try:
+        from Modules.segment_memory import service as seg_service
+    except ImportError:  # pragma: no cover
+        from segment_memory import service as seg_service  # type: ignore
+    api = seg_service.get_api()
+    model = api.importance_model
+    return {
+        "enabled": True,
+        "stage": int(api.writer.stage),
+        "control_rate": float(api.writer.control_rate),
+        "model_loaded": model is not None,
+        "model_threshold": getattr(model, "threshold", None),
+        "model_dir": str(api.model_dir),
+        "n_training_samples": api.db.importance_count_unlabeled() if api.db is not None else 0,
+    }
 
 
 # ── Status ───────────────────────────────────────────────────────────────────────

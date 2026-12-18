@@ -31,7 +31,11 @@ from typing import Optional
 import numpy as np
 
 from Modules.memory.memory_db import MemoryDB
-from Modules.segment_memory.importance import ImportanceModel, load_importance_model
+from Modules.segment_memory.importance import (
+    ImportanceModel,
+    calibrator_points,
+    load_importance_model,
+)
 
 
 @dataclass
@@ -128,7 +132,16 @@ class OnlineImportanceTrainer:
                 message="sem novas amostras suficientes",
             )
 
-        rows = self.db.importance_samples_since_version("")
+        rows = self.db.importance_all_samples()
+        pending_ids = [r["id"] for r in rows if (r["artifact_version"] or "") == ""]
+        if rows and not pending_ids and not force:
+            return TrainResult(
+                trained=False,
+                n_samples=0,
+                threshold=0.0,
+                artifact_path="",
+                message="nenhuma amostra nova",
+            )
         if not rows and not force:
             return TrainResult(
                 trained=False,
@@ -138,9 +151,10 @@ class OnlineImportanceTrainer:
                 message="nenhuma amostra nova",
             )
 
-        X_list, y_list, w_list = [], [], []
-        sample_ids = []
+        X_list, y_list, w_list, groups = [], [], [], []
         for row in rows:
+            if int(row["censored"] or 0) == 1:
+                continue  # censurado não entra no treino (nem como negativo)
             try:
                 features = json.loads(row["features_json"])
             except (json.JSONDecodeError, TypeError):
@@ -148,7 +162,7 @@ class OnlineImportanceTrainer:
             X_list.append(features)
             y_list.append(int(row["label"]))
             w_list.append(float(row["weight"] or 1.0))
-            sample_ids.append(row["id"])
+            groups.append(str(row["turn_id"] or "unknown"))
 
         if len(X_list) < 5 and not force:
             return TrainResult(
@@ -158,13 +172,30 @@ class OnlineImportanceTrainer:
                 artifact_path="",
                 message="poucas amostras (mín 5)",
             )
+        if len(set(y_list)) < 2:
+            return TrainResult(
+                trained=False,
+                n_samples=len(X_list),
+                threshold=0.0,
+                artifact_path="",
+                message="classe única; aguardando amostras usadas e não usadas",
+            )
 
         X = np.array(X_list, dtype=np.float32)
         y = np.array(y_list, dtype=int)
         w = np.array(w_list, dtype=float)
 
-        # Treina com todas as amostras acumuladas (não apenas as novas)
-        model, threshold = self._train(X, y, w)
+        # Treina com TODAS as amostras acumuladas (evita esquecimento)
+        try:
+            model, threshold = self._train(X, y, w, groups)
+        except Exception as exc:  # noqa: BLE001
+            return TrainResult(
+                trained=False,
+                n_samples=len(X_list),
+                threshold=0.0,
+                artifact_path="",
+                message=f"falha no treino: {type(exc).__name__}: {exc}",
+            )
 
         # Versão do artefato: próxima sequência
         latest = self.db.importance_latest_version()
@@ -174,8 +205,7 @@ class OnlineImportanceTrainer:
 
         artifact_path = self.model_dir / f"importance_v{next_version}.json"
         cal = model.calibrator
-        y_min_arr = np.atleast_1d(getattr(cal, "y_min", None) or [0.0])
-        y_max_arr = np.atleast_1d(getattr(cal, "y_max", None) or [1.0])
+        f_x, f_y = calibrator_points(cal)
         artifact = {
             "model_type": "LogisticRegression",
             "threshold": threshold,
@@ -185,8 +215,8 @@ class OnlineImportanceTrainer:
                 "type": "IsotonicRegression",
                 "X_min": [float(np.atleast_1d(cal.X_min_)[0])],
                 "X_max": [float(np.atleast_1d(cal.X_max_)[0])],
-                "y_min": [float(y_min_arr[0])],
-                "y_max": [float(y_max_arr[0])],
+                "f_x": f_x,
+                "f_y": f_y,
             },
             "authority": "veto",
             "feature_names": [
@@ -202,8 +232,8 @@ class OnlineImportanceTrainer:
         }
         artifact_path.write_text(json.dumps(artifact, ensure_ascii=False, indent=2))
 
-        # Marca amostras como consumidas por esta versão
-        self.db.importance_mark_version(next_version, sample_ids)
+        # Marca amostras novas como consumidas por esta versão
+        self.db.importance_mark_version(next_version, pending_ids)
         self._last_train_time = time.time()
         self._last_sample_count = self.db.importance_count_unlabeled()
 
@@ -215,31 +245,46 @@ class OnlineImportanceTrainer:
             message="treino concluído",
         )
 
-    def _train(self, X: np.ndarray, y: np.ndarray, w: np.ndarray):
-        """Treina LogisticRegression + calibração isotônica com limiar por custo."""
-        from sklearn.calibration import CalibratedClassifierCV
+    def _train(self, X: np.ndarray, y: np.ndarray, w: np.ndarray, groups: list[str]):
+        """Treina LogisticRegression + calibração isotônica com limiar por custo.
+
+        Usa GroupKFold por turno para predições fora da amostra (calibração e
+        limiar não veem os próprios rótulos). Poucos turnos → fallback in-sample.
+        """
         from sklearn.isotonic import IsotonicRegression
         from sklearn.linear_model import LogisticRegression
-        from sklearn.model_selection import GroupKFold
-        from sklearn.utils import shuffle
 
-        # Embaralha para não viciar ordem de inserção
-        X, y, w = shuffle(X, y, w, random_state=42)
+        y = np.asarray(y, dtype=int)
+        if len(np.unique(y)) < 2:
+            raise ValueError("classe única no treino")
 
-        # Split group-by-turn_id (proxy: usamos todas as amostras, mas
-        # o modelo é simples o suficiente para não overfit com poucos dados)
-        base = LogisticRegression(
-            class_weight="balanced", C=0.1, max_iter=1000, solver="lbfgs"
-        )
-        base.fit(X, y, sample_weight=w)
+        unique_groups = len(set(groups))
+        k = min(5, unique_groups)
+        oof = np.zeros(len(y))
+        if k >= 2:
+            from sklearn.model_selection import GroupKFold
 
-        # Calibração isotônica sobre predições de treino (apenas temperatura)
-        raw = base.predict_proba(X)[:, 1]
+            gkf = GroupKFold(n_splits=k)
+            garr = np.asarray(groups)
+            for tr, te in gkf.split(X, y, garr):
+                if len(np.unique(y[tr])) < 2:
+                    oof[te] = float(y[tr].mean())
+                    continue
+                clf = LogisticRegression(
+                    class_weight="balanced", C=0.1, max_iter=1000, solver="lbfgs"
+                )
+                clf.fit(X[tr], y[tr], sample_weight=w[tr])
+                oof[te] = clf.predict_proba(X[te])[:, 1]
+        else:
+            base = LogisticRegression(
+                class_weight="balanced", C=0.1, max_iter=1000, solver="lbfgs"
+            )
+            base.fit(X, y, sample_weight=w)
+            oof = base.predict_proba(X)[:, 1]
+
         ir = IsotonicRegression(out_of_bounds="clip")
-        ir.fit(raw, y)
+        calibrated = ir.fit_transform(oof, y)
 
-        # Limiar por custo assimétrico sobre predições calibradas
-        calibrated = ir.transform(raw)
         thresholds = np.linspace(0.01, 0.99, 99)
         costs = []
         for t in thresholds:
@@ -247,20 +292,14 @@ class OnlineImportanceTrainer:
             fn = int(np.sum((y == 1) & (pred == 0)))
             fp = int(np.sum((y == 0) & (pred == 1)))
             costs.append(5.0 * fn + fp)
+        best_threshold = float(thresholds[int(np.argmin(costs))])
 
-        best_idx = int(np.argmin(costs))
-        best_threshold = float(thresholds[best_idx])
-
-        # Re-treina no full dataset para o artefato final
         final = LogisticRegression(
             class_weight="balanced", C=0.1, max_iter=1000, solver="lbfgs"
         )
-        final.fit(X, y)
+        final.fit(X, y, sample_weight=w)
         final_calibrated = IsotonicRegression(out_of_bounds="clip")
-        final_raw = final.predict_proba(X)[:, 1]
-        final_calibrated.fit(final_raw, y)
-
-        # Anexa calibrador ao modelo para serialização
+        final_calibrated.fit(final.predict_proba(X)[:, 1], y)
         final.calibrator = final_calibrated  # type: ignore[attr-defined]
         return final, best_threshold
 

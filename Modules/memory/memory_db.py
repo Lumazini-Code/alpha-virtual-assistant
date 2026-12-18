@@ -925,6 +925,12 @@ class MemoryDB(EdgeGraphMixin):
             )
             return int(cur.lastrowid)
 
+    def importance_all_samples(self) -> list[sqlite3.Row]:
+        """Todas as amostras de treino acumuladas (online re-treina com tudo)."""
+        return self._conn.execute(
+            "SELECT * FROM importance_training_samples ORDER BY created_at ASC"
+        ).fetchall()
+
     def importance_samples_since_version(
         self, artifact_version: str
     ) -> list[sqlite3.Row]:

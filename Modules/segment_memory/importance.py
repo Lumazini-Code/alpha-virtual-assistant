@@ -57,11 +57,12 @@ def compute_label(
     atom_row: linha da tabela memories (com insert_turn_id, created_at, etc.)
     atom_usage_rows: linhas de atom_usage para este átomo
     """
-    impressions = sum(1 for r in atom_usage_rows if r.get("role") != "context")
-    surfaced = sum(1 for r in atom_usage_rows if r.get("role") == "surfaced")
-    used = sum(1 for r in atom_usage_rows
+    rows = [r if isinstance(r, dict) else dict(r) for r in atom_usage_rows]
+    impressions = sum(1 for r in rows if r.get("role") != "context")
+    surfaced = sum(1 for r in rows if r.get("role") == "surfaced")
+    used = sum(1 for r in rows
                if r.get("used_in_answer") == 1)
-    days_since = (now - atom_row.get("created_at", now)) / 86400.0
+    days_since = (now - (atom_row.get("created_at", now) if isinstance(atom_row, dict) else atom_row["created_at"])) / 86400.0
 
     # Censura: se impressões < IMPRESSIONS_MIN, não podemos afirmar que é inútil
     censored = impressions < IMPRESSIONS_MIN
@@ -79,26 +80,6 @@ def compute_label(
         days_since_insert=days_since,
         censored=censored,
     )
-
-
-@dataclass
-class ImportanceFeatures:
-    # Features por segmento (vetor fixo para o modelo)
-    length_chars: float
-    ordinal: float
-    has_deictic: float
-    antecedent_found: float
-    novelty_vs_graph: float
-    topic_cluster: float
-    role_user: float
-    session_age_days: float
-
-    def to_vector(self) -> np.ndarray:
-        return np.array([
-            self.length_chars, self.ordinal, self.has_deictic,
-            self.antecedent_found, self.novelty_vs_graph,
-            self.topic_cluster, self.role_user, self.session_age_days,
-        ], dtype=np.float32)
 
 
 def compute_features(
@@ -134,24 +115,6 @@ def compute_features(
 
 # --- Pipeline de treino (OFFLINE) ---------------------------------------------
 
-def _load_turn_ids(db) -> dict[int, str]:
-    """Mapeia memory_id -> turn_id via segment_shadow ou insert_turn_id."""
-    mapping = {}
-    rows = db._conn.execute(
-        "SELECT memory_id, turn_id FROM segment_shadow"
-    ).fetchall()
-    for r in rows:
-        mapping[r["memory_id"]] = r["turn_id"]
-    # Fallback: insert_turn_id em memories
-    rows2 = db._conn.execute(
-        "SELECT id, insert_turn_id FROM memories WHERE insert_turn_id != ''"
-    ).fetchall()
-    for r in rows2:
-        if r["id"] not in mapping:
-            mapping[r["id"]] = r["insert_turn_id"]
-    return mapping
-
-
 def build_training_dataset(
     db,  # MemoryDB
     now: float,
@@ -163,17 +126,19 @@ def build_training_dataset(
     y = True (usado) / False (não usado) — censurados SÃO EXCLUÍDOS do treino
     weights: IPS weight = 1 / propensity para a coorte de controle
     groups: turn_id para GroupKFold (sem vazamento entre turnos)
+
+    O segmento (features) é localizado por (insert_turn_id, segment_ordinal)
+    do átomo — `segment_shadow` não guarda memory_id.
     """
     X_list = []
     y_list = []
     w_list = []
     groups = []
 
-    turn_ids = _load_turn_ids(db)
-
     atoms = db._conn.execute(
         "SELECT * FROM memories WHERE source LIKE 'segment:%' "
-        "AND created_at >= ?", (now - 30.0 * 86400,)
+        "AND source != 'segment:turn' AND created_at >= ?",
+        (now - horizon_days * 86400,),
     ).fetchall()
 
     for atom in atoms:
@@ -185,34 +150,35 @@ def build_training_dataset(
         if label.censored:
             continue  # censurado não entra no treino (nem como negativo)
 
+        turn_id = atom["insert_turn_id"] or ""
+        ordinal = atom["segment_ordinal"]
+        if not turn_id or ordinal is None:
+            continue
         segment = db._conn.execute(
-            "SELECT * FROM segment_shadow WHERE memory_id = ?", (atom["id"],)
+            "SELECT * FROM segment_shadow WHERE turn_id = ? AND ordinal = ?",
+            (turn_id, int(ordinal)),
         ).fetchone()
-        if not segment:
+        if segment is None:
             continue
 
-        # novelty vs graph: 1 - max cosine com memórias mais antigas
-        # Para treino offline, calcula cosine contra memórias mais antigas
+        seg = dict(segment)
+        seg["antecedent_found"] = 1 if seg.get("antecedent_id") else 0
         novelty = _compute_novelty(db, atom["id"], atom["created_at"])
 
         X = compute_features(
-            dict(segment), dict(atom), novelty,
-            topic_id=0,  # TODO: tópico real via clustering
+            seg, dict(atom), novelty,
+            topic_id=0,
             session_created_at=atom["created_at"],
             now=now,
         ).to_vector()
 
-        turn_id = turn_ids.get(atom["id"], "unknown")
-        propensity = 0.10 if (atom.get("source") == "segment:control") else 1.0
+        propensity = 0.10 if ((atom["source"] or "") == "segment:control") else 1.0
         ips_weight = 1.0 / propensity
 
-        X_list.append(compute_features(
-            dict(segment), dict(atom), _compute_novelty(db, atom["id"], atom["created_at"]),
-            topic_id=0, session_created_at=atom["created_at"], now=now
-        ).to_vector())
-        y_list.append(label.used)
+        X_list.append(X)
+        y_list.append(bool(label.used))
         w_list.append(ips_weight)
-        groups.append(turn_id)
+        groups.append(turn_id or "unknown")
 
     return X_list, y_list, w_list, groups
 
@@ -248,63 +214,61 @@ def _compute_novelty(db, memory_id: int, created_at: float) -> float:
 def _train_group_kfold(
     X: np.ndarray, y: np.ndarray, w: np.ndarray, groups: list[str],
     n_splits: int = 5
-) -> tuple[object, float]:
-    """Treina com GroupKFold, calibra temperatura, escolhe limiar por custo."""
+) -> tuple[dict, float]:
+    """Treina com GroupKFold por turno, calibra isotonicamente fora da amostra
+    e escolhe limiar por custo assimétrico."""
+    from sklearn.isotonic import IsotonicRegression
     from sklearn.linear_model import LogisticRegression
-    from sklearn.calibration import CalibratedClassifierCV
     from sklearn.model_selection import GroupKFold
-    from sklearn.metrics import log_loss
 
-    gkf = GroupKFold(n_splits=n_splits)
+    y = np.asarray(y, dtype=int)
+    if len(np.unique(y)) < 2:
+        raise ValueError("Dataset de treino tem uma única classe; aguarde amostras usadas e não usadas")
+
+    groups_arr = np.asarray(groups)
+    unique_groups = len(set(groups))
+    k = min(n_splits, unique_groups)
     oof_pred = np.zeros(len(y))
-    oof_groups = np.array(groups)
-
-    # Base learner
-    base = LogisticRegression(
-        class_weight="balanced", C=0.1, max_iter=1000, solver="lbfgs"
-    )
-
-    # Calibração: usa CalibratedClassifierCV com cv interno
-    # Mas GroupKFold externo para oof predictions
-    for train_idx, test_idx in gkf.split(X, y, oof_groups):
-        X_tr, X_te = X[train_idx], X[test_idx]
-        y_tr, y_te = y[train_idx], y[test_idx]
-        w_tr = np.array([1.0] * len(y_tr))  # pesos já no fit
-
+    if k >= 2:
+        gkf = GroupKFold(n_splits=k)
+        for train_idx, test_idx in gkf.split(X, y, groups_arr):
+            if len(np.unique(y[train_idx])) < 2:
+                # fold sem as duas classes: usa predição constante da classe majoritária do treino
+                oof_pred[test_idx] = float(y[train_idx].mean())
+                continue
+            clf = LogisticRegression(
+                class_weight="balanced", C=0.1, max_iter=1000, solver="lbfgs"
+            )
+            clf.fit(X[train_idx], y[train_idx], sample_weight=w[train_idx])
+            oof_pred[test_idx] = clf.predict_proba(X[test_idx])[:, 1]
+    else:
+        # poucos turnos: cai para predição in-sample (documentado)
         clf = LogisticRegression(
             class_weight="balanced", C=0.1, max_iter=1000, solver="lbfgs"
         )
-        clf.fit(X_tr, y_tr, sample_weight=np.array([1.0]*len(y_tr)))
-        oof_pred[test_idx] = clf.predict_proba(X_te)[:, 1]
+        clf.fit(X, y, sample_weight=w)
+        oof_pred = clf.predict_proba(X)[:, 1]
 
-    # Calibração de temperatura via isotonic regression nos oof
-    from sklearn.isotonic import IsotonicRegression
     ir = IsotonicRegression(out_of_bounds="clip")
     calibrated = ir.fit_transform(oof_pred, y)
 
-    # Limiar por custo assimétrico
     thresholds = np.linspace(0.01, 0.99, 99)
     costs = []
     for t in thresholds:
         pred = (calibrated >= t).astype(int)
-        fn = np.sum((y == 1) & (pred == 0))  # false negative = perdeu usado
-        fp = np.sum((y == 0) & (pred == 1))  # false positive = inseriu lixo
-        cost = COST_FALSE_NEGATIVE * fn + fp
-        costs.append(cost)
+        fn = np.sum((y == 1) & (pred == 0))
+        fp = np.sum((y == 0) & (pred == 1))
+        costs.append(COST_FALSE_NEGATIVE * fn + fp)
+    best_threshold = float(thresholds[int(np.argmin(costs))])
 
-    best_idx = int(np.argmin(costs))
-    best_threshold = float(thresholds[best_idx])
-
-    # Re-treina no full dataset com limiar fixo
+    # Re-treina no dataset completo
     final_clf = LogisticRegression(
         class_weight="balanced", C=0.1, max_iter=1000, solver="lbfgs"
     )
-    final_clf.fit(X, y)
-
-    # Calibração final em todo o dataset (apenas temperatura)
+    final_clf.fit(X, y, sample_weight=w)
     final_probs = final_clf.predict_proba(X)[:, 1]
     ir_final = IsotonicRegression(out_of_bounds="clip")
-    final_calibrated = ir_final.fit_transform(final_probs, y)
+    ir_final.fit(final_probs, y)
 
     return {
         "model": final_clf,
@@ -315,27 +279,47 @@ def _train_group_kfold(
     }, best_threshold
 
 
+def calibrator_points(cal) -> tuple[list[float], list[float]]:
+    """Extrai (x, y) de um IsotonicRegression de forma robusta entre versões."""
+    xs = getattr(cal, "X_thresholds_", None)
+    ys = getattr(cal, "y_thresholds_", None)
+    if xs is None:
+        try:
+            xs = np.atleast_1d(cal.f_.x)
+        except Exception:
+            xs = np.atleast_1d(getattr(cal, "X_min_", [0.0]))
+    if ys is None:
+        try:
+            ys = np.atleast_1d(cal.f_.y)
+        except Exception:
+            try:
+                ys = np.atleast_1d(cal.f_(np.asarray(xs, dtype=float)))
+            except Exception:
+                ys = np.atleast_1d(getattr(cal, "y_min_", [0.0]))
+    return [float(v) for v in np.asarray(xs, dtype=float).ravel()], [
+        float(v) for v in np.asarray(ys, dtype=float).ravel()
+    ]
+
+
 def train_importance_model(
     db, now: float, horizon_days: float = 30.0
 ) -> dict:
     """Pipeline completo: exporta dataset, treina com GroupKFold, exporta artefato."""
     from sklearn.isotonic import IsotonicRegression
 
-    X_list, y_list, w_list, groups = build_training_dataset(db, now, horizon_days=30.0)
+    X_list, y_list, w_list, groups = build_training_dataset(db, now, horizon_days=horizon_days)
     if len(X_list) < 50:
         raise ValueError(f"Dataset muito pequeno: {len(X_list)} amostras (mín 50)")
 
     X = np.stack(X_list)
     y = np.array(y_list, dtype=int)
     w = np.array(w_list, dtype=float)
-    groups_arr = np.array(groups)
 
     result, threshold = _train_group_kfold(X, y, w, groups)
 
     # Salva artefato
     cal = result["calibrator"]
-    y_min_arr = np.atleast_1d(getattr(cal, "y_min", None) or [0.0])
-    y_max_arr = np.atleast_1d(getattr(cal, "y_max", None) or [1.0])
+    f_x, f_y = calibrator_points(cal)
     artifact = {
         "model_type": "LogisticRegression",
         "threshold": threshold,
@@ -345,12 +329,9 @@ def train_importance_model(
             "type": "IsotonicRegression",
             "X_min": [float(np.atleast_1d(cal.X_min_)[0])],
             "X_max": [float(np.atleast_1d(cal.X_max_)[0])],
-            "y_min": [float(y_min_arr[0])],
-            "y_max": [float(y_max_arr[0])],
-            "f_x": list(np.atleast_1d(cal.f_.x)),
-            "f_y": list(np.atleast_1d(cal.f_.y)),
+            "f_x": f_x,
+            "f_y": f_y,
         },
-        "threshold": threshold,
         "authority": "veto",
         "feature_names": [
             "length_chars", "ordinal", "has_deictic", "antecedent_found",
@@ -381,16 +362,26 @@ class ImportanceModel:
         self.model.intercept_ = np.array(artifact["intercept"])
         self.model.classes_ = np.array([0, 1])
 
-        # Reconstrói o calibrador isotônico a partir dos pontos salvos
+        # Reconstrói o calibrador isotônico (interpolação linear nos pontos salvos)
         cal = artifact["calibrator"]
-        x_min = float(cal["X_min"][0])
-        x_max = float(cal["X_max"][0])
-        y_min = float(cal["y_min"][0])
-        y_max = float(cal["y_max"][0])
-        self.calibrator_fn = lambda x: np.clip(
-            y_min + (x - x_min) * (y_max - y_min) / max(x_max - x_min, 1e-12),
-            y_min, y_max,
-        )
+        f_x = cal.get("f_x")
+        f_y = cal.get("f_y")
+        if f_x is not None and f_y is not None and len(f_x) == len(f_y) and len(f_x) >= 2:
+            _fx = np.asarray(f_x, dtype=np.float64)
+            _fy = np.asarray(f_y, dtype=np.float64)
+            self.calibrator_fn = lambda x: np.interp(x, _fx, _fy)
+        elif f_y is not None and len(f_y) >= 1:
+            _const = float(f_y[0])
+            self.calibrator_fn = lambda x: np.full_like(np.asarray(x, dtype=np.float64), _const)
+        else:
+            x_min = float(cal["X_min"][0])
+            x_max = float(cal["X_max"][0])
+            y_min = float((cal.get("y_min") or [0.0])[0])
+            y_max = float((cal.get("y_max") or [1.0])[0])
+            self.calibrator_fn = lambda x: np.clip(
+                y_min + (x - x_min) * (y_max - y_min) / max(x_max - x_min, 1e-12),
+                y_min, y_max,
+            )
 
     def predict_proba(self, X: np.ndarray) -> np.ndarray:
         raw = self.model.predict_proba(X)[:, 1]

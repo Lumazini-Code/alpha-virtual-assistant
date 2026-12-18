@@ -242,61 +242,55 @@ veto logado; feature version declarado; treinamento online funcional.
 
 ### 4 — Produção oficial (inserção 100%) — EXECUTADO
 
-Arquivos: `orchestrator.py` (integração do segmento no fluxo de extração),
-`Modules/segment_memory/api.py` (carrega modelo do disco + treinador online).
+Arquivos: `orchestrator.py` (chamada HTTP ao serviço de segmentos),
+`Modules/memory/memory_api.py` (rotas `/segment/process_turn` e `/segment/status`),
+`Modules/segment_memory/service.py` (execução real no processo da memória),
+`Modules/segment_memory/writer.py` (funil estágio 4),
+`Modules/segment_memory/expander.py` + `memory_ops_memory.py` (expansão real),
+`Modules/LLM.py` (modo `episode_only`), `memory_models.py` (`MemoryEntry.role`).
 
-- **Substituição do extrator LLM**: no Estágio 4
-  (`AVA_SEGMENT_MEMORY_STAGE=4`), o `SegmentMemoryAPI.process_turn()` assume
-  a escrita automática de fatos. O LLM continua como backup e para comandos
-  explícitos de memória (`memory_write`), episódio e `task_state`.
-- **Integração no orchestrator**: `_extract_memories_via_segment()` é chamado
-  antes do LLM (`_extract_memories_via_llm`) quando `SegmentMemoryAPI` está
-  disponível. Se falhar, cai de volta no LLM.
-- **Probe de cobertura**: continua sendo feito pelo LLM (para coleta de dados
-  de treino e IPS).
+- **Substituição do extrator LLM**: em `AVA_SEGMENT_MEMORY_STAGE=4` (default),
+  o orchestrator chama `POST /segment/process_turn` no processo da API de
+  memória (que tem `state.lt_db` e o embedder). O serviço segmenta, cria o
+  átomo-pai (`source='segment:turn'`, `forgettable=0`), roda o funil e grava
+  os segmentos aprovados via `_store_long_term_text` (dedup exato/semântico +
+  reranker `possible_update` → update). O LLM fica só para episódio e
+  `task_state` (`episode_only=true` no `/memories/extract`) e como backup full
+  se o serviço de segmentos falhar.
+- **Coorte de controle**: no estágio 4 é um override amostral do veto
+  (`AVA_SEGMENT_MEMORY_CONTROL_RATE`, default 0,10) — segmentos vetados que
+  entram mesmo assim com `source='segment:control'`, para medir falsos
+  negativos do limiar (IPS). Vetos sempre logados em `veto_decisions`.
+- **Espinha no grafo real**: ao gravar um segmento novo, o serviço cria
+  `part_of` (segmento → pai), `contains` (pai → segmento),
+  `temporal_precedence` (anterior → seguinte) e `context_of` (dêitico →
+  antecedente), todos sem decaimento.
+- **Expansão na leitura**: `/read` anexa ao segmento recuperado seus vizinhos
+  narrativos (`context_of`, `temporal_precedence`, irmãos do turno por
+  `insert_turn_id`+`segment_ordinal`) com `role="context"`, sem boost de
+  confiança; o átomo-pai é excluído dos resultados e do contexto.
+- **Uso real (rótulo)**: após a resposta, o orchestrator verifica o uso dos
+  segmentos recuperados (sobreposição lexical → juiz LLM na faixa ambígua,
+  `AVA_SEGMENT_USAGE_JUDGE=1`) via `POST /segment/record_usage`, que grava
+  `atom_usage`, incrementa `surfaced_count`/`used_count` e alimenta
+  `importance_training_samples` (censurado se impressões < 3).
 - **Autoridade**: `veto` — o segmento pode pular inserção de segmentos de
-  baixo valor, mas nunca atualiza ou apaga fatos existentes.
-- **Flags**: `AVA_SEGMENT_MEMORY=1` (ativa subsistema),
-  `AVA_SEGMENT_MEMORY_STAGE=4` (produção com segmento como extrator primário),
-  `AVA_SEGMENT_MEMORY_CONTROL_RATE=0.10` (coorte de controle para calibração
-  contínua — mantida em produção para não perder o sinal de calibração).
-- **Testes**: 31 testes do módulo OK (1 skip: `wtpsplit` não instalado no
-  ambiente de CI).
+  baixo valor; `update` só quando o gate determinístico pede
+  `possible_update`; nada é apagado.
+- **Flags**: `AVA_SEGMENT_MEMORY=1`, `AVA_SEGMENT_MEMORY_STAGE=4` (default),
+  `AVA_SEGMENT_MEMORY_CONTROL_RATE=0.10`, `AVA_SEGMENT_EXTRACT_TIMEOUT=300`.
+- **Segmentador ONNX-only**: `Modules/segment_memory/wtpsplit_onnx/` porta o
+  caminho de inferência do SaT para `onnxruntime` + `tokenizers` +
+  `huggingface-hub`, sem `transformers`/`torch`/`wtpsplit`. Paridade 100/100
+  com o wtpsplit original no corpus. `requirements.txt` troca o bloco wtpsplit/
+  transformers por `huggingface-hub`.
+- **Testes**: 39 testes do módulo OK (1 skip: `pysbd` sem suporte a pt),
+  inclusive com `transformers`/`torch`/`wtpsplit` bloqueados.
 
 **Aceite atendido:** orchestrator integra o segmento no fluxo de extração;
 LLM continua para episódio, task_state e comandos explícitos; coorte de
-controle mantida para calibração contínua.
-
-**Aceite:** 100 turnos já medidos (`sat-3l-sm` com limiar 0,1 — 0,991
-pontuados e 0,718 sem pontuação), mas ainda sem revisão humana; precisão de
-`context_of` em 50 pares;
-taxa de inserção estimada comparada à do extrator.
-
-### 2 — Coorte de calibração + expansão
-5–10% dos segmentos entram de verdade com proveniência e espinha; o restante
-também é classificado pelo novo sistema, mas ainda não escrito. Nenhum trecho
-é delegado ao LLM. `expander.py` só para a coorte; `atom_usage` acumula
-impressões/surfaced/used.
-
-**Aceite:** sem regressão em amostra julgada; ≥200 segmentos com ≥3 impressões;
-sem contexto cruzado entre turnos.
-
-### 3 — Estimador em shadow/veto
-`importance.py`, `scripts/train_segment_importance.py`, artefato versionado,
-testes. Reaproveitar `split_grouped`, `_cost_threshold`, `fit_temperature`.
-
-**Aceite (5 folds, group-by-session):** perda de átomos usados ≤2%; queda de
-`decayed_without_use_rate` vs coorte; crescimento do grafo dentro do teto;
-artefato com `authority="veto"` e fingerprint.
-
-### 4 — Produção oficial
-**Decisão:** 100% dos trechos passam pelo segmentador e pelo limiar; LLM só
-backup (comandos explícitos, episódio/`task_state` e fallback em falha).
-Coorte desligada; monitoramento por juiz sobre vetados e auditoria cega.
-
-**Aceite:** nenhum trecho de produção extraído pelo LLM no caminho normal;
-limiar ativo reduzindo lixo; comandos explícitos e episódio/`task_state`
-preservados; sem regressão em LT.
+controle mantida para calibração contínua; escrita real e espinha no grafo
+cobertas por testes do estágio 4.
 
 ## 9. Métricas e gates
 

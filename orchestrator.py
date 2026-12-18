@@ -394,20 +394,23 @@ except ImportError:  # execução fora da raiz do projeto (CWD diferente)
         render as render_skills,
     )
 
-# --- Segment Memory (Estágio 3/4) -------------------------------------------
+# --- Segment Memory (Estágio 4: produção) -----------------------------------
 # Substitui o extrator de fatos por LLM com segmentação semântica + limiar
-# de importância observada. O LLM continua como backup para comandos
-# explícitos de memória, episódio e task_state.
-try:
-    from Modules.segment_memory.api import SegmentMemoryAPI
-except Exception:  # pragma: no cover
-    SegmentMemoryAPI = None  # type: ignore[assignment]
-
-_SEGMENT_MEMORY_API: Optional["SegmentMemoryAPI"] = None
+# de importância observada. O processamento roda no processo da API de memória
+# (`POST /segment/process_turn`), que tem acesso ao banco LT e ao embedder.
+# O LLM continua como backup para falhas, comandos explícitos de memória,
+# episódio e task_state.
 _SEGMENT_MEMORY_ENABLED = os.getenv("AVA_SEGMENT_MEMORY", "1").strip().lower() in (
     "1", "true", "yes", "on",
 )
-_SEGMENT_MEMORY_STAGE = int(os.getenv("AVA_SEGMENT_MEMORY_STAGE", "3"))
+_SEGMENT_MEMORY_STAGE = int(os.getenv("AVA_SEGMENT_MEMORY_STAGE", "4"))
+SEGMENT_EXTRACT_TIMEOUT = float(os.getenv("AVA_SEGMENT_EXTRACT_TIMEOUT", "300"))
+# Verificação de uso real dos segmentos recuperados (rótulo do modelo de
+# importância). Juiz LLM só na faixa ambígua (sobreposição lexical média).
+_SEGMENT_USAGE_JUDGE = os.getenv("AVA_SEGMENT_USAGE_JUDGE", "1").strip().lower() in (
+    "1", "true", "yes", "on",
+)
+_SEGMENT_USAGE_JUDGE_MODEL = os.getenv("AVA_SEGMENT_USAGE_JUDGE_MODEL", "").strip() or None
 
 _SESSION_STORE: Optional[SessionStore] = None
 _COMPACTOR: Optional[CompactionManager] = None
@@ -516,24 +519,6 @@ def _session_store() -> Optional[SessionStore]:
     return _SESSION_STORE
 
 
-def _segment_memory_api() -> Optional["SegmentMemoryAPI"]:
-    """API do segment memory (Estágio 3/4) — inicialização lazy."""
-    global _SEGMENT_MEMORY_API
-    if not _SEGMENT_MEMORY_ENABLED or SegmentMemoryAPI is None:
-        return None
-    if _SEGMENT_MEMORY_API is None:
-        try:
-            _SEGMENT_MEMORY_API = SegmentMemoryAPI(
-                db=_session_memory_db(),
-                stage=_SEGMENT_MEMORY_STAGE,
-            )
-            log.info(f"Segment memory API ativada (estágio {_SEGMENT_MEMORY_STAGE})")
-        except Exception as e:
-            log.warning(f"Segment memory API indisponível ({type(e).__name__}: {e}) — seguindo sem ele")
-            return None
-    return _SEGMENT_MEMORY_API
-
-
 def _session_project(sid: str) -> Optional[str]:
     """Projeto persistido da sessão (None se o store está desligado)."""
     store = _session_store()
@@ -542,17 +527,6 @@ def _session_project(sid: str) -> Optional[str]:
     try:
         row = store.get(sid)
         return (row or {}).get("project_id")
-    except Exception:
-        return None
-
-
-def _session_memory_db():
-    """Banco de memória de longo prazo do escopo geral."""
-    store = _session_store()
-    if store is None:
-        return None
-    try:
-        return store.lt_db
     except Exception:
         return None
 
@@ -3274,6 +3248,8 @@ def _recall_hits_for_extraction(read_res: Optional[dict]) -> list[dict]:
             "memory_type": "long_term",
             "match_type": m.get("match_type") or "primary",
             "scope": m.get("scope"),
+            "source": m.get("source"),
+            "role": m.get("role"),
         })
     return out
 
@@ -3568,41 +3544,46 @@ def _step_metric(kind: str, elapsed_ms: float, new_count: int, chars: int) -> No
 
 
 async def _extract_memories_via_segment(u: str, a: str, sid: str,
+                                        scope: Optional[str] = None,
                                         turn_id: Optional[str] = None,
                                         provenance: Optional[dict] = None) -> bool:
-    """Extração de memórias pós-turno via SegmentMemoryAPI (Estágio 3/4).
+    """Extração de memórias pós-turno pelo serviço de segmentos (Estágio 4).
 
-    Segmentação semântica + espinha de contexto + limiar de importância.
-    Não usa LLM para a extração automática de fatos — apenas grava os
-    segmentos aprovados pelo limiar. Fire-and-forget."""
-    api = _segment_memory_api()
-    if api is None:
-        log.debug("[segment_memory] API não disponível, pulando extração por segmento")
+    Segmentação semântica + espinha de contexto + limiar de importância,
+    executada no processo da API de memória (`POST /segment/process_turn`).
+    Grava os segmentos aprovados e cria a espinha no grafo real.
+    Fire-and-forget (o chamador faz await só do HTTP).
+    """
+    if not _SEGMENT_MEMORY_ENABLED:
+        log.debug("[segment_memory] desativado (AVA_SEGMENT_MEMORY=0)")
         return False
+    payload = {
+        "user_input": u,
+        "assistant_response": a,
+        "session_id": sid,
+        "turn_id": turn_id or "",
+        "scope": scope,
+        "provenance": provenance or {
+            "source": "segment:extractor",
+            "turn_id": turn_id or "",
+            "session_id": sid,
+            "extractor_version": "sat-3l-sm-v1",
+        },
+    }
     try:
-        result = api.process_turn(
-            user_input=u,
-            assistant_response=a,
-            turn_id=turn_id or "",
-            session_id=sid,
-            provenance=provenance or {
-                "source": "segment:extractor",
-                "turn_id": turn_id or "",
-                "session_id": sid,
-                "extractor_version": "sat-3l-sm-v1",
-            },
+        r = await state.memory_client.request(
+            "POST", "/segment/process_turn", json=payload,
+            timeout=httpx.Timeout(SEGMENT_EXTRACT_TIMEOUT, connect=10.0),
         )
-        n_inserted = sum(
-            1 for wd in result.write_decisions
-            if wd.get("executed") and wd.get("reason") in ("ok", "shadow")
-        )
-        n_vetoed = sum(
-            1 for wd in result.write_decisions
-            if wd.get("reason") == "veto"
-        )
+        r.raise_for_status()
+        data = r.json() or {}
+        n_seg = int(data.get("n_segments") or 0)
+        written = data.get("written") or []
+        decisions = data.get("decisions") or []
+        n_vetoed = sum(1 for d in decisions if d.get("reason") == "veto")
         log.info(
-            f"Extração por segmento: {len(result.segments)} segmento(s), "
-            f"{n_inserted} gravado(s), {n_vetoed} vetado(s) "
+            f"Extração por segmento: {n_seg} segmento(s), "
+            f"{len(written)} gravado(s), {n_vetoed} vetado(s) "
             f"(session={sid}, turn={turn_id})"
         )
         _clear_memory_failure(sid, "extract")
@@ -3614,12 +3595,101 @@ async def _extract_memories_via_segment(u: str, a: str, sid: str,
         return False
 
 
+async def _extract_memories_turn(u: str, a: str, sid: str,
+                                 scope: Optional[str] = None,
+                                 turn_id: Optional[str] = None,
+                                 recall_memories: Optional[list[dict]] = None) -> bool:
+    """Estágio 4: segmento como extrator primário; LLM só para episódio/task_state
+    (episode_only) quando o segmento funciona, e como backup full em falha."""
+    ok = await _extract_memories_via_segment(u, a, sid, scope=scope, turn_id=turn_id)
+    if ok:
+        # Mantém episódio e task_state (LLM não escreve fatos neste caminho)
+        await _extract_memories_via_llm(
+            u, a, sid, scope=scope, turn_id=turn_id,
+            recall_memories=recall_memories, episode_only=True,
+        )
+    else:
+        # Backup: extrator LLM completo (fatos + episódio + task_state)
+        await _extract_memories_via_llm(
+            u, a, sid, scope=scope, turn_id=turn_id,
+            recall_memories=recall_memories,
+        )
+    return ok
+
+
+async def _record_segment_usage(recall_hits: list[dict], final_response: str,
+                                sid: str, turn_id: str, query: str = "") -> None:
+    """Verifica uso real dos segmentos recuperados e envia ao serviço de memória.
+
+    Funil: sobreposição lexical alta → used; zero → surfaced; faixa ambígua →
+    juiz LLM (se habilitado) ou unknown. Roda em background após a resposta.
+    """
+    if not recall_hits or not final_response:
+        return
+    try:
+        from Modules.segment_memory.verifier import verify_usage_async, llm_judge_usage
+    except Exception as e:
+        log.debug(f"[_record_segment_usage] verifier indisponível ({e})")
+        return
+
+    judge_fn = None
+    if _SEGMENT_USAGE_JUDGE:
+        async def _judge(memory_text: str, answer_text: str):
+            return await llm_judge_usage(
+                state.llm_client, memory_text, answer_text,
+                timeout=20.0, model=_SEGMENT_USAGE_JUDGE_MODEL,
+            )
+        judge_fn = _judge
+
+    seg_hits = [
+        h for h in recall_hits
+        if (h.get("source") or "").startswith("segment:")
+        and (h.get("source") or "") != "segment:turn"
+        and h.get("role") != "context"
+    ]
+    if not seg_hits:
+        return
+
+    items: list[dict] = []
+    for h in seg_hits:
+        try:
+            res = await verify_usage_async(h.get("text") or "", final_response, judge_fn=judge_fn)
+        except Exception:
+            res = None
+        if res is None:
+            continue
+        items.append({
+            "memory_id": h.get("id"),
+            "role": res.answer_usage,
+            "used_in_answer": 1 if res.answer_usage == "used" else 0,
+            "overlap": round(float(res.lexical_overlap), 4),
+            "score": h.get("score"),
+            "match_type": h.get("match_type") or "",
+        })
+    if not items:
+        return
+    try:
+        await state.memory_client.post(
+            "/segment/record_usage",
+            json={
+                "turn_id": turn_id or "",
+                "session_id": sid,
+                "query": query or "",
+                "items": items,
+            },
+            timeout=httpx.Timeout(30.0, connect=5.0),
+        )
+    except Exception as e:
+        log.debug(f"[_record_segment_usage] memória indisponível ({type(e).__name__}: {e})")
+
+
 async def _extract_memories_via_llm(u: str, a: str, sid: str,
                                     scope: Optional[str] = None,
                                     turn_id: Optional[str] = None,
                                     probe: Optional[str] = None,
                                     propensity: float = 1.0,
-                                    recall_memories: Optional[list[dict]] = None) -> bool:
+                                    recall_memories: Optional[list[dict]] = None,
+                                    episode_only: bool = False) -> bool:
     """Extração de memórias pós-turno via o modelo extrator DEDICADO do LLM.py
     (endpoint /memories/extract). Substitui o antigo _save_lt('Usuário disse:
     ...') ingênuo, que gravava QUALQUER input como fato permanente de LT —
@@ -3670,6 +3740,7 @@ async def _extract_memories_via_llm(u: str, a: str, sid: str,
                   **({"tool_context": tool_context} if tool_context else {}),
                   **({"turn_id": turn_id} if turn_id else {}),
                   **({"probe": probe} if probe else {}),
+                  **({"episode_only": True} if episode_only else {}),
                   "propensity": float(propensity)},
             timeout=httpx.Timeout(120.0, connect=10.0),
         )
@@ -8833,21 +8904,19 @@ async def _execute_stream_generator(req: ExecuteRequest, *,
         # episodic→ST) no lugar do antigo "_save_lt('Usuário disse: ...')" —
         # que gravava qualquer input como fato permanente de LT.
         _scope = _CURRENT_SCOPE.get()
-        # Estágio 4: SegmentMemoryAPI escreve os segmentos aprovados pelo
-        # limiar de importância. O LLM continua como backup e para comandos
-        # explícitos de memória (memory_write), episódio e task_state.
-        _api = _segment_memory_api()
-        if _api is not None and _SEGMENT_MEMORY_STAGE >= 4:
-            # Extração principal via segmento (veto de importância aplicado
-            # dentro do próprio writer). Probe de cobertura continua pelo LLM.
-            _spawn(_extract_memories_via_segment(
-                req.input, final_response, sid, turn_id=eid,
-                provenance={
-                    "source": "segment:extractor",
-                    "turn_id": eid,
-                    "session_id": sid,
-                    "extractor_version": "sat-3l-sm-v1",
-                },
+        # Verificação de uso real dos segmentos recuperados (rótulo do modelo
+        # de importância) — em paralelo, antes/depois da extração não importa.
+        if _SEGMENT_MEMORY_ENABLED:
+            _spawn(_record_segment_usage(
+                recall_hits, final_response, sid, eid, req.input,
+            ))
+        # Estágio 4: o serviço de segmentos (no processo da API de memória)
+        # escreve os segmentos aprovados pelo limiar de importância; o LLM
+        # fica como backup e para episódio/task_state (episode_only).
+        if _SEGMENT_MEMORY_ENABLED and _SEGMENT_MEMORY_STAGE >= 4:
+            _spawn(_extract_memories_turn(
+                req.input, final_response, sid, scope=_scope, turn_id=eid,
+                recall_memories=recall_hits,
             ))
         else:
             # Fallback: extrator dedicado do LLM.py (modo shadow/veto ou

@@ -110,7 +110,11 @@ class PysbdSegmenter(Segmenter):
 
 
 class SatSegmenter(Segmenter):
-    """SaT / wtpsplit: classificador de fronteira treinado, punctuation-agnóstico."""
+    """SaT / wtpsplit: classificador de fronteira treinado, punctuation-agnóstico.
+
+    Usa a versão ONNX-only embutida em `Modules/segment_memory/wtpsplit_onnx`
+    (onnxruntime + tokenizers, sem transformers/torch).
+    """
 
     def __init__(
         self,
@@ -121,25 +125,15 @@ class SatSegmenter(Segmenter):
         language: str | None = None,
         lora_path: str | None = None,
     ) -> None:
-        if module_path:
-            if module_path not in sys.path:
-                sys.path.insert(0, module_path)
-        from wtpsplit import SaT
+        from Modules.segment_memory.wtpsplit_onnx import SaT
 
         self.name = model_name.replace("-", "_")
-        if lora_path:
-            # LoRA local carrega pesos PyTorch; ONNX exige export dedicado.
-            self._sat = SaT(model_name, lora_path=lora_path)
-            self.name += "_lora_local"
-        elif style_or_domain:
-            self._sat = SaT(
-                model_name,
-                style_or_domain=style_or_domain,
-                language=language or "pt",
+        if lora_path or style_or_domain:
+            raise ValueError(
+                "SatSegmenter (wtpsplit_onnx) é ONNX-only e não suporta LoRA; "
+                "use o modelo base ou exporte o LoRA para ONNX."
             )
-            self.name += f"_lora_{style_or_domain}_{language or 'pt'}"
-        else:
-            self._sat = SaT(model_name, ort_providers=["CPUExecutionProvider"])
+        self._sat = SaT(model_name, ort_providers=["CPUExecutionProvider"])
         self._threshold = threshold
 
     def segment(self, text: str) -> list[Segment]:
@@ -158,10 +152,15 @@ class E5BoundarySegmenter(Segmenter):
 
     def __init__(self, model_dir: str | Path, max_length: int = 128, window: int = 180) -> None:
         import onnxruntime as ort
-        from transformers import AutoTokenizer
+        from tokenizers import Tokenizer
 
         path = Path(model_dir)
-        self._tokenizer = AutoTokenizer.from_pretrained(str(path))
+        tok_path = path / "tokenizer.json"
+        if not tok_path.exists():
+            raise FileNotFoundError(f"tokenizer.json não encontrado em {path}")
+        self._tokenizer = Tokenizer.from_file(str(tok_path))
+        self._tokenizer.enable_truncation(max_length=max_length)
+        self._tokenizer.enable_padding()
         self._session = ort.InferenceSession(
             str(path / "multilingual-e5-small_int8.onnx"),
             providers=["CPUExecutionProvider"],
@@ -179,25 +178,21 @@ class E5BoundarySegmenter(Segmenter):
         ]
 
     def _embed(self, texts: list[str]) -> np.ndarray:
-        encoded = self._tokenizer(
-            ["query: " + t for t in texts],
-            padding=True,
-            truncation=True,
-            max_length=self._max_length,
-            return_tensors="np",
-        )
-        token_type_ids = encoded.get("token_type_ids")
-        if token_type_ids is None:
-            token_type_ids = np.zeros_like(encoded["input_ids"])
+        import numpy as np
+
+        encs = self._tokenizer.encode_batch(["query: " + t for t in texts])
+        input_ids = np.array([e.ids for e in encs], dtype=np.int64)
+        attention_mask = np.array([e.attention_mask for e in encs], dtype=np.int64)
+        type_ids = np.array([e.type_ids for e in encs], dtype=np.int64)
         outputs = self._session.run(
             None,
             {
-                "input_ids": encoded["input_ids"],
-                "attention_mask": encoded["attention_mask"],
-                "token_type_ids": token_type_ids,
+                "input_ids": input_ids,
+                "attention_mask": attention_mask,
+                "token_type_ids": type_ids,
             },
         )[0]
-        mask = encoded["attention_mask"][..., None].astype(np.float32)
+        mask = attention_mask[..., None].astype(np.float32)
         pooled = (outputs * mask).sum(axis=1) / np.maximum(mask.sum(axis=1), 1.0)
         norms = np.linalg.norm(pooled, axis=1, keepdims=True)
         return pooled / np.maximum(norms, 1e-12)

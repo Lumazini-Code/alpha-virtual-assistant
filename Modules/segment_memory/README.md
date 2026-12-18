@@ -27,15 +27,10 @@ instalar o `pysbd` de forma isolada:
 .conda/bin/python -m pip install --target /tmp/opencode/segbench-deps pysbd
 ```
 
-Para o SaT, instalar só o pacote e suas dependências leves em diretório
-isolado (torch/transformers/onnxruntime já existem no `.conda`):
-
-```bash
-.conda/bin/python -m pip install --target /tmp/opencode/wtpsplit-deps --no-deps \
-  wtpsplit skops mosestokenizer docopt openfile toolwrapper uctools tqdm pandas
-PYTHONPATH=/tmp/opencode/wtpsplit-deps .conda/bin/python \
-  scripts/run_segmentation_bakeoff.py --wtpsplit-path /tmp/opencode/wtpsplit-deps
-```
+O SaT roda pela versão ONNX-only embutida em
+`Modules/segment_memory/wtpsplit_onnx/` (`onnxruntime` + `tokenizers` +
+`huggingface-hub`), portada do wtpsplit 2.2.3 e sem `transformers`/`torch`.
+Nenhuma instalação extra é necessária: basta rodar o bake-off normalmente.
 
 O `--model-dir` aponta para `Modules/Models/multilingual-e5-small`, que já contém
 o tokenizador e o ONNX int8 usados em produção.
@@ -259,26 +254,62 @@ aprendido), `api.py` (carrega modelo do disco + treinador online),
 
 ## Estágio 4 — Concluído
 
-Arquivos: `orchestrator.py` (integração do segmento no fluxo de extração),
-`Modules/segment_memory/api.py` (carrega modelo do disco + treinador online).
+Arquivos: `orchestrator.py` (chamada HTTP ao serviço de segmentos),
+`Modules/memory/memory_api.py` (rotas `/segment/process_turn` e `/segment/status`),
+`Modules/segment_memory/service.py` (execução real no processo da memória),
+`Modules/segment_memory/writer.py` (funil estágio 4),
+`Modules/segment_memory/expander.py` + `memory_ops_memory.py` (expansão real),
+`Modules/LLM.py` (modo `episode_only`), `memory_models.py` (`MemoryEntry.role`),
+`tests/test_stage4.py`.
 
-- **Substituição do extrator LLM**: no Estágio 4
-  (`AVA_SEGMENT_MEMORY_STAGE=4`), o `SegmentMemoryAPI.process_turn()` assume
-  a escrita automática de fatos. O LLM continua como backup e para comandos
-  explícitos de memória (`memory_write`), episódio e `task_state`.
-- **Integração no orchestrator**: `_extract_memories_via_segment()` é chamado
-  antes do LLM (`_extract_memories_via_llm`) quando `SegmentMemoryAPI` está
-  disponível. Se falhar, cai de volta no LLM.
-- **Probe de cobertura**: continua sendo feito pelo LLM (para coleta de dados
-  de treino e IPS).
-- **Autoridade**: `veto` — o segmento pode pular inserção de segmentos de
-  baixo valor, mas nunca atualiza ou apaga fatos existentes.
-- **Flags**: `AVA_SEGMENT_MEMORY=1` (ativa subsistema),
-  `AVA_SEGMENT_MEMORY_STAGE=4` (produção com segmento como extrator primário),
-  `AVA_SEGMENT_MEMORY_CONTROL_RATE=0.10` (coorte de controle para calibração
-  contínua — mantida em produção para não perder o sinal de calibração).
-- **Testes**: 31 testes do módulo OK (1 skip: `wtpsplit` não instalado no
-  ambiente de CI).
+- **Fluxo de produção**: o orchestrator chama `POST /segment/process_turn`
+  no processo da API de memória (que tem `state.lt_db` e o embedder). O
+  serviço segmenta, cria o átomo-pai (`source='segment:turn'`,
+  `forgettable=0`), roda o funil e grava os segmentos aprovados via
+  `_store_long_term_text` (dedup exato/semântico + reranker; `possible_update`
+  → update). O LLM fica só para episódio e `task_state` (`episode_only=true`
+  no `/memories/extract`) e como backup full se o serviço falhar.
+- **Coorte de controle (estágio 4)**: override amostral do veto
+  (`AVA_SEGMENT_MEMORY_CONTROL_RATE`, default 0,10) — segmentos vetados que
+  entram mesmo assim com `source='segment:control'` para medir falsos
+  negativos (IPS). Vetos logados em `veto_decisions`.
+- **Espinha no grafo real**: `part_of` (segmento → pai), `contains`
+  (pai → segmento), `temporal_precedence` (anterior → seguinte) e
+  `context_of` (dêitico → antecedente), todos sem decaimento.
+- **Expansão na leitura**: `/read` anexa ao segmento recuperado seus vizinhos
+  narrativos (`context_of`, `temporal_precedence`, irmãos do turno por
+  `insert_turn_id`+`segment_ordinal`) com `role="context"`, sem boost de
+  confiança; o átomo-pai é excluído dos resultados e do contexto.
+- **Uso real (rótulo)**: após a resposta, o orchestrator verifica o uso dos
+  segmentos recuperados (sobreposição lexical → juiz LLM na faixa ambígua,
+  `AVA_SEGMENT_USAGE_JUDGE=1`) via `POST /segment/record_usage`, que grava
+  `atom_usage`, incrementa `surfaced_count`/`used_count` e alimenta
+  `importance_training_samples` (censurado se impressões < 3).
+- **Autoridade**: `veto` — pode pular inserção de segmentos de baixo valor;
+  `update` só quando o gate determinístico pede `possible_update`; nada é
+  apagado.
+- **Flags**: `AVA_SEGMENT_MEMORY=1`, `AVA_SEGMENT_MEMORY_STAGE=4` (default),
+  `AVA_SEGMENT_MEMORY_CONTROL_RATE=0.10`, `AVA_SEGMENT_EXTRACT_TIMEOUT=300`.
+- **Testes**: 39 testes do módulo OK (1 skip: `pysbd` sem suporte a pt).
+
+## Segmentador ONNX-only (`wtpsplit_onnx/`)
+
+Porta mínima do wtpsplit 2.2.3 para inferência SaT sem `transformers`/`torch`:
+
+- `sat.py` — classe `SaT` (`split`, `predict_proba`), config lida de
+  `config.json` via `SimpleNamespace`.
+- `extract.py` — `SaTORTWrapper` + `extract` (chunks com stride, CLS/SEP,
+  média ponderada dos logits) usando `onnxruntime`.
+- `tokenizer.py` — wrapper sobre `tokenizers.Tokenizer` (CLS/SEP/PAD ids,
+  `encode_batch` com offsets); baixa `tokenizer.json` via `huggingface-hub`.
+- `utils.py` — `sigmoid`, `indices_to_sentences`, `token_to_char_probs`,
+  `hash_encode`.
+
+Paridade verificada com o wtpsplit original: 100/100 casos do corpus com
+fronteiras idênticas (`sat-3l-sm`, limiar 0,1). Dependências: `onnxruntime`,
+`tokenizers` e `huggingface-hub` (já no `requirements.txt`); a partir desta
+versão o `segmenters.py` usa o pacote local e `transformers`, `torch`, `skops`,
+`mosestokenizer`, `pandas` etc. não são mais necessários para segmentar.
 
 ## Próximos passos (Estágio 5+)
 - Monitoramento contínuo: juiz LLM sobre amostra de vetos, deriva do score,

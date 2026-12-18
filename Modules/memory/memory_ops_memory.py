@@ -49,6 +49,7 @@ from memory_config import (
     EDGE_TEMPORAL,
     GENERAL_SCOPE,
     IF_MIN_SCORE_READ,
+    READ_LT_MAX_CHARS,
     READ_MIN_SCORE_STRICT,
     READ_RERANK_COSINE_WEIGHT,
     READ_RERANK_CROSS_WEIGHT,
@@ -107,6 +108,7 @@ from memory_search import (
     _search_st_plain,
     _search_st_segmented,
     _split_query_segments,
+    _truncate_text,
     lt_views,
 )
 from memory_state import ensure_all_scopes, state, scoped_scope
@@ -1109,31 +1111,51 @@ async def read_memory(req: ReadRequest):
     # antes do orçamento de tokens — primary não é penalizado. Por escopo. ──
     results = await loop.run_in_executor(None, _lateral_inhibition_filter, results)
 
-    # ── Estágio 2: expansão de contexto para coorte de calibração ─────────────
-    # Para átomos da coorte (source='segment:%' com entrada em segment_shadow),
-    # expande contexto via part_of/context_of/temporal_precedence/ordinal±1.
-    # Contexto entra com role="context" e NUNCA recebe boost de confiança.
+    # ── Segment memory: expansão de contexto para segmentos recuperados ──────
+    # Para átomos de segmento (source='segment:*', exceto o pai de turno),
+    # anexa vizinhos narrativos (context_of, temporal, irmãos do turno) como
+    # role="context", sem boost de confiança. Orçamento final aplicado depois.
     try:
         expanded_results = []
+        seen_ids = {e.id for e in results}
         for entry in results:
             expanded_results.append(entry)
-            # Verifica se é da coorte de calibração
-            is_cohort = (
-                (entry.source or "").startswith("segment:") and
-                entry.match_type != "related"  # só expande primary
-            )
-            if is_cohort:
-                from Modules.segment_memory.expander import expand_segment, apply_context_budget
-                main_atom = {"id": entry.id, "text": entry.text, "score": entry.score, "confidence": entry.confidence}
-                expansion = expand_segment(v.db, entry.id, main_atom, max_context=3)
-                # Aplica orçamento local de contexto
-                context_bundles = apply_context_budget([expansion], max_items=3, max_chars=2400)
-                for ctx in context_bundles:
-                    if ctx["id"] != entry.id:
-                        expanded_results.append(ctx)
+            src = entry.source or ""
+            if not src.startswith("segment:") or src == "segment:turn":
+                continue
+            if entry.match_type == "related":
+                continue  # só expande hits primários
+            from Modules.segment_memory.expander import expand_segment
+            main_atom = {
+                "id": entry.id, "text": entry.text,
+                "score": entry.score, "confidence": entry.confidence,
+            }
+            expansion = expand_segment(state.lt_db, entry.id, main_atom, max_context=3)
+            for ctx_atom in expansion.context:
+                cid = int(ctx_atom.get("id", -1))
+                if cid in seen_ids:
+                    continue
+                row = state.lt_db.get_by_id(cid)
+                if row is None:
+                    continue
+                seen_ids.add(cid)
+                expanded_results.append(MemoryEntry(
+                    id=row["id"],
+                    text=_truncate_text(row["text"], READ_LT_MAX_CHARS),
+                    score=round(float(entry.score) * 0.9, 4),
+                    confidence=round(row["confidence"], 4),
+                    created_at=row["created_at"],
+                    access_count=row["access_count"],
+                    memory_type="long_term",
+                    source=row["source"],
+                    forgettable=bool(row["forgettable"]),
+                    ttl_days=row["ttl_days"],
+                    match_type="related",
+                    role="context",
+                ))
         results = expanded_results
     except Exception as e:
-        log.warning(f"/read expansão coorte falhou (seguindo sem expansão): {e}")
+        log.warning(f"/read expansão de contexto falhou (seguindo sem expansão): {e}")
 
     # ── Orçamento global de tokens ─────────────────────────────────────────────
     # Limita o total de caracteres retornados, cortando entradas de menor score.
@@ -1154,50 +1176,6 @@ async def read_memory(req: ReadRequest):
     else:
         total_budget = READ_TOTAL_MAX_CHARS
     results = _apply_token_budget(results, total_budget, final_top_k)
-
-    # ── Coleta de amostra para treino online (Estágio 3) ──────────────────
-    # Para cada átomo da coorte que entrou no resultado final, grava uma
-    # amostra com used_in_answer=0 (apenas surfaced). O orchestrator pode
-    # atualizar para used=1 se o átomo for efetivamente usado na resposta.
-    if _segment_api is not None:
-        now = time.time()
-        try:
-            for entry in results:
-                source = entry.source or ""
-                if not source.startswith("segment:"):
-                    continue
-                # Busca o segmento na shadow para ter features (ordinal, deictic)
-                seg_row = _segment_api.db._conn.execute(
-                    "SELECT * FROM segment_shadow WHERE shadow_id = ?",
-                    (entry.id,),
-                ).fetchone()
-                if not seg_row:
-                    continue
-                segment = {
-                    "text": entry.text,
-                    "ordinal": seg_row["ordinal"],
-                    "role": seg_row["role"],
-                    "has_deictic": seg_row["has_deictic"],
-                    "antecedent_found": 1 if seg_row["antecedent_id"] else 0,
-                }
-                atom_row = {
-                    "id": entry.id,
-                    "created_at": entry.created_at,
-                    "impression_count": entry.impression_count if hasattr(entry, "impression_count") else 0,
-                }
-                _segment_api.collect_usage_sample(
-                    memory_id=entry.id,
-                    turn_id=getattr(req, "turn_id", "") or "",
-                    session_id=getattr(req, "session_id", "") or "",
-                    scope=getattr(entry, "scope", "") or "",
-                    segment=segment,
-                    atom_row=atom_row,
-                    used_in_answer=0,  # surfaced apenas; atualizado depois se usado
-                    rank=None,
-                    provenance=None,
-                )
-        except Exception as exc:
-            log.warning(f"/read coleta amostra falhou (seguindo sem coleta): {exc}")
 
     # Log de diagnóstico (nível INFO para acompanhar redução no pipeline)
     total_chars = sum(len(r.text or "") for r in results)

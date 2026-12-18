@@ -828,6 +828,10 @@ def _build_lt_entries(
     except Exception:
         book_pos = {}
     for row in lt_db.get_by_ids(ids_filtered):
+        # Átomo-pai de turno é estrutura (segment memory), não conteúdo
+        # recuperável: nunca entra como resultado do /read.
+        if (row["source"] or "") == "segment:turn":
+            continue
         _pos = book_pos.get(int(row["id"]))
         _score = score_map[row["id"]]
         # Livros: score combinado com a ativação de leitura. Peso pequeno —

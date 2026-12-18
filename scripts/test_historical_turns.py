@@ -62,19 +62,16 @@ def main():
     db = MemoryDB(tmp_db)
     init_shadow_schema(db)
     
-    # Tenta carregar modelo de importância se existir
-    importance_model_path = "Modules/segment_memory/models/importance_v1.json"
+    # Tenta carregar modelo de importância se existir (via model_dir padrão)
     import os
-    if not os.path.exists(importance_model_path):
-        importance_model_path = None
+    if not os.path.exists("Modules/segment_memory/models"):
         print("Modelo de importância não encontrado - rodando sem veto")
-    
+
     api = SegmentMemoryAPI(
         db,
         sat_model="sat-3l-sm",
         sat_threshold=0.1,
-        importance_model_path=importance_model_path,
-        stage=3,
+        stage=4,
     )
     
     # 3. Processa primeiros 5 turnos

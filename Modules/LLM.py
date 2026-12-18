@@ -2270,6 +2270,7 @@ async def _extract_and_save_memories(
     propensity: float = 1.0,
     teacher_variant_override: Optional[str] = None,
     origin_override: Optional[str] = None,
+    episode_only: bool = False,
 ) -> dict:
     """
     Roda o modelo extractor (MEMORY_EXTRACTOR_MODEL) sobre a dupla
@@ -2812,7 +2813,9 @@ async def _extract_and_save_memories(
     # só observa os resultados para corrigir `ADD`→`UPDATE` (possible_update)
     # e `ADD`→`NOOP` (duplicata exata) no log aplicado.
     write_tasks: list[asyncio.Task] = []
-    if not no_write:
+    # episode_only: Estágio 4 (segment memory é o extrator primário) —
+    # não grava fatos pelo LLM, só episódio e task_state.
+    if not no_write and not episode_only:
         if add_payloads:
             write_tasks.append(asyncio.create_task(
                 memory_write_facts_batch(add_payloads, scope=scope)
@@ -2822,7 +2825,7 @@ async def _extract_and_save_memories(
                 _memory_write_update(upd_payload, upd_target, scope=scope)
             ))
 
-    if MEMORY_TRIAGE_LOG and session_id:
+    if MEMORY_TRIAGE_LOG and session_id and not episode_only:
         async def _finish_triage() -> None:
             try:
                 results = await asyncio.gather(*write_tasks, return_exceptions=True)
@@ -4294,6 +4297,9 @@ class MemoryExtractionRequest(BaseModel):
     # used_in_answer=True — feature da cabeça B e o negativo duro do reranker
     # ("recuperado, no top-k, e não usado").
     recall_memories: Optional[list[dict]] = Field(default=None)
+    # Estágio 4: apenas episódio + task_state (não grava fatos pelo LLM —
+    # o segment memory é o extrator primário).
+    episode_only: bool = Field(default=False)
 
 
 @app.post("/memories/extract")
@@ -4319,6 +4325,7 @@ async def memories_extract(req: MemoryExtractionRequest):
         teacher_variant_override=req.teacher_variant,
         origin_override=req.origin,
         recall_memories=req.recall_memories,
+        episode_only=req.episode_only,
     )
     # Caminhos de erro do extrator devolvem [] (sem provider, sem texto,
     # todas as tentativas falharam). Normaliza antes de usar .get — sem isso

@@ -136,13 +136,14 @@ class SegmentMemoryAPI:
         ).to_vector()
 
         # Rótulo: usado dentro do horizonte (usado_in_answer=1) ou não
-        label = 1 if used_in_answer == 1 else 0
+        used = used_in_answer == 1
+        label = 1 if used else 0
 
-        # Censura: se impressões < IMPRESSIONS_MIN, não rotulamos como negativo
+        # Censura: se impressões < IMPRESSIONS_MIN, NÃO podemos afirmar que é
+        # inútil — o negativo fica censurado (excluído do treino). Um positivo
+        # (usado) nunca é censurado.
         impressions = int(atom_row.get("impression_count", 0)) + 1
-        censored = 1 if impressions < IMPRESSIONS_MIN else 0
-        if censored:
-            label = 0  # ainda gravamos, mas marcamos como censurado
+        censored = 1 if (not used and impressions < IMPRESSIONS_MIN) else 0
 
         weight = 1.0
         if provenance and provenance.get("control_cohort"):
@@ -182,9 +183,13 @@ class SegmentMemoryAPI:
         user_segs = self._segment_with_metadata(user_input, "user")
         assistant_segs = self._segment_with_metadata(assistant_response, "assistant")
         all_segments = user_segs + assistant_segs
+        # Numeração global do turno (user + assistant): evita colisão de
+        # (turn_id, ordinal) na tabela shadow e ordena a narrativa inteira.
+        for i, seg in enumerate(all_segments):
+            seg["ordinal"] = i
 
         # 2. Cria átomo-pai do turno em memories (source='segment:turn')
-        parent_text = self._build_parent_text(user_input, assistant_response)
+        parent_text = self._build_parent_text(user_input, assistant_response, turn_id)
         parent_hash = hashlib.sha256(parent_text.encode()).hexdigest()
         existing = self.db._conn.execute(
             "SELECT id FROM memories WHERE text_hash = ?", (parent_hash,)
@@ -213,6 +218,14 @@ class SegmentMemoryAPI:
         # 4. Monta espinha (part_of, temporal, context_of) em shadow
         spine = build_turn_spine(turn_id, session_id, parent_id, all_segments)
         upsert_shadow_edges(self.db, spine.edges)
+        for seg in all_segments:
+            seg.setdefault("antecedent_found", 0)
+            sid = seg.get("shadow_id")
+            if sid is not None:
+                self.db._conn.execute(
+                    "UPDATE segment_shadow SET antecedent_id = ? WHERE id = ?",
+                    (seg.get("antecedent_shadow_id"), sid),
+                )
 
         # 5. Roda funil de escrita (coorte real + shadow + veto)
         write_decisions = []
@@ -221,8 +234,10 @@ class SegmentMemoryAPI:
             executed, reason, mem_id = self.writer.execute(decision, seg, provenance)
             write_decisions.append({
                 "segment_id": seg.get("shadow_id"),
+                "ordinal": seg.get("ordinal"),
                 "action": decision.action,
                 "reason": reason,
+                "score": decision.score,
                 "control_cohort": decision.control_cohort,
                 "executed": executed,
                 "memory_id": mem_id,
@@ -246,24 +261,25 @@ class SegmentMemoryAPI:
 
     def _segment_with_metadata(self, text: str, role: str) -> list[dict]:
         raw = self.sat.segment(text)
+        _deictic = ("ele","ela","isso","aquilo","aquele","desses","este","esta","isto",
+                    "it","this","that","he","she","meu","minha","meus","minhas")
         return [{
             "ordinal": i,
             "text": seg.text,
             "start": seg.start,
             "end": seg.end,
             "role": role,
-            "has_deictic": 1 if any(w in seg.text.lower()
-                                    for w in ("ele","ela","isso","aquilo","aquele","desses",
-                                                "este","esta","isto","it","this","that","he","she")) else 0,
-            "hash": hash(seg.text),  # placeholder
+            "has_deictic": 1 if any(w in seg.text.lower().split() for w in _deictic) else 0,
+            "hash": hashlib.sha1(seg.text.strip().lower().encode()).hexdigest(),
         } for i, seg in enumerate(raw)]
 
-    def _build_parent_text(self, user: str, assistant: str) -> str:
+    def _build_parent_text(self, user: str, assistant: str, turn_id: str = "") -> str:
         # Prefixo determinístico curto; o LLM continua escrevendo o summary rico
-        # no episódio. Aqui só serve para o átomo-pai ter texto.
+        # no episódio. Aqui só serve para o átomo-pai ter texto único por turno.
         u = user[:120].strip()
         a = assistant[:120].strip()
-        return f"Turno: {u} → {a}"
+        prefix = f"Turno {turn_id}: " if turn_id else "Turno: "
+        return f"{prefix}{u} → {a}"
 
     def _persist_segments(self, segments: list[dict], turn_id: str, session_id: str) -> None:
         now = __import__("time").time()
@@ -273,7 +289,7 @@ class SegmentMemoryAPI:
                 "(turn_id, session_id, ordinal, text, text_hash, role, has_deictic, "
                 "shadow_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (turn_id, session_id, seg["ordinal"], seg["text"],
-                 hash(seg["text"]), seg["role"], seg["has_deictic"],
+                 seg["hash"], seg["role"], seg["has_deictic"],
                  None, now),
             )
         # Atribui shadow_id = rowid recém-inserido

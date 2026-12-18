@@ -82,19 +82,8 @@ onnx
 
 pymupdf4llm
 
-# Segmentação de frases/parágrafos (Estágio 1/2/3/4 - memory por segmentos)
-# SaT / wtpsplit: classificador de fronteira treinado, punctuation-agnóstico,
-# suporte a ONNX CPU, 85 idiomas incluindo português.
-wtpsplit>=2.2.0
-
-# Dependências do wtpsplit (não são transitivas por padrão em todos os ambientes)
-transformers>=4.22.2
+# Segmentação de frases/parágrafos (Estágio 1/2/3/4 - memory por segmentos).
+# O segmentador SaT usa a versão ONNX-only embutida em
+# `Modules/segment_memory/wtpsplit_onnx` (onnxruntime + tokenizers). Sem
+# transformers/torch/wtpsplit — huggingface-hub baixa os arquivos do modelo.
 huggingface-hub
-tqdm
-skops
-pandas>=1
-mosestokenizer
-docopt
-openfile
-toolwrapper
-uctools
