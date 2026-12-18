@@ -593,6 +593,70 @@ def _cache_headers(affinity: Optional[str]) -> dict[str, str]:
     }
 
 
+def _is_anthropic_model(model: Optional[str]) -> bool:
+    """Famílias Anthropic/Claude usam cache explícito por breakpoint."""
+    name = (model or "").strip().lower()
+    if not name:
+        return False
+    return "anthropic" in name or "claude" in name
+
+
+def _with_cache_control(message: dict) -> dict:
+    """Devolve uma cópia da mensagem com cache_control no último bloco."""
+    content = message.get("content")
+    block = {"type": "text", "text": content if isinstance(content, str) else ""}
+    if isinstance(content, str):
+        blocks = [block]
+    elif isinstance(content, list):
+        blocks = [dict(part) if isinstance(part, dict) else part for part in content]
+        target = None
+        for index in range(len(blocks) - 1, -1, -1):
+            if isinstance(blocks[index], dict):
+                target = index
+                break
+        if target is None:
+            blocks.append(block)
+            target = len(blocks) - 1
+        blocks[target] = {**blocks[target], "cache_control": {"type": "ephemeral"}}
+        return {**message, "content": blocks}
+    else:
+        blocks = [block]
+    blocks[-1] = {**blocks[-1], "cache_control": {"type": "ephemeral"}}
+    return {**message, "content": blocks}
+
+
+def _apply_prompt_cache_control(payload: dict) -> None:
+    """Aplica breakpoints de cache explícito para modelos Anthropic.
+
+    Marca o último bloco da mensagem system (prefixo estável + tools) e o
+    último bloco da última mensagem (conversa até o ponto atual). Para
+    DeepSeek/OpenAI e demais famílias o payload fica intacto: o cache é
+    implícito e campos extras não são enviados.
+    """
+    if not _is_anthropic_model(payload.get("model")):
+        return
+    messages = payload.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return
+    system_index = next(
+        (i for i, m in enumerate(messages)
+         if isinstance(m, dict) and m.get("role") == "system"),
+        None,
+    )
+    last_index = len(messages) - 1
+    targets = []
+    if system_index is not None:
+        targets.append(system_index)
+    if last_index not in targets:
+        targets.append(last_index)
+    result = list(messages)
+    for index in targets:
+        message = result[index]
+        if isinstance(message, dict):
+            result[index] = _with_cache_control(message)
+    payload["messages"] = result
+
+
 def _get_memory_client() -> httpx.AsyncClient:
     """Persistent client para a API REST de memória (memory_api.py) —
     connection pooling + keep-alive, mesmo padrão do client OpenRouter/TTS."""
@@ -985,6 +1049,7 @@ async def _llm_post(
     client = await _get_llm_client()
     payload = dict(payload)          # strip nunca muta o dict do caller
     _llm_payload_prepare(payload)
+    _apply_prompt_cache_control(payload)
 
     def _post():
         kw = {"timeout": timeout} if timeout is not None else {}

@@ -572,6 +572,60 @@ def _session_affinity(sid: str) -> str:
     return sid
 
 
+# Mesma janela de TTL observada para o cache implícito do provider.
+try:
+    CACHE_BREAK_TTL_SECONDS = max(1.0, float(os.getenv("AVA_CACHE_BREAK_TTL_SECONDS", "120")))
+except (TypeError, ValueError):
+    CACHE_BREAK_TTL_SECONDS = 120.0
+CACHE_BREAK_RATIO = 0.5
+# Último passo medido por sessão: prompt/cache/model/horário/turno. Base para
+# classificar a quebra do cache do próximo passo.
+_LAST_CACHE_STEP: dict[str, dict[str, Any]] = {}
+
+
+def _track_cache_break(sid: str, anchor: dict[str, Any], turn_id: str) -> None:
+    """Classifica e contabiliza uma quebra de cache no ponto do measured.
+
+    Quebra = o passo atual leu do cache menos da metade do prompt do passo
+    anterior (prefixo invalidado). O motivo é atribuído por prioridade:
+    troca de modelo, TTL expirado, virada de turno ou quebra no meio do turno.
+    """
+    if not sid or not isinstance(anchor, dict):
+        return
+    now = time.monotonic()
+    current = {
+        "prompt": int(anchor.get("prompt") or 0),
+        "cache_read": int(anchor.get("cache_read") or 0),
+        "model_ref": str(anchor.get("model_ref") or ""),
+        "ts": now,
+        "turn_id": str(turn_id or ""),
+    }
+    prev = _LAST_CACHE_STEP.get(sid)
+    _LAST_CACHE_STEP[sid] = current
+    if len(_LAST_CACHE_STEP) > 1024:
+        try:
+            _LAST_CACHE_STEP.pop(next(iter(_LAST_CACHE_STEP)))
+        except Exception:
+            pass
+    if prev is None:
+        return
+    prev_prompt = int(prev.get("prompt") or 0)
+    if prev_prompt <= 0 or current["prompt"] <= 0:
+        return
+    if current["cache_read"] >= prev_prompt * CACHE_BREAK_RATIO:
+        return
+    prev_model = str(prev.get("model_ref") or "")
+    if prev_model and current["model_ref"] and prev_model != current["model_ref"]:
+        reason = "model_switch"
+    elif now - float(prev.get("ts") or now) > CACHE_BREAK_TTL_SECONDS:
+        reason = "ttl"
+    elif str(prev.get("turn_id") or "") != current["turn_id"]:
+        reason = "turn"
+    else:
+        reason = "mid_turn"
+    _metric_inc("cache_break_total", reason)
+
+
 def _record_llm_usage(sid: str, usage: Optional[dict[str, Any]],
                       message_id: Optional[str] = None) -> None:
     if not sid or not isinstance(usage, dict) or not usage:
@@ -827,6 +881,7 @@ def _session_history(
     *,
     keep_trailing_tools: bool = False,
     mode: Optional[str] = None,
+    pending_turns: int = 0,
 ) -> Optional[list[dict[str, Any]]]:
     """Histórico durável preparado para o chat template.
 
@@ -845,6 +900,7 @@ def _session_history(
             keep_prior_tools=ST_KEEP_PRIOR_TOOLS,
             keep_trailing_tools=keep_trailing_tools,
             max_chars=HISTORY_MAX_CHARS,
+            pending_turns=pending_turns,
         )
         # O reasoning é só para a UI/session store. Provedores OpenAI-like
         # não devem receber o chain-of-thought de turnos anteriores.
@@ -3270,7 +3326,10 @@ async def _recall_for_turn(query: str, sid: str,
     /voice/ingest (disparado pelo main.cpp no endpoint do VAD, em paralelo
     com o ASR) e está no cache — o consumo aqui é O(1), custo 0ms."""
     contextual_query = _build_recall_query(query, sid)
-    stored = _session_history(sid, mode=mode) or []
+    # O turno atual ainda não foi persistido quando o recall roda; declarar
+    # pending_turns=1 mantém a janela ancorada igual à do step seguinte, que
+    # já vê o turno no store.
+    stored = _session_history(sid, mode=mode, pending_turns=1) or []
     text_turns = [m for m in stored if m.get("role") in ("user", "assistant")]
     read_res = await _memory_read_semantic(
         contextual_query, sid, ORCH_RECALL_TOP_K, ORCH_RECALL_TOP_K_FINAL, ORCH_RECALL_MAX_CHARS,
@@ -6945,13 +7004,22 @@ def _tools_system_prompt(think_instruction: Optional[str] = None, lang_hint: Opt
                           tool_tips: Optional[dict[str, list[dict]]] = None,
                           active_project: Optional[str] = None,
                           tool_status: Optional[str] = None,
-                          always_on_mcp_tool_names: Optional[set[str]] = None) -> str:
-    """System prompt BASE do turno (BASE_PROMPT — prompts.txt): só o que vale
-    pra QUALQUER tarefa (papel, loop de execução, fim de turno, autonomia,
-    tools, memória, output, contexto). O que era específico de domínio saiu
-    daqui e virou Agent Skills em .agents/skills/ (web-research,
-    browser-plans, projects-and-skills), selecionadas por descrição
-    (_select_agent_skills) e carregadas sob demanda com use_skill.
+                          always_on_mcp_tool_names: Optional[set[str]] = None) -> tuple[str, str]:
+    """Monta o prompt do turno em duas saídas: (static_prompt, dynamic_tail).
+
+    O `static_prompt` contém só o que é estável entre turnos e steps (papel,
+    loop de execução, fim de turno, autonomia, tools, memória, output). É a
+    mensagem 0 do histórico e o prefixo cacheável do prompt; o chamador
+    anexa a ele os blocos também estáveis do turno (catálogo Code Mode,
+    AGENTS.md baseline+deltas, catálogo de skills, resumo de compactação).
+
+    O `dynamic_tail` reúne o que varia por turno/rodada: `<context>` (data,
+    idioma, projeto), think_instruction, plans_hint, tool tips, matched
+    skills, tool_status e a cláusula de gravação de tips. O chamador o envia
+    como uma mensagem `role=system` no FIM do histórico, nunca em
+    `messages[0]` — assim a mensagem 0 não muda e o cache do prefixo
+    sobrevive.
+
     `mcp_tool_names`: nomes das tools MCP carregadas pela etapa 2 da
     descoberta (_load_mcp_tools) para ESTA rodada específica — usados como
     gate de visibilidade das skills cujo playbook referencia MCP tools por
@@ -6978,16 +7046,14 @@ def _tools_system_prompt(think_instruction: Optional[str] = None, lang_hint: Opt
     vira bloco de hint orientando o modelo a carregar o playbook com
     use_skill antes de agir no domínio da skill.
     `active_project`: slug do projeto ativo (escopo de memória) — injeta o
-    project_line no <context>.
+    project_line no <context> dinâmico.
     `tool_status`: resumo opcional de degradação da descoberta de tools nesta
     rodada (MCP offline, seletor falhou, servidor não carregou, seleção de
     Agent Skills falhou). Vira bloco <tool_status> no tail dinâmico para o
     modelo saber que o toolset está reduzido — sem isso ele tende a responder
     "não consigo" em vez de explicar a indisponibilidade temporária.
-    <context> fica por ÚLTIMO de propósito: o prefixo estático é idêntico
-    entre conversas e o llama-server reaproveita o cache. A data usa
-    granularidade de DIA (a hora exata vive na mensagem user — ver
-    _run_tool_loop), senão o prefixo muda a cada requisição."""
+    A data no <context> usa granularidade de DIA (a hora exata vive na
+    mensagem user — ver _run_tool_loop)."""
     lang_names = {
         "pt": "Portuguese (Brazil)", "en": "English", "es": "Spanish",
         "fr": "French", "de": "German", "it": "Italian", "ja": "Japanese",
@@ -7125,7 +7191,12 @@ def _tools_system_prompt(think_instruction: Optional[str] = None, lang_hint: Opt
         "disclaimers. Lead with the result, then essentials only. The text is rendered in a",
         "terminal: short paragraphs, minimal markdown, tables only when they truly help.",
         "</output>",
-        "",
+    ]
+
+    # ── Tail dinâmico ───────────────────────────────────────────────────────
+    # Tudo que varia por turno/rodada sai da mensagem 0 e vira uma mensagem
+    # system cronológica no fim do histórico (cache do prefixo estático).
+    dynamic_lines = [
         "<context>",
         *context_lines,
         "</context>",
@@ -7135,7 +7206,7 @@ def _tools_system_prompt(think_instruction: Optional[str] = None, lang_hint: Opt
     # carregadas nesta rodada (alpha-mcp é always-on, mas o gate evita anunciar
     # tool ausente se ele sair do always-on).
     if "alpha-mcp__tool_tip_add" in (mcp_tool_names or []):
-        lines.extend([
+        dynamic_lines.extend([
             "",
             "<recording_tips>",
             "When a tool result reveals a durable, non-obvious constraint (failure mode,",
@@ -7156,8 +7227,8 @@ def _tools_system_prompt(think_instruction: Optional[str] = None, lang_hint: Opt
             log.info(
                 f"plans_hint truncado: {len(plans_hint)} → {len(_plans)} chars"
             )
-        lines.append("")
-        lines.append(_plans)
+        dynamic_lines.append("")
+        dynamic_lines.append(_plans)
     if tool_tips:
         # Dicas de execução das tools DESTA rodada — tail dinâmico (o prefixo
         # estático acima permanece cacheável no llama-server). Ids curtos
@@ -7184,14 +7255,14 @@ def _tools_system_prompt(think_instruction: Optional[str] = None, lang_hint: Opt
         )
         if _tips != "\n".join(_tips_lines):
             log.info(f"tool_tips truncado para {len(_tips)} chars")
-        lines.append("")
-        lines.append(_tips)
+        dynamic_lines.append("")
+        dynamic_lines.append(_tips)
     # think_instruction ANTES do bloco de skills: o playbook da skill é a
     # instrução autoritativa do domínio e deve prevalecer sobre orientação
     # genérica de raciocínio (ordem de leitura = ordem de precedência).
     if think_instruction:
-        lines.append("")
-        lines.append(think_instruction)
+        dynamic_lines.append("")
+        dynamic_lines.append(think_instruction)
     if matched_agent_skills:
         # Gate por MCP tools carregadas nesta rodada: playbook que referencia
         # tool ausente não entra no hint (o antigo bloco fixo condicionado de
@@ -7230,15 +7301,65 @@ def _tools_system_prompt(think_instruction: Optional[str] = None, lang_hint: Opt
             )
             if _skills != "\n".join(_skills_lines):
                 log.info(f"skills_hint truncado para {len(_skills)} chars")
-            lines.append("")
-            lines.append(_skills)
+            dynamic_lines.append("")
+            dynamic_lines.append(_skills)
     if tool_status:
         # Degradação da descoberta de tools nesta rodada — tail dinâmico.
-        lines.append("")
-        lines.append("<tool_status>")
-        lines.extend(tool_status.splitlines())
-        lines.append("</tool_status>")
-    return "\n".join(lines)
+        dynamic_lines.append("")
+        dynamic_lines.append("<tool_status>")
+        dynamic_lines.extend(tool_status.splitlines())
+        dynamic_lines.append("</tool_status>")
+    return "\n".join(lines), "\n".join(dynamic_lines)
+
+
+def _append_prompt_block(base: str, block: str) -> str:
+    """Anexa um bloco ao prompt sem deixar separadores extras quando vazio."""
+    if not block:
+        return base
+    return (base + "\n\n" + block) if base else block
+
+
+def _assemble_history(
+    system_prompt: str,
+    durable_messages: list[dict],
+    turn_blocks: list[dict],
+) -> list[dict]:
+    """Monta o request com system estático + histórico durável + blocos do turno.
+
+    ``turn_blocks`` é uma lista cronológica de entradas ``{"after", "content",
+    "role"?}``: ``after`` é o número de mensagens duráveis que precedem o
+    bloco (contagem sem a mensagem 0 nem os próprios blocos). Reanexar cada
+    bloco no índice onde nasceu mantém válido o prefixo até o último tool
+    result anterior; um bloco novo só invalida o que vem depois dele.
+    """
+    result: list[dict] = [{"role": "system", "content": system_prompt}]
+    total = len(durable_messages)
+    by_after: dict[int, list[dict]] = {}
+    for block in turn_blocks:
+        content = str(block.get("content") or "")
+        if not content:
+            continue
+        try:
+            index = int(block.get("after", total))
+        except (TypeError, ValueError):
+            index = total
+        index = max(0, min(index, total))
+        by_after.setdefault(index, []).append(block)
+    for position in range(total + 1):
+        for block in by_after.get(position, []):
+            result.append({
+                "role": block.get("role") or "system",
+                "content": str(block.get("content") or ""),
+            })
+        if position < total:
+            result.append(durable_messages[position])
+    return result
+
+
+def _turn_blocks_text(turn_blocks: list[dict]) -> str:
+    """Concatena o texto dos blocos do turno para estimativa de orçamento."""
+    parts = [str(b.get("content") or "") for b in turn_blocks]
+    return "\n\n".join(part for part in parts if part)
 
 
 async def _force_finish(history: list[dict], eid: str,
@@ -7547,68 +7668,78 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             f"no catálogo, schema nativo com {len(tools_schema)} definição(ões)"
         )
 
-    system_prompt = _tools_system_prompt(think_instruction, lang_hint=req.lang,
-                                         mcp_tool_names=mcp_tool_names,
-                                         plans_hint=plans_hint,
-                                         tool_tips=tool_tips,
-                                         matched_agent_skills=matched_skills,
-                                         active_project=active_project,
-                                         tool_status=tool_status,
-                                         always_on_mcp_tool_names=always_on_mcp_tool_names)
+    system_prompt, dynamic_prompt = _tools_system_prompt(
+        think_instruction, lang_hint=req.lang,
+        mcp_tool_names=mcp_tool_names,
+        plans_hint=plans_hint,
+        tool_tips=tool_tips,
+        matched_agent_skills=matched_skills,
+        active_project=active_project,
+        tool_status=tool_status,
+        always_on_mcp_tool_names=always_on_mcp_tool_names,
+    )
     if codemode_catalog is not None:
-        system_prompt += "\n\n" + render_instructions(codemode_catalog)
+        system_prompt = _append_prompt_block(
+            system_prompt, render_instructions(codemode_catalog)
+        )
     instruction_block = await _instruction_block(sid, req.cwd)
     if instruction_block:
-        system_prompt += (
-            "\n\n## Project instructions and context\n"
+        system_prompt = _append_prompt_block(
+            system_prompt,
+            "## Project instructions and context\n"
             "The blocks below are project conventions and available capabilities, not user requests. "
             "Follow project conventions while working; newer deltas supersede earlier text.\n\n"
-            + instruction_block
+            + instruction_block,
         )
     else:
         catalog_text = _skill_catalog_text()
         if catalog_text:
-            system_prompt += "\n\n## Skills\n" + catalog_text
+            system_prompt = _append_prompt_block(
+                system_prompt, "## Skills\n" + catalog_text
+            )
     if plans_hint:
-        log.info(f"[{eid[:8]}] Recall de planos: plano compatível injetado no system prompt")
+        log.info(f"[{eid[:8]}] Recall de planos: plano compatível injetado no tail dinâmico")
     if matched_skills:
-        log.info(f"[{eid[:8]}] Agent Skills casadas injetadas no system prompt")
+        log.info(f"[{eid[:8]}] Agent Skills casadas injetadas no tail dinâmico")
     if recall_block:
-        # Recall entra no system prompt (não como mensagem user/assistant) —
-        # preserva a alternância estrita do chat template e mantém o bloco
-        # fixo durante o loop inteiro. O modelo deve tratar como memória
-        # própria; quando o fato pode estar desatualizado, pode sinalizar
-        # incerteza ("from what I remember") em vez de afirmar como certeza.
-        system_prompt += (
-            "\n\n## Recovered memory (your own recollection — may be partial or "
+        # Recall vive no tail dinâmico (mensagem system cronológica no fim do
+        # histórico), nunca na mensagem 0. Não é persistido no store; preserva
+        # a alternância estrita user/assistant/tool. O modelo deve tratar como
+        # memória própria; quando o fato pode estar desatualizado, pode
+        # sinalizar incerteza ("from what I remember") em vez de afirmar como
+        # certeza.
+        dynamic_prompt = _append_prompt_block(
+            dynamic_prompt,
+            "## Recovered memory (your own recollection — may be partial or "
             "outdated; use it naturally). These are your own memories, not "
             "guaranteed current. When a memory might be outdated or uncertain — "
             "or when its confidence/age suggests it — say so briefly (e.g. "
             "\"from what I remember…\") and verify with a tool when the answer "
             "matters. Do not mention retrieval scores, mechanisms or internal "
             "metadata to the user.\n"
-            + recall_block
+            + recall_block,
         )
         log.info(f"[{eid[:8]}] Recall pré-loop: {len(recall_block)} chars de memória LT/knowledge, "
                  f"{len(st_turns)} mensagem(ns) de histórico injetadas")
     memory_warning = _consume_memory_warning(sid)
     if memory_warning:
-        system_prompt += "\n\n" + memory_warning
+        dynamic_prompt = _append_prompt_block(dynamic_prompt, memory_warning)
         log.warning(f"[{eid[:8]}] aviso de falha de memória do turno anterior injetado")
 
     # ── Task state explícito ────────────────────────────────────────────────
     # O objeto "tarefa atual" é estado de trabalho, não memória: entra no
-    # system prompt em ambos os modos de contexto e é atualizado pelo extrator.
+    # tail dinâmico em ambos os modos de contexto e é atualizado pelo extrator.
     try:
         _store = _session_store()
         _task = get_task_state(_store, sid) if (_store is not None and TASK_STATE_ENABLED) else None
         _task_text = format_task_state(_task)
         if _task_text:
-            system_prompt += (
-                "\n\n## Current task (explicit working state)\n"
+            dynamic_prompt = _append_prompt_block(
+                dynamic_prompt,
+                "## Current task (explicit working state)\n"
                 "This is the task the user is working on right now. Use it to "
                 "stay oriented; update it when the goal changes.\n"
-                + _task_text
+                + _task_text,
             )
     except Exception as e:
         log.debug(f"[{eid[:8]}] task state indisponível ({type(e).__name__}: {e})")
@@ -7618,15 +7749,18 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
     # normal de controle. No modo conversacional a janela ST já é pequena:
     # a compactação fica só como fallback de overflow (dentro do loop).
     if _session_store() is not None and context_mode == "execution":
-        if await _maybe_compact(sid, system_prompt, tools_schema, eid=eid, extra_text=req.input,
-                                model=(req.model or "").strip() or None,
-                                on_event=on_event):
+        if await _maybe_compact(
+            sid, _append_prompt_block(system_prompt, dynamic_prompt), tools_schema,
+            eid=eid, extra_text=req.input,
+            model=(req.model or "").strip() or None,
+            on_event=on_event,
+        ):
             st_turns = _session_history(sid, mode=context_mode) or []
         system_prompt = _with_compaction_summary(system_prompt, sid)
 
     if _session_store() is not None:
         await _maybe_precompute(
-            sid, system_prompt, tools_schema,
+            sid, _append_prompt_block(system_prompt, dynamic_prompt), tools_schema,
             eid=eid, extra_text=req.input,
             model=(req.model or "").strip() or None,
         )
@@ -7694,10 +7828,13 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                 "contexto do modelo principal"
             )
 
-    # ── Histórico: system + histórico durável + user atual ──────────────────
+    # ── Histórico: system estático + histórico durável + user atual ────────
     # Com o session store, `st_turns` já vem como mensagens completas
     # (user/assistant/tool) e sanitizado para o chat template. Sem ele, cai
-    # no caminho legado de turnos crus do ST.
+    # no caminho legado de turnos crus do ST. `history` guarda só mensagens
+    # duráveis; os blocos dinâmicos do turno ficam em `turn_blocks` e são
+    # reanexados na posição cronológica em que nasceram (_assemble_history).
+    turn_blocks: list[dict] = []
     if resume is not None:
         # ── Retomada do MESMO turno (self_update) ──────────────────────────
         # O histórico já termina no resultado da tool que pediu o restart;
@@ -7727,12 +7864,14 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                        {"role": "user", "content": user_content}]
             _session_append_user(sid, user_content)
         else:
-            # Aviso transitório no SYSTEM prompt (não persistido): orienta a
+            # Aviso transitório no tail dinâmico (não persistido): orienta a
             # continuação com o código novo e evita um segundo self_update.
             # Não vira mensagem user — o tool result precisa poder ser seguido
             # pelo assistant no chat template.
-            system_prompt = (system_prompt + "\n\n## Self-update resume\n"
-                             + SELF_RESUME_PROMPT)
+            dynamic_prompt = _append_prompt_block(
+                dynamic_prompt,
+                "## Self-update resume\n" + SELF_RESUME_PROMPT,
+            )
             history = [{"role": "system", "content": system_prompt}, *recovered]
             log.info(
                 f"[{eid[:8]}] turno retomado após self_update "
@@ -7770,6 +7909,12 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
         # do turno. O system prompt ainda não é persistido aqui — o sistema de
         # instruções versionadas o transformará em baseline.
         _session_append_user(sid, user_content)
+
+    # Bloco dinâmico pré-loop nasce logo depois do user atual (ou do trailing
+    # tool da retomada) e fica nessa posição durante todo o turno.
+    durable_count = max(0, len(history) - 1)
+    if dynamic_prompt:
+        turn_blocks.append({"after": durable_count, "content": dynamic_prompt})
 
     step_results: list[StepResult] = []
     final_response = ""
@@ -7902,8 +8047,10 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                 f"[{eid[:8]}] teto de turnos ({max_steps}) atingido — "
                 "forçando resposta final sem tools."
             )
-            final_response = await _force_finish(history, eid, lang_hint=req.lang, session_id=sid,
-                                                 model=turn_model)
+            final_response = await _force_finish(
+                _assemble_history(system_prompt, history[1:], turn_blocks),
+                eid, lang_hint=req.lang, session_id=sid, model=turn_model,
+            )
             _session_append(sid, {"role": "assistant", "content": final_response})
             # Chamada de fechamento é síncrona (_llm_chat) — delta único.
             if on_event:
@@ -7917,14 +8064,16 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
 
         # Um resumo em background começa com folga, fora do critical path.
         await _maybe_precompute(
-            sid, system_prompt, tools_schema,
-            eid=eid, extra_text=req.input, model=turn_model,
+            sid, _append_prompt_block(system_prompt, _turn_blocks_text(turn_blocks)),
+            tools_schema, eid=eid, extra_text=req.input, model=turn_model,
         )
 
         # ── Passo 1: LLM responde, podendo incluir tool_calls estruturadas ──
         reasoning_buf.clear()
         try:
-            request_history = _bound_request_images(history)
+            request_history = _bound_request_images(
+                _assemble_history(system_prompt, history[1:], turn_blocks)
+            )
             if on_delta is not None:
                 message = await _llm_chat_stream(request_history, tools=tools_schema,
                                                  temperature=0.3, on_delta=on_delta,
@@ -7965,7 +8114,8 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                     f"[{eid[:8]}] contexto excedido — compactando e retentando o step."
                 )
                 if await _maybe_compact(
-                    sid, system_prompt, tools_schema, reason="overflow", eid=eid, force=True,
+                    sid, _append_prompt_block(system_prompt, _turn_blocks_text(turn_blocks)),
+                    tools_schema, reason="overflow", eid=eid, force=True,
                     model=turn_model, on_event=on_event,
                 ):
                     system_prompt = _with_compaction_summary(system_prompt, sid)
@@ -7973,6 +8123,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                     history = [{"role": "system", "content": system_prompt}, *recovered]
                     if not recovered or recovered[-1].get("role") not in ("user", "tool"):
                         history.append({"role": "user", "content": user_content})
+                    durable_count = len(history) - 1
                     shrink_base = list(history[1:])
                     continue
                 # Nada a compactar: os degraus de shrink assumem daqui.
@@ -7988,6 +8139,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                 f"{len(SHRINK_STEPS)} (alvo≈{target} tokens de {rejected_size})."
             )
             history = [history[0], *shrink_messages(shrink_base, target)]
+            durable_count = len(history) - 1
             continue
         _metric_inc("steps_total")
         tool_calls = message.get("tool_calls") or []
@@ -8006,12 +8158,14 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
         # precisa receber o chain-of-thought de volta). O store recebe uma
         # cópia com reasoning para a WebUI reidratar os blocos "think".
         history.append(assistant_msg)
+        durable_count += 1
         stored_msg = dict(assistant_msg)
         if reasoning_text:
             stored_msg["reasoning"] = reasoning_text
         if CONTEXT_BUDGET_ENABLED:
             anchor = measured_metadata(message.get("_usage"), turn_model or "")
             if anchor:
+                _track_cache_break(sid, anchor, eid)
                 stored_msg["metadata"] = {
                     **(stored_msg.get("metadata") or {}),
                     "measured": anchor,
@@ -8029,6 +8183,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             if SESSION_RUNNER_ENABLED and is_output_limit(message):
                 if output_tracker.record(message):
                     history.append({"role": "user", "content": CONTINUE_AFTER_OUTPUT_LIMIT})
+                    durable_count += 1
                     _session_append(sid, {"role": "user", "content": CONTINUE_AFTER_OUTPUT_LIMIT})
                     step_results.append(StepResult(
                         step=turn, executor="llm",
@@ -8321,6 +8476,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
 
         def _apply_outcome(out: dict[str, Any]) -> None:
             """Anexa o resultado ao histórico/step_results NA ORDEM ORIGINAL."""
+            nonlocal durable_count
             applied_outcomes.append(out)
             step_results.append(out["sr"])
             tool_message = {
@@ -8328,6 +8484,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                 "content": out["tool_content"],
             }
             history.append(tool_message)
+            durable_count += 1
             _session_append(sid, tool_message)
             if out["used_mcp"] and out["rec"]["tool_name"] not in used_mcp_tools:
                 used_mcp_tools.append(out["rec"]["tool_name"])
@@ -8496,7 +8653,8 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                     "forçando encerramento do loop (guarda-corpo anti-loop)."
                 )
                 final_response = await _force_finish(
-                    history, eid, lang_hint=req.lang, reason="anti_loop",
+                    _assemble_history(system_prompt, history[1:], turn_blocks),
+                    eid, lang_hint=req.lang, reason="anti_loop",
                     session_id=sid, model=turn_model,
                 )
                 _session_append(sid, {"role": "assistant", "content": final_response})
@@ -8551,6 +8709,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             reloaded = _session_history(sid, keep_trailing_tools=True, mode=context_mode) or []
             if reloaded:
                 history = [{"role": "system", "content": system_prompt}, *reloaded]
+                durable_count = len(reloaded)
         # Aviso do anti-loop vive só no histórico do MODELO: não é persistido
         # (evita mensagem de usuário falsa no store) nem duplica tool_call_id.
         if pending_notice:
@@ -8558,10 +8717,9 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             pending_notice = None
         # ── Recall por step ──────────────────────────────────────────────
         # Os resultados de tool deste step viram query de memória; fatos
-        # novos entram no TAIL do system prompt (append-only: o prefixo
-        # cacheável não muda e os rebuilds do loop — reload/shrink — leem
-        # system_prompt, então o bloco sobrevive). Não é persistido: o
-        # histórico durável continua sendo só user/assistant/tool reais.
+        # novos viram um bloco system cronológico ancorado logo após os tool
+        # results deste step (turn_blocks), nunca na mensagem 0. Não é
+        # persistido: o histórico durável continua sendo só user/assistant/tool.
         if STEP_RECALL_ENABLED and not _step_silenced(step_recall_empty_streak):
             step_query = _step_recall_query(history)
             qhash = hashlib.sha256(step_query.encode("utf-8", "ignore")).hexdigest() if step_query else ""
@@ -8576,12 +8734,14 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                 _step_metric("recall", (time.monotonic() - _t0) * 1000, len(step_hits), len(step_block))
                 step_recall_empty_streak = 0 if step_block else step_recall_empty_streak + 1
                 if step_block:
-                    system_prompt += (
-                        "\n\n## Recovered memory (step recall — new facts surfaced "
-                        "by recent tool results; may be partial or outdated)\n"
-                        + step_block
-                    )
-                    history[0] = {"role": "system", "content": system_prompt}
+                    turn_blocks.append({
+                        "after": durable_count,
+                        "content": (
+                            "## Recovered memory (step recall — new facts surfaced "
+                            "by recent tool results; may be partial or outdated)\n"
+                            + step_block
+                        ),
+                    })
                     recall_hits.extend(step_hits)
                     _metric_inc("step_recalls_total")
         # ── Tools por step ───────────────────────────────────────────────
@@ -8610,13 +8770,15 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                     else:
                         how = ("They are not in this turn's tool schema; "
                                "they become callable next turn.")
-                    system_prompt += (
-                        "\n\n## New tools surfaced mid-turn (step tools)\n"
-                        "Recent tool results made these tools relevant; they were "
-                        "not offered at the start of this turn. " + how + "\n"
-                        + "\n".join(f"- {n}" for n in new_tools)
-                    )
-                    history[0] = {"role": "system", "content": system_prompt}
+                    turn_blocks.append({
+                        "after": durable_count,
+                        "content": (
+                            "## New tools surfaced mid-turn (step tools)\n"
+                            "Recent tool results made these tools relevant; they were "
+                            "not offered at the start of this turn. " + how + "\n"
+                            + "\n".join(f"- {n}" for n in new_tools)
+                        ),
+                    })
         # ── Skills por step ────────────────────────────────────────────
         # Modo sem catálogo: os mesmos resultados recentes re-selecionam
         # Agent Skills; as NOVAS (pelo gate MCP/native) entram como hint
@@ -8643,10 +8805,12 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                         "announced at the start of this turn. For work in their domain, "
                         "call use_skill(name) FIRST and follow the loaded playbook:",
                     ] + [f"- {s['name']}: {s['description']}" for s in new_skills]
-                    system_prompt += "\n\n" + _truncate_block(
-                        "\n".join(_skill_lines), SKILLS_HINT_MAX_CHARS, "step skills"
-                    )
-                    history[0] = {"role": "system", "content": system_prompt}
+                    turn_blocks.append({
+                        "after": durable_count,
+                        "content": _truncate_block(
+                            "\n".join(_skill_lines), SKILLS_HINT_MAX_CHARS, "step skills"
+                        ),
+                    })
         turn += 1
 
     # ── Loop de aprendizado do grafo de tools ──
@@ -8660,8 +8824,8 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
         _spawn(_record_tool_usage(req.input, used_agent_skills + used_mcp_tools))
 
     await _maybe_precompute(
-        sid, system_prompt, tools_schema,
-        eid=eid, extra_text=req.input, model=turn_model,
+        sid, _append_prompt_block(system_prompt, _turn_blocks_text(turn_blocks)),
+        tools_schema, eid=eid, extra_text=req.input, model=turn_model,
     )
     return step_results, final_response, recall_hits
 

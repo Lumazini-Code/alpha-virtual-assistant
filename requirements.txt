@@ -19,7 +19,9 @@ faiss-cpu>=1.7.4
 onnxruntime>=1.16.0
 
 # Tokenizers (HuggingFace)
-tokenizers>=0.15.0
+# <1.0: a linha 1.x (pré-release) removeu enable_padding/enable_truncation e
+# offsets do Encoding, que onnxManager e wtpsplit_onnx usam no tokenizador.
+tokenizers>=0.15.0,<1.0.0
 
 # GGUF metadata reader
 gguf>=0.6.0

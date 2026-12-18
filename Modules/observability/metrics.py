@@ -15,6 +15,10 @@ def _name(value: str) -> str:
 class Metrics:
     """Contadores/gauges em memória, resetados no restart."""
 
+    _LABEL_NAMES = {
+        "cache_break_total": "reason",
+    }
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._data: dict[str, Any] = {
@@ -46,6 +50,12 @@ class Metrics:
             "triage_logged_total": 0,
             "triage_alignment": {},
             "triage_log_failures": 0,
+            "cache_break_total": {
+                "mid_turn": 0,
+                "turn": 0,
+                "ttl": 0,
+                "model_switch": 0,
+            },
         }
 
     def inc(self, name: str, key: str | None = None, n: int = 1) -> None:
@@ -87,9 +97,10 @@ class Metrics:
             for key, value in self._data.items():
                 metric = prefix + _name(key)
                 if isinstance(value, dict):
+                    label_key = self._LABEL_NAMES.get(key, "kind")
                     for label, count in value.items():
                         lines.append(
-                            f'{metric}{{kind="{_label(label)}"}} {count}'
+                            f'{metric}{{{label_key}="{_label(label)}"}} {count}'
                         )
                 elif isinstance(value, (int, float)) and not isinstance(value, bool):
                     lines.append(f"{metric} {value}")

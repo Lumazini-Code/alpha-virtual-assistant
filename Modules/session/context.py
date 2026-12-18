@@ -154,6 +154,34 @@ def _trim_to_budget(messages: list[dict[str, Any]], max_tokens: int) -> list[dic
     return out
 
 
+TURN_WINDOW_HYSTERESIS = 2
+
+
+def _anchored_turn_start(
+    total_turns: int,
+    max_turns: int,
+    pending_turns: int = 0,
+) -> int:
+    """Início (0-based) de uma janela de turnos com histerese.
+
+    Mantém até ``max_turns + TURN_WINDOW_HYSTERESIS`` turnos (8 no default 6)
+    e só avança a âncora quando esse limite estoura, cortando de volta para
+    ``max_turns`` (6). A âncora é calculada sobre a contagem absoluta de
+    turnos (mais ``pending_turns``, o turno atual ainda não persistido no
+    store), então a janela não desliza a cada turno — o prefixo cacheável só
+    muda quando a âncora realmente avança.
+    """
+    if max_turns <= 0 or total_turns <= 0:
+        return 0
+    high = max_turns + TURN_WINDOW_HYSTERESIS
+    effective = total_turns + max(0, pending_turns)
+    if effective <= high:
+        return 0
+    stride = high - max_turns + 1
+    start = ((effective - max_turns) // stride) * stride
+    return max(0, min(start, total_turns))
+
+
 def build_working_context(
     messages: list[dict[str, Any]],
     *,
@@ -163,12 +191,16 @@ def build_working_context(
     keep_prior_tools: bool = False,
     keep_trailing_tools: bool = False,
     max_chars: int = 0,
+    pending_turns: int = 0,
 ) -> list[dict[str, Any]]:
     """Monta a lista de mensagens que vai ao modelo.
 
     ``keep_trailing_tools`` é usado quando o histórico é recarregado no meio
     de um turno (após tool results): aí as tool calls do turno corrente
-    precisam permanecer para o modelo continuar.
+    precisam permanecer para o modelo continuar. ``pending_turns`` declara
+    turnos que ainda serão anexados a este histórico (o turno atual no início
+    do request) para a janela ancorada ficar idêntica antes e depois de o
+    turno entrar no store.
     """
     mode = normalize_mode(mode)
     if mode == MODE_EXECUTION:
@@ -179,8 +211,10 @@ def build_working_context(
         )
 
     turns = split_turns(messages)
-    if max_turns > 0:
-        turns = turns[-max_turns:]
+    if max_turns > 0 and turns:
+        start = _anchored_turn_start(len(turns), max_turns, pending_turns)
+        if start > 0:
+            turns = turns[start:]
 
     flattened: list[dict[str, Any]] = []
     last_index = len(turns) - 1
