@@ -715,6 +715,7 @@ body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.boo
   <div id="book-view">
     <div id="bk-bar">
       <select id="bk-book" aria-label="Livro"></select>
+      <button class="ib" id="bk-import" title="Importar livro (PDF/EPUB)" aria-label="Importar livro">📥</button>
       <input type="text" id="bk-q" placeholder="Buscar no livro (literal ou semântico)…" aria-label="Buscar no livro">
       <button class="ib" id="bk-search" title="Buscar" aria-label="Buscar">⌕</button>
       <label style="font-size:12px;color:var(--mu)"><input type="checkbox" id="bk-literal"> literal</label>
@@ -723,6 +724,7 @@ body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.boo
       <button class="ib" id="bk-next" title="Próximo trecho" aria-label="Próximo">›</button>
       <button class="ib" id="bk-close" title="Voltar ao chat" aria-label="Voltar ao chat">✕</button>
     </div>
+    <input type="file" id="bk-file" hidden accept=".pdf,.epub">
     <div id="bk-main">
       <nav id="bk-toc" aria-label="Sumário"></nav>
       <div id="bk-body"><div id="bk-empty"><b>Nenhum livro carregado</b><p>Importe um livro (Markdown, PDF ou EPUB) pela API/tools e ele aparece aqui.</p></div></div>
@@ -1046,7 +1048,8 @@ const BASE={
 };
 async function jf(base,path,method='GET',body){
   const root=BASE[base]?BASE[base]():base;
-  const r=await fetch(root+path,{method,headers:H(body?{'Content-Type':'application/json'}:{}),body:body&&JSON.stringify(body)});
+  const isForm=body instanceof FormData;
+  const r=await fetch(root+path,{method,headers:H(isForm?{}:{'Content-Type':'application/json'}),body:isForm?body:body&&JSON.stringify(body)});
   if(!r.ok){let m='HTTP '+r.status;try{const j=await r.json();m=j.error||j.detail||m}catch{}throw new Error(m)}
   return r.status===204?{}:r.json().catch(()=>({}));
 }
@@ -3096,6 +3099,17 @@ $('#drawerBody').onclick=async e=>{
   }
 };
 $('#m0').onclick=()=>setView('chat');$('#m1').onclick=()=>setView('graph');$('#m3').onclick=()=>setView('books');$('#bk-close').onclick=()=>setView('chat');
+$('#bk-import').onclick=()=>$('#bk-file').click();
+$('#bk-file').onchange=async()=>{
+  const f=$('#bk-file').files[0];if(!f)return;
+  const fd=new FormData();fd.append('file',f);
+  try{
+    const r=await jf('mem','/books/import-file','POST',fd);
+    if(r.stored){toast('Livro importado: '+r.book_id);await loadBooksView();}
+    else toast('Falha: '+r.reason);
+  }catch(e){toast('Erro: '+e.message)}
+  $('#bk-file').value='';
+};
 /* ---------- Leitura de livros (aba Livros) ---------- */
 const BK={bookId:null,ordinal:0,count:5,sections:[],marked:new Set()};
 async function loadBooksView(){

@@ -2846,12 +2846,16 @@ async def _extract_and_save_memories(
                             elif data.get("stored"):
                                 rec["applied_label"] = "ADD"
                                 rec["applied_reason"] = "stored"
+                                # Join durável entre o rótulo de escrita e o átomo
+                                # realmente gravado (antes existia só em _add_index).
+                                rec["inserted_memory_id"] = data.get("memory_id")
                     upd_i = rec.pop("_update_index", None)
                     if upd_i is not None and upd_i < len(update_results):
                         data = update_results[upd_i]
                         if isinstance(data, dict) and data.get("stored"):
                             rec["applied_label"] = "UPDATE"
                             rec["applied_reason"] = "update_stored"
+                            rec["inserted_memory_id"] = data.get("memory_id")
 
                 tri = _triage_module()
                 segments = tri.split_segments(user_input, assistant_response)

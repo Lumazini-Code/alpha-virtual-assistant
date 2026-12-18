@@ -394,6 +394,21 @@ except ImportError:  # execução fora da raiz do projeto (CWD diferente)
         render as render_skills,
     )
 
+# --- Segment Memory (Estágio 3/4) -------------------------------------------
+# Substitui o extrator de fatos por LLM com segmentação semântica + limiar
+# de importância observada. O LLM continua como backup para comandos
+# explícitos de memória, episódio e task_state.
+try:
+    from Modules.segment_memory.api import SegmentMemoryAPI
+except Exception:  # pragma: no cover
+    SegmentMemoryAPI = None  # type: ignore[assignment]
+
+_SEGMENT_MEMORY_API: Optional["SegmentMemoryAPI"] = None
+_SEGMENT_MEMORY_ENABLED = os.getenv("AVA_SEGMENT_MEMORY", "1").strip().lower() in (
+    "1", "true", "yes", "on",
+)
+_SEGMENT_MEMORY_STAGE = int(os.getenv("AVA_SEGMENT_MEMORY_STAGE", "3"))
+
 _SESSION_STORE: Optional[SessionStore] = None
 _COMPACTOR: Optional[CompactionManager] = None
 _INSTRUCTION_STATE: Optional[InstructionState] = None
@@ -501,6 +516,24 @@ def _session_store() -> Optional[SessionStore]:
     return _SESSION_STORE
 
 
+def _segment_memory_api() -> Optional["SegmentMemoryAPI"]:
+    """API do segment memory (Estágio 3/4) — inicialização lazy."""
+    global _SEGMENT_MEMORY_API
+    if not _SEGMENT_MEMORY_ENABLED or SegmentMemoryAPI is None:
+        return None
+    if _SEGMENT_MEMORY_API is None:
+        try:
+            _SEGMENT_MEMORY_API = SegmentMemoryAPI(
+                db=_session_memory_db(),
+                stage=_SEGMENT_MEMORY_STAGE,
+            )
+            log.info(f"Segment memory API ativada (estágio {_SEGMENT_MEMORY_STAGE})")
+        except Exception as e:
+            log.warning(f"Segment memory API indisponível ({type(e).__name__}: {e}) — seguindo sem ele")
+            return None
+    return _SEGMENT_MEMORY_API
+
+
 def _session_project(sid: str) -> Optional[str]:
     """Projeto persistido da sessão (None se o store está desligado)."""
     store = _session_store()
@@ -509,6 +542,17 @@ def _session_project(sid: str) -> Optional[str]:
     try:
         row = store.get(sid)
         return (row or {}).get("project_id")
+    except Exception:
+        return None
+
+
+def _session_memory_db():
+    """Banco de memória de longo prazo do escopo geral."""
+    store = _session_store()
+    if store is None:
+        return None
+    try:
+        return store.lt_db
     except Exception:
         return None
 
@@ -3523,6 +3567,53 @@ def _step_metric(kind: str, elapsed_ms: float, new_count: int, chars: int) -> No
         _metric_inc(f"step_{kind}_chars_total", n=chars)
 
 
+async def _extract_memories_via_segment(u: str, a: str, sid: str,
+                                        turn_id: Optional[str] = None,
+                                        provenance: Optional[dict] = None) -> bool:
+    """Extração de memórias pós-turno via SegmentMemoryAPI (Estágio 3/4).
+
+    Segmentação semântica + espinha de contexto + limiar de importância.
+    Não usa LLM para a extração automática de fatos — apenas grava os
+    segmentos aprovados pelo limiar. Fire-and-forget."""
+    api = _segment_memory_api()
+    if api is None:
+        log.debug("[segment_memory] API não disponível, pulando extração por segmento")
+        return False
+    try:
+        result = api.process_turn(
+            user_input=u,
+            assistant_response=a,
+            turn_id=turn_id or "",
+            session_id=sid,
+            provenance=provenance or {
+                "source": "segment:extractor",
+                "turn_id": turn_id or "",
+                "session_id": sid,
+                "extractor_version": "sat-3l-sm-v1",
+            },
+        )
+        n_inserted = sum(
+            1 for wd in result.write_decisions
+            if wd.get("executed") and wd.get("reason") in ("ok", "shadow")
+        )
+        n_vetoed = sum(
+            1 for wd in result.write_decisions
+            if wd.get("reason") == "veto"
+        )
+        log.info(
+            f"Extração por segmento: {len(result.segments)} segmento(s), "
+            f"{n_inserted} gravado(s), {n_vetoed} vetado(s) "
+            f"(session={sid}, turn={turn_id})"
+        )
+        _clear_memory_failure(sid, "extract")
+        return True
+    except Exception as e:
+        log.warning(f"Extração por segmento falhou (não-bloqueante): {type(e).__name__}: {e}")
+        _metric_inc("memory_extraction_failures")
+        _note_memory_failure(sid, "extract", f"{type(e).__name__}: {e}")
+        return False
+
+
 async def _extract_memories_via_llm(u: str, a: str, sid: str,
                                     scope: Optional[str] = None,
                                     turn_id: Optional[str] = None,
@@ -3534,7 +3625,13 @@ async def _extract_memories_via_llm(u: str, a: str, sid: str,
     ...') ingênuo, que gravava QUALQUER input como fato permanente de LT —
     poluindo exatamente o recall que agora roda pré-loop. O extrator classifica
     semantic (→ LT, com dedup/possible_update do memory.py) vs episodic
-    (→ ST) e só grava o que merece. Fire-and-forget."""
+    (→ ST) e só grava o que merece. Fire-and-forget.
+
+    No Estágio 4 (SEGMENT_MEMORY_STAGE=4), este caminho é mantido apenas como
+    fallback/backup: o extrator principal é o SegmentMemoryAPI, que escreve
+    diretamente os segmentos aprovados pelo limiar de importância. O LLM
+    continua para comandos explícitos de memória (memory_write), episódio e
+    task_state."""
     task_state = None
     tool_context: list[str] = []
     try:
@@ -3587,7 +3684,7 @@ async def _extract_memories_via_llm(u: str, a: str, sid: str,
                 t = str(m.get("type") or "?")
                 by_type[t] = by_type.get(t, 0) + 1
             log.info(
-                f"Extração de memórias pós-turno: {len(saved)} gravada(s) "
+                f"Extração de memórias pós-turno (LLM backup): {len(saved)} gravada(s) "
                 f"{by_type or '(nada a gravar)'} (session={sid})"
             )
             # Task state: o extrator devolve o objeto atualizado; preservamos
@@ -3604,13 +3701,13 @@ async def _extract_memories_via_llm(u: str, a: str, sid: str,
             _clear_memory_failure(sid, "extract")
             return True
         log.warning(
-            f"Extração de memórias pós-turno: HTTP {r.status_code} — {r.text[:200]}"
+            f"Extração de memórias pós-turno (LLM backup): HTTP {r.status_code} — {r.text[:200]}"
         )
         _metric_inc("memory_extraction_failures")
         _note_memory_failure(sid, "extract", f"HTTP {r.status_code}")
         return False
     except Exception as e:
-        log.warning(f"Extração de memórias pós-turno falhou (não-bloqueante): {type(e).__name__}: {e}")
+        log.warning(f"Extração de memórias pós-turno (LLM backup) falhou (não-bloqueante): {type(e).__name__}: {e}")
         _metric_inc("memory_extraction_failures")
         _note_memory_failure(sid, "extract", f"{type(e).__name__}: {e}")
         return False
@@ -8736,6 +8833,29 @@ async def _execute_stream_generator(req: ExecuteRequest, *,
         # episodic→ST) no lugar do antigo "_save_lt('Usuário disse: ...')" —
         # que gravava qualquer input como fato permanente de LT.
         _scope = _CURRENT_SCOPE.get()
+        # Estágio 4: SegmentMemoryAPI escreve os segmentos aprovados pelo
+        # limiar de importância. O LLM continua como backup e para comandos
+        # explícitos de memória (memory_write), episódio e task_state.
+        _api = _segment_memory_api()
+        if _api is not None and _SEGMENT_MEMORY_STAGE >= 4:
+            # Extração principal via segmento (veto de importância aplicado
+            # dentro do próprio writer). Probe de cobertura continua pelo LLM.
+            _spawn(_extract_memories_via_segment(
+                req.input, final_response, sid, turn_id=eid,
+                provenance={
+                    "source": "segment:extractor",
+                    "turn_id": eid,
+                    "session_id": sid,
+                    "extractor_version": "sat-3l-sm-v1",
+                },
+            ))
+        else:
+            # Fallback: extrator dedicado do LLM.py (modo shadow/veto ou
+            # segment memory desligado).
+            _spawn(_extract_memories_via_llm(
+                req.input, final_response, sid, scope=_scope, turn_id=eid,
+                propensity=1.0, recall_memories=recall_hits,
+            ))
         # Probe de cobertura (Fase 1 §5.2): fração pequena dos turnos ganha
         # UMA extração relaxada EXTRA, que só rotula — a extração normal
         # continua gravando exatamente como antes. Propensão vai no log para
@@ -8744,11 +8864,6 @@ async def _execute_stream_generator(req: ExecuteRequest, *,
             MEMORY_TRIAGE_PROBE and bool(eid)
             and random.random() < MEMORY_TRIAGE_PROBE_RATE
         )
-        _spawn(_extract_memories_via_llm(
-            req.input, final_response, sid, scope=_scope, turn_id=eid,
-            propensity=(1.0 - MEMORY_TRIAGE_PROBE_RATE) if _do_triage_probe else 1.0,
-            recall_memories=recall_hits,
-        ))
         if _do_triage_probe:
             _metric_inc("triage_probe_calls_total")
             _spawn(_extract_memories_via_llm(

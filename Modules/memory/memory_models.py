@@ -349,6 +349,10 @@ class TriageSample(BaseModel):
     gate_reason: str = ""
     gate_candidate_id: Optional[int] = None
     gate_score: Optional[float] = None
+    # Estágio 0: átomo gravado e uso verificado (o campo used_in_answer antigo
+    # continua significando "exibido ao extrator").
+    inserted_memory_id: Optional[int] = None
+    answer_usage: str = ""
     created_at: Optional[float] = None
 
 
@@ -516,6 +520,13 @@ class WriteRequest(BaseModel):
     # dry_run roda dedup exata + cross-encoder e devolve a MESMA resposta, mas
     # não grava nada — usado pelo gate da triagem como rotulador local (§5.2.4).
     dry_run:     bool = False
+    # ── Estágio 0 (proveniência): preenchido pelo segmentador quando ele
+    # assumir a escrita. Vazio preserva o comportamento do extrator atual.
+    turn_id:            Optional[str] = None
+    session_id:         Optional[str] = None
+    extractor_version:  Optional[str] = None
+    segment_ordinal:    Optional[int] = None
+    context_parent_id:  Optional[int] = None
 
 class WriteBatchRequest(BaseModel):
     # ── NEW (solução 1): grava várias memórias em uma única chamada,

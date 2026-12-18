@@ -349,3 +349,43 @@ o fold por SEGMENTO quando `_group_folds` devolve um fold por EPISODIO -- so
 241 de 1447 linhas casavam e o resultado saia absurdo (951/1156 ADD perdidos).
 Corrigido expandindo o fold do episodio para seus segmentos.
 
+
+### Estagio 2 re-medido (2026-12-15, pos-gold humano)
+
+**AUC geral 0,6952** (referencia anterior: 0,564 +- 0,074) -- parece um salto,
+mas o numero esconde o problema. Por fonte de rotulo:
+
+| fonte | n | AUC |
+|---|---:|---:|
+| gold (humano) | 112 | **0,4372** |
+| hard (professor) | 598 | 0,6530 |
+| gate (fraco) | 741 | 0,5193 |
+
+**No gold humano o modelo esta ABAIXO do acaso.** O AUC geral sobe porque o
+dataset e 79% ADD e 741 dos 1451 segmentos vem do gate, que o modelo aprende a
+reproduzir. O sinal que interessa -- separar o que um humano julgou -- nao existe.
+
+**Causa diagnosticada**: no gold, ADD e MERGE sao quase indistinguiveis pelas
+features atuais. Mediana de P(ADD): ADD 0,372 vs nao-ADD 0,461 -- invertida.
+Treinando e avaliando SO no gold (94 segmentos, ADD 53 / MERGE 41), a AUC sobe
+para 0,6944: o sinal existe, mas e fraco, e o modelo global nao o captura
+porque aprende a fronteira do professor, nao a do humano.
+
+**Features que separam ADD de MERGE no gold** (d de Cohen):
+
+| feature | d | ADD | MERGE |
+|---|---:|---:|---:|
+| role_is_user | +0,86 | 0,736 | 0,341 |
+| n_chars_norm | -0,62 | 0,676 | 0,736 |
+| position_norm | -0,44 | 0,307 | 0,470 |
+| used_in_answer | +0,35 | 0,189 | 0,073 |
+| len_ratio | +0,32 | 1,797 | 1,448 |
+
+O sinal e de CONTEXTO (quem falou, posicao no turno, tamanho), nao de
+similaridade. `role_is_user` e a feature mais forte -- e era justamente a que
+o AGENTS.md registrava como morta (0 em 100% das linhas). Ela nao esta morta
+no gold; estava morta no log antigo.
+
+**Conclusao**: o estagio 2 continua sem autoridade. O caminho nao e mais
+arquitetura -- e rotulo humano de MERGE em volume (41 hoje) e corrigir a
+cobertura de `role_is_user` na coleta.

@@ -111,6 +111,23 @@ from memory_search import (
 )
 from memory_state import ensure_all_scopes, state, scoped_scope
 
+# Coleta de amostras para treino online do modelo de importância (Estágio 3+).
+# Importação tardia para evitar ciclo: segment_memory.api importa memory_models,
+# que não importa memory_ops_memory.
+try:
+    from Modules.segment_memory.api import SegmentMemoryAPI  # noqa: F401
+except Exception:  # pragma: no cover
+    SegmentMemoryAPI = None  # type: ignore[assignment]
+
+# Instância singleton da API (setada pelo orchestrator no boot).
+_segment_api: Optional["SegmentMemoryAPI"] = None
+
+
+def set_segment_api(api: "SegmentMemoryAPI") -> None:
+    """Registra a instância da API para coleta de amostras de treino."""
+    global _segment_api
+    _segment_api = api
+
 # ── POST /write ────────────────────────────────────────────────────────────────
 
 # ── Locks de escrita (ITEM 5 da revisão) ───────────────────────────────────────
@@ -273,6 +290,12 @@ async def _store_long_term_text(
     # ── Triagem: executa SÓ as checagens (dedup exata + cross-encoder) e
     # devolve a decisão que SERIA aplicada, sem nenhuma mutação.
     dry_run: bool = False,
+    # ── Estágio 0: proveniência do átomo (vazia = extrator legado).
+    turn_id: Optional[str] = None,
+    session_id: Optional[str] = None,
+    extractor_version: Optional[str] = None,
+    segment_ordinal: Optional[int] = None,
+    context_parent_id: Optional[int] = None,
 ) -> tuple[bool, str, Optional[int], Optional[dict]]:
     """
     Lógica compartilhada de gravação em memória de longo prazo — usada tanto
@@ -464,7 +487,13 @@ async def _store_long_term_text(
             return True, "ok", None, None
 
         try:
-            memory_id = state.lt_db.insert(text, source, confidence, forgettable, ttl_days)
+            memory_id = state.lt_db.insert(
+                text, source, confidence, forgettable, ttl_days,
+                turn_id=turn_id or "", session_id=session_id or "",
+                extractor_version=extractor_version or "",
+                segment_ordinal=segment_ordinal,
+                context_parent_id=context_parent_id,
+            )
         except sqlite3.IntegrityError:
             # Rede de segurança: mesmo com o lock, cobre o caso de outro
             # processo/writer ter inserido o mesmo texto entre o check e o
@@ -597,6 +626,10 @@ async def _process_write_request(req: WriteRequest) -> WriteResponse:
         req.text, req.source, req.confidence, req.forgettable,
         ttl_days=req.ttl_days, action=req.action, memory_id=req.memory_id,
         allow_near=linking, dry_run=req.dry_run,
+        turn_id=req.turn_id, session_id=req.session_id,
+        extractor_version=req.extractor_version,
+        segment_ordinal=req.segment_ordinal,
+        context_parent_id=req.context_parent_id,
     )
     if linking and not req.dry_run and stored and reason == "ok" and memory_id is not None:
         await _link_new_memory(memory_id, req.link_to, req.link_type)
@@ -1076,6 +1109,32 @@ async def read_memory(req: ReadRequest):
     # antes do orçamento de tokens — primary não é penalizado. Por escopo. ──
     results = await loop.run_in_executor(None, _lateral_inhibition_filter, results)
 
+    # ── Estágio 2: expansão de contexto para coorte de calibração ─────────────
+    # Para átomos da coorte (source='segment:%' com entrada em segment_shadow),
+    # expande contexto via part_of/context_of/temporal_precedence/ordinal±1.
+    # Contexto entra com role="context" e NUNCA recebe boost de confiança.
+    try:
+        expanded_results = []
+        for entry in results:
+            expanded_results.append(entry)
+            # Verifica se é da coorte de calibração
+            is_cohort = (
+                (entry.source or "").startswith("segment:") and
+                entry.match_type != "related"  # só expande primary
+            )
+            if is_cohort:
+                from Modules.segment_memory.expander import expand_segment, apply_context_budget
+                main_atom = {"id": entry.id, "text": entry.text, "score": entry.score, "confidence": entry.confidence}
+                expansion = expand_segment(v.db, entry.id, main_atom, max_context=3)
+                # Aplica orçamento local de contexto
+                context_bundles = apply_context_budget([expansion], max_items=3, max_chars=2400)
+                for ctx in context_bundles:
+                    if ctx["id"] != entry.id:
+                        expanded_results.append(ctx)
+        results = expanded_results
+    except Exception as e:
+        log.warning(f"/read expansão coorte falhou (seguindo sem expansão): {e}")
+
     # ── Orçamento global de tokens ─────────────────────────────────────────────
     # Limita o total de caracteres retornados, cortando entradas de menor score.
     # Sempre retorna pelo menos 1 entrada se existir.
@@ -1095,6 +1154,50 @@ async def read_memory(req: ReadRequest):
     else:
         total_budget = READ_TOTAL_MAX_CHARS
     results = _apply_token_budget(results, total_budget, final_top_k)
+
+    # ── Coleta de amostra para treino online (Estágio 3) ──────────────────
+    # Para cada átomo da coorte que entrou no resultado final, grava uma
+    # amostra com used_in_answer=0 (apenas surfaced). O orchestrator pode
+    # atualizar para used=1 se o átomo for efetivamente usado na resposta.
+    if _segment_api is not None:
+        now = time.time()
+        try:
+            for entry in results:
+                source = entry.source or ""
+                if not source.startswith("segment:"):
+                    continue
+                # Busca o segmento na shadow para ter features (ordinal, deictic)
+                seg_row = _segment_api.db._conn.execute(
+                    "SELECT * FROM segment_shadow WHERE shadow_id = ?",
+                    (entry.id,),
+                ).fetchone()
+                if not seg_row:
+                    continue
+                segment = {
+                    "text": entry.text,
+                    "ordinal": seg_row["ordinal"],
+                    "role": seg_row["role"],
+                    "has_deictic": seg_row["has_deictic"],
+                    "antecedent_found": 1 if seg_row["antecedent_id"] else 0,
+                }
+                atom_row = {
+                    "id": entry.id,
+                    "created_at": entry.created_at,
+                    "impression_count": entry.impression_count if hasattr(entry, "impression_count") else 0,
+                }
+                _segment_api.collect_usage_sample(
+                    memory_id=entry.id,
+                    turn_id=getattr(req, "turn_id", "") or "",
+                    session_id=getattr(req, "session_id", "") or "",
+                    scope=getattr(entry, "scope", "") or "",
+                    segment=segment,
+                    atom_row=atom_row,
+                    used_in_answer=0,  # surfaced apenas; atualizado depois se usado
+                    rank=None,
+                    provenance=None,
+                )
+        except Exception as exc:
+            log.warning(f"/read coleta amostra falhou (seguindo sem coleta): {exc}")
 
     # Log de diagnóstico (nível INFO para acompanhar redução no pipeline)
     total_chars = sum(len(r.text or "") for r in results)

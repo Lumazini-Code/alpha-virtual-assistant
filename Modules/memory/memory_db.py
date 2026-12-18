@@ -209,6 +209,65 @@ class MemoryDB(EdgeGraphMixin):
                 created_at REAL   NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_bookev_chunk ON book_reading_events(chunk_id, created_at);
+
+            -- Estágio 0: auditoria de decaimento/poda e ledger de uso por átomo.
+            -- O decaimento antes sobrescrevia confidence em silêncio e a poda
+            -- apagava a linha; sem estes eventos o destino de um átomo inserido
+            -- não pode ser reconstruído depois do fato.
+            CREATE TABLE IF NOT EXISTS decay_events (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                memory_id   INTEGER NOT NULL,
+                ts          REAL NOT NULL,
+                conf_before REAL NOT NULL,
+                conf_after  REAL NOT NULL,
+                half_life   REAL NOT NULL,
+                reason      TEXT NOT NULL DEFAULT 'decay'
+            );
+            CREATE INDEX IF NOT EXISTS idx_decay_mem ON decay_events(memory_id, ts);
+
+            CREATE TABLE IF NOT EXISTS prune_events (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                memory_id        INTEGER NOT NULL,
+                text_hash        TEXT NOT NULL DEFAULT '',
+                source           TEXT NOT NULL DEFAULT '',
+                created_at       REAL NOT NULL,
+                pruned_at        REAL NOT NULL,
+                final_confidence REAL NOT NULL,
+                access_count     INTEGER NOT NULL DEFAULT 0,
+                last_accessed    REAL NOT NULL,
+                insert_turn_id   TEXT NOT NULL DEFAULT '',
+                insert_session_id TEXT NOT NULL DEFAULT '',
+                extractor_version TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_prune_mem ON prune_events(memory_id, pruned_at);
+            CREATE INDEX IF NOT EXISTS idx_prune_turn ON prune_events(insert_turn_id);
+
+            CREATE TABLE IF NOT EXISTS atom_usage (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                memory_id     INTEGER NOT NULL,
+                turn_id       TEXT NOT NULL DEFAULT '',
+                query         TEXT NOT NULL DEFAULT '',
+                score         REAL DEFAULT NULL,
+                match_type    TEXT NOT NULL DEFAULT '',
+                role          TEXT NOT NULL DEFAULT 'surfaced',
+                used_in_answer INTEGER DEFAULT NULL,
+                rank          INTEGER DEFAULT NULL,
+                created_at    REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_atom_usage_mem  ON atom_usage(memory_id, created_at);
+            CREATE INDEX IF NOT EXISTS idx_atom_usage_turn ON atom_usage(turn_id);
+
+            CREATE TABLE IF NOT EXISTS veto_decisions (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                turn_id      TEXT NOT NULL DEFAULT '',
+                session_id   TEXT NOT NULL DEFAULT '',
+                segment_hash TEXT NOT NULL DEFAULT '',
+                text         TEXT NOT NULL DEFAULT '',
+                score        REAL DEFAULT NULL,
+                decided_at   REAL NOT NULL,
+                reason       TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_veto_turn ON veto_decisions(turn_id, decided_at);
         """)
         # Migração leve: bancos criados antes do campo "esquecível?" existir
         # não têm a coluna — adiciona com default 1 (esquecível, comportamento
@@ -226,6 +285,22 @@ class MemoryDB(EdgeGraphMixin):
             self._conn.execute(
                 "ALTER TABLE memories ADD COLUMN ttl_days REAL DEFAULT NULL"
             )
+        # Instrumentação (Estágio 0): proveniência e contadores separados de
+        # exposição/uso. Todas as colunas são aditivas e com default que
+        # preserva o comportamento de bancos antigos.
+        for col, ddl in (
+            ("insert_turn_id", "TEXT NOT NULL DEFAULT ''"),
+            ("insert_session_id", "TEXT NOT NULL DEFAULT ''"),
+            ("extractor_version", "TEXT NOT NULL DEFAULT ''"),
+            ("impression_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("surfaced_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("used_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_recalled_at", "REAL DEFAULT NULL"),
+            ("segment_ordinal", "INTEGER DEFAULT NULL"),
+            ("context_parent_id", "INTEGER DEFAULT NULL"),
+        ):
+            if col not in cols:
+                self._conn.execute(f"ALTER TABLE memories ADD COLUMN {col} {ddl}")
         # ── Triagem de memória (Fase 1): log estruturado das decisões do
         # extrator. Tabelas novas — CREATE IF NOT EXISTS já é a migração.
         self._conn.executescript("""
@@ -371,6 +446,26 @@ class MemoryDB(EdgeGraphMixin):
                 FOREIGN KEY(sample_id) REFERENCES memory_triage_sample(sample_id)
             );
             CREATE INDEX IF NOT EXISTS idx_tri_gold_label ON memory_triage_gold(reviewed_label);
+
+            -- Estágio 3: buffer de treino online do modelo de importância.
+            -- Uma linha por segmento do turno, com features JSON e rótulo de
+            -- uso real observado (censurado se impressões < IMPRESSIONS_MIN).
+            CREATE TABLE IF NOT EXISTS importance_training_samples (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                memory_id       INTEGER NOT NULL,
+                turn_id         TEXT NOT NULL,
+                session_id      TEXT NOT NULL,
+                scope           TEXT NOT NULL DEFAULT '',
+                features_json   TEXT NOT NULL,
+                label           INTEGER NOT NULL,
+                censored        INTEGER NOT NULL DEFAULT 0,
+                weight          REAL NOT NULL DEFAULT 1.0,
+                artifact_version TEXT NOT NULL DEFAULT '',
+                created_at      REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_its_created ON importance_training_samples(created_at);
+            CREATE INDEX IF NOT EXISTS idx_its_version ON importance_training_samples(artifact_version);
+            CREATE INDEX IF NOT EXISTS idx_its_memory ON importance_training_samples(memory_id);
         """)
         # Migração leve para bancos que já tinham a tabela de triagem sem as
         # colunas do gate cross-encoder (aditiva, mesma regra de L164-176).
@@ -383,6 +478,11 @@ class MemoryDB(EdgeGraphMixin):
             ("gate_reason", "TEXT NOT NULL DEFAULT ''"),
             ("gate_candidate_id", "INTEGER DEFAULT NULL"),
             ("gate_score", "REAL DEFAULT NULL"),
+            # Estágio 0: o átomo realmente escrito e o uso verificado. O campo
+            # antigo used_in_answer continua significando "foi exibido" para
+            # não invalidar o dataset histórico.
+            ("inserted_memory_id", "INTEGER DEFAULT NULL"),
+            ("answer_usage", "TEXT NOT NULL DEFAULT ''"),
         ):
             if col not in tri_cols:
                 self._conn.execute(
@@ -396,14 +496,25 @@ class MemoryDB(EdgeGraphMixin):
         confidence: float,
         forgettable: bool = True,
         ttl_days: Optional[float] = None,
+        turn_id: str = "",
+        session_id: str = "",
+        extractor_version: str = "",
+        segment_ordinal: Optional[int] = None,
+        context_parent_id: Optional[int] = None,
     ) -> int:
         text_hash = hashlib.sha256(text.encode()).hexdigest()
         now = time.time()
         with self._lock:
             cur = self._conn.execute(
                 "INSERT INTO memories (text, text_hash, source, confidence, forgettable, "
-                "ttl_days, created_at, last_accessed) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (text, text_hash, source, confidence, int(forgettable), ttl_days, now, now),
+                "ttl_days, created_at, last_accessed, insert_turn_id, insert_session_id, "
+                "extractor_version, segment_ordinal, context_parent_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    text, text_hash, source, confidence, int(forgettable), ttl_days, now, now,
+                    turn_id or "", session_id or "", extractor_version or "",
+                    segment_ordinal, context_parent_id,
+                ),
             )
             return cur.lastrowid
 
@@ -524,7 +635,8 @@ class MemoryDB(EdgeGraphMixin):
                 # com o tempo. Caminho único — nenhum outro lugar incrementa
                 # access_count de LT.
                 self._conn.execute(
-                    "UPDATE memories SET access_count = access_count + 1, last_accessed = ?, "
+                    "UPDATE memories SET access_count = access_count + 1, "
+                    "impression_count = impression_count + 1, last_accessed = ?, "
                     "confidence = confidence + ? * (1 - confidence) WHERE id = ?",
                     (time.time(), LTP_ACCESS_BOOST, memory_id),
                 )
@@ -543,7 +655,8 @@ class MemoryDB(EdgeGraphMixin):
         try:
             with self._lock:
                 self._conn.executemany(
-                    "UPDATE memories SET access_count = access_count + 1, last_accessed = ?, "
+                    "UPDATE memories SET access_count = access_count + 1, "
+                    "impression_count = impression_count + 1, last_accessed = ?, "
                     "confidence = confidence + ? * (1 - confidence) WHERE id = ?",
                     [(now, LTP_ACCESS_BOOST, mid) for mid in set(memory_ids)],
                 )
@@ -624,6 +737,7 @@ class MemoryDB(EdgeGraphMixin):
                 "WHERE confidence > 0.01 AND forgettable = 1"
             ).fetchall()
             updates = []
+            decay_events: list[tuple] = []
             for row in rows:
                 # ── NEW (solução 3): ttl_days por linha tem prioridade
                 # sobre o half_life_days global quando presente (> 0);
@@ -646,8 +760,18 @@ class MemoryDB(EdgeGraphMixin):
                 if is_book:
                     new_conf = max(new_conf, BOOK_CONFIDENCE_FLOOR)
                 updates.append((new_conf, row["id"]))
+                decay_events.append(
+                    (int(row["id"]), now, float(row["confidence"]), float(new_conf),
+                     float(effective_half_life), "decay")
+                )
             if updates:
                 self._conn.executemany("UPDATE memories SET confidence = ? WHERE id = ?", updates)
+                self._conn.executemany(
+                    "INSERT INTO decay_events "
+                    "(memory_id, ts, conf_before, conf_after, half_life, reason) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    decay_events,
+                )
                 # ── NEW (Hebbian graph): antes de apagar as memórias
                 # expiradas, apaga as arestas que apontam pra elas — o
                 # grafo nunca mantém aresta pra linha morta.
@@ -705,11 +829,142 @@ class MemoryDB(EdgeGraphMixin):
                             (-int(row["id"]), -int(row["id"])),
                         )
                         self._conn.execute("DELETE FROM memory_blocks WHERE id = ?", (row["id"],))
+                # Tombstone: a linha vai desaparecer, então o destino do átomo
+                # precisa ser gravado ANTES do DELETE.
+                now_row = time.time()
+                pruned = self._conn.execute(
+                    "SELECT id, text_hash, source, created_at, confidence, access_count, "
+                    "last_accessed, insert_turn_id, insert_session_id, extractor_version "
+                    "FROM memories WHERE confidence < 0.01"
+                ).fetchall()
+                self._conn.executemany(
+                    "INSERT INTO prune_events "
+                    "(memory_id, text_hash, source, created_at, pruned_at, final_confidence, "
+                    "access_count, last_accessed, insert_turn_id, insert_session_id, "
+                    "extractor_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        (
+                            int(r["id"]), r["text_hash"], r["source"], r["created_at"], now_row,
+                            float(r["confidence"]), int(r["access_count"] or 0), r["last_accessed"],
+                            r["insert_turn_id"], r["insert_session_id"], r["extractor_version"],
+                        )
+                        for r in pruned
+                    ],
+                )
                 self._conn.execute("DELETE FROM memories WHERE confidence < 0.01")
                 log.info(f"Decay aplicado em {len(updates)} memórias de longo prazo")
 
     def count(self) -> int:
         return self._conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+
+    # ── Ledger de uso e decisões (Estágio 0) ────────────────────────────────
+    def atom_usage_add(
+        self,
+        memory_id: int,
+        turn_id: str = "",
+        query: str = "",
+        score: Optional[float] = None,
+        match_type: str = "",
+        role: str = "surfaced",
+        used_in_answer: Optional[int] = None,
+        rank: Optional[int] = None,
+    ) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO atom_usage (memory_id, turn_id, query, score, match_type, "
+                "role, used_in_answer, rank, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (memory_id, turn_id, query, score, match_type, role, used_in_answer, rank,
+                 time.time()),
+            )
+            return int(cur.lastrowid)
+
+    def veto_decision_add(
+        self,
+        turn_id: str,
+        session_id: str = "",
+        segment_hash: str = "",
+        text: str = "",
+        score: Optional[float] = None,
+        reason: str = "",
+    ) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO veto_decisions (turn_id, session_id, segment_hash, text, "
+                "score, decided_at, reason) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (turn_id, session_id, segment_hash, text[:2000], score, time.time(), reason[:200]),
+            )
+            return int(cur.lastrowid)
+
+    # ── Treino online do modelo de importância (Estágio 3+) ───────────────────
+    def importance_sample_add(
+        self,
+        memory_id: int,
+        turn_id: str,
+        session_id: str,
+        scope: str,
+        features_json: str,
+        label: int,
+        censored: int = 0,
+        weight: float = 1.0,
+        artifact_version: str = "",
+    ) -> int:
+        """Grava uma amostra de treino para o modelo de importância.
+
+        Uma linha por segmento do turno, com features JSON (8 dimensões) e
+        rótulo de uso real observado. Censurado se impressões < IMPRESSIONS_MIN.
+        """
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO importance_training_samples "
+                "(memory_id, turn_id, session_id, scope, features_json, "
+                "label, censored, weight, artifact_version, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (memory_id, turn_id, session_id, scope, features_json,
+                 int(label), int(censored), float(weight),
+                 artifact_version, time.time()),
+            )
+            return int(cur.lastrowid)
+
+    def importance_samples_since_version(
+        self, artifact_version: str
+    ) -> list[sqlite3.Row]:
+        """Retorna amostras ainda não usadas em nenhum treino (versão vazia ou
+        anterior à informada)."""
+        return self._conn.execute(
+            "SELECT * FROM importance_training_samples "
+            "WHERE (artifact_version = '' OR artifact_version < ?) "
+            "ORDER BY created_at ASC",
+            (artifact_version,),
+        ).fetchall()
+
+    def importance_latest_version(self) -> str:
+        """Retorna a versão do último artefato de treino gravado."""
+        row = self._conn.execute(
+            "SELECT artifact_version FROM importance_training_samples "
+            "WHERE artifact_version != '' ORDER BY created_at DESC LIMIT 1"
+        ).fetchone()
+        return row["artifact_version"] if row else ""
+
+    def importance_count_unlabeled(self) -> int:
+        """Conta amostras ainda não consumidas por nenhum treino."""
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS c FROM importance_training_samples "
+            "WHERE artifact_version = ''"
+        ).fetchone()
+        return int(row["c"]) if row else 0
+
+    def importance_mark_version(
+        self, version: str, sample_ids: list[int]
+    ) -> None:
+        """Marca amostras como consumidas pela versão do artefato."""
+        if not sample_ids:
+            return
+        ph = ",".join("?" * len(sample_ids))
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE importance_training_samples SET artifact_version = ? "
+                f"WHERE id IN ({ph})", [version, *sample_ids],
+            )
 
     # ── Blocos de memória (ponteiros para conjuntos de átomos) ────────────────
     def block_insert(

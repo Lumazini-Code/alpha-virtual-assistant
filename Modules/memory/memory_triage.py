@@ -555,6 +555,8 @@ def build_samples(ctx: dict) -> list[dict]:
             "embed_model_version": embed_version,
             "created_at": now,
         })
+        row.setdefault("inserted_memory_id", None)
+        row.setdefault("answer_usage", "")
         samples.append(row)
 
     for fact in ctx.get("facts") or []:
@@ -625,6 +627,8 @@ def build_samples(ctx: dict) -> list[dict]:
                 "proposed_validity": fact.get("validity") or "temporal",
                 "applied_label": applied,
                 "applied_reason": fact.get("applied_reason") or "",
+                "inserted_memory_id": fact.get("inserted_memory_id"),
+                "answer_usage": fact.get("answer_usage") or "",
                 "frame_label": frame,
                 "fragment_index": seg_i,
                 "slot_entity": slots.get("slot_entity", ""),
@@ -719,7 +723,7 @@ _SAMPLE_FIELDS = (
     "slot_value", "slot_date", "rendered_text", "render_source",
     "evidence_aligned", "origin", "weight", "embed_model_version",
     "shadow_pred", "gate_label", "gate_reason", "gate_candidate_id",
-    "gate_score", "created_at",
+    "gate_score", "inserted_memory_id", "answer_usage", "created_at",
 )
 
 

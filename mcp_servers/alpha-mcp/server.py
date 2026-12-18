@@ -1769,6 +1769,33 @@ async def book_toc(book_id: int) -> str:
 
 
 @mcp.tool()
+async def book_import_file(
+    file_path: str,
+    title: str | None = None,
+    author: str = "",
+) -> str:
+    """Importa um livro (PDF ou EPUB) do disco para a memória da Alpha.
+    Converte o arquivo para Markdown e o segmenta em chunks por headings.
+    `file_path` é o caminho absoluto ou relativo ao cwd da sessão.
+    `title` opcional (padrão: nome do arquivo); `author` opcional.
+    Retorna o book_id se bem-sucedido ou o motivo da falha."""
+    try:
+        data = await _memory_api_request("POST", "/books/import-file", {
+            "file_path": file_path,
+            "title": title,
+            "author": author,
+        })
+    except MemoryToolError as e:
+        return f"Erro ao importar livro: {e.detail}"
+    except Exception:
+        log.exception("book_import_file falhou")
+        return "Erro ao importar livro."
+    if data.get("stored"):
+        return f"Livro importado com sucesso! book_id={data.get('book_id')} ({data.get('chunk_count')} chunks, {data.get('section_count')} seções)"
+    return f"Falha ao importar: {data.get('reason', 'desconhecido')}"
+
+
+@mcp.tool()
 async def book_read(
     book_id: int | None = None,
     ordinal: int | None = None,

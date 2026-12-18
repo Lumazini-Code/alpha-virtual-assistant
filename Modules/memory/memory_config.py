@@ -447,10 +447,14 @@ EDGE_PART_OF       = "part_of"
 # co-ativação. cites é dirigido (a cita b); same_concept é simétrico.
 EDGE_CITES         = "cites"
 EDGE_SAME_CONCEPT  = "same_concept"
+# Segmentos de conversa: fragmento → antecedente no mesmo turno. É dirigido e
+# não decai — o vínculo é um fato sobre a origem, não estatística de recuperação.
+EDGE_CONTEXT_OF    = "context_of"
 EDGE_TYPES          = (EDGE_CO_ACTIVATION, EDGE_TEMPORAL, EDGE_CONTRADICTS, EDGE_UPDATES,
-                       EDGE_CONTAINS, EDGE_PART_OF, EDGE_CITES, EDGE_SAME_CONCEPT)
+                       EDGE_CONTAINS, EDGE_PART_OF, EDGE_CITES, EDGE_SAME_CONCEPT,
+                       EDGE_CONTEXT_OF)
 EDGE_DIRECTED_TYPES = frozenset({EDGE_TEMPORAL, EDGE_UPDATES, EDGE_CONTAINS, EDGE_PART_OF,
-                                 EDGE_CITES})
+                                 EDGE_CITES, EDGE_CONTEXT_OF})
 # Fator aplicado ao peso da aresta ao PROPAGAR no PPR: (a→b, b→a).
 #   contradicts: (0,0) — não propaga ativação por contradição (o MMR ainda a usa);
 #   updates: de a memória ANTIGA pra NOVA propaga forte (1.0), da nova pra antiga quase nada.
@@ -467,6 +471,9 @@ EDGE_PPR_FACTORS = {
     # propaga nos dois sentidos, mas menos que co-ativação.
     EDGE_CITES:         (0.8, 0.2),
     EDGE_SAME_CONCEPT:  (0.7, 0.7),
+    # Fragmento puxa o antecedente com força; o contrário é fraco para não
+    # deixar o contexto genérico dominar a recuperação do trecho específico.
+    EDGE_CONTEXT_OF:    (0.8, 0.2),
 }
 # Fator do peso da aresta como "similaridade" no MMR (redundância entre candidatos).
 EDGE_MMR_FACTORS = {
@@ -478,16 +485,23 @@ EDGE_MMR_FACTORS = {
     EDGE_PART_OF:       0.0,
     EDGE_CITES:         0.3,
     EDGE_SAME_CONCEPT:  0.5,
+    EDGE_CONTEXT_OF:    0.4,   # contexto e trecho não são redundantes
 }
 # Arestas estruturais (correção/contradição/blocos) não sofrem decay nem poda por inatividade.
+# context_of também é estrutural: o vínculo contextual é um fato sobre a
+# origem do turno, não uma estatística de recuperação.
 EDGE_TYPES_NO_DECAY    = frozenset({EDGE_CONTRADICTS, EDGE_UPDATES,
                                     EDGE_CONTAINS, EDGE_PART_OF,
-                                    EDGE_CITES, EDGE_SAME_CONCEPT})
+                                    EDGE_CITES, EDGE_SAME_CONCEPT,
+                                    EDGE_CONTEXT_OF})
 # Peso inicial de arestas criadas de forma EXPLÍCITA (link_to no /write) — o
 # lr hebbiano (0.15) é fraco demais pra um vínculo declarado.
 EDGE_EXPLICIT_LINK_WEIGHT = 0.8
+# context_of é criado pelo segmentador, não pelo /write, mas deve ter o
+# mesmo peso explícito e não ser confundido com co-ativação hebbiana.
 EDGE_EXPLICIT_TYPES       = frozenset({EDGE_CONTRADICTS, EDGE_UPDATES,
-                                    EDGE_CITES, EDGE_SAME_CONCEPT})
+                                    EDGE_CITES, EDGE_SAME_CONCEPT,
+                                    EDGE_CONTEXT_OF})
 
 # ── Blocos de memória (agrupamento de átomos em 1 item de recall) ─────────────
 # Flag ativa por padrão (opt-out AVA_MEMORY_BLOCKS=0), conforme regra do projeto.

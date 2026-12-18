@@ -1,0 +1,8646 @@
+{
+  "heuristic": {
+    "summary": {
+      "micro_precision": 0.891566265060241,
+      "micro_recall": 0.357487922705314,
+      "micro_f1": 0.5103448275862068,
+      "macro_f1": 0.38933333333333336,
+      "cases": 100
+    },
+    "by_style": {
+      "punctuated": {
+        "micro_precision": 0.9487179487179487,
+        "micro_recall": 0.6915887850467289,
+        "micro_f1": 0.7999999999999999,
+        "macro_f1": 0.707878787878788,
+        "cases": 55
+      },
+      "unpunctuated": {
+        "micro_precision": 0.0,
+        "micro_recall": 0.0,
+        "micro_f1": 0.0,
+        "macro_f1": 0.0,
+        "cases": 45
+      }
+    },
+    "rows": [
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p01",
+        "style": "punctuated",
+        "gold": [
+          85,
+          118
+        ],
+        "predicted": [
+          52,
+          84,
+          117
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p02",
+        "style": "punctuated",
+        "gold": [
+          30,
+          87
+        ],
+        "predicted": [
+          29,
+          86
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p03",
+        "style": "punctuated",
+        "gold": [
+          29
+        ],
+        "predicted": [
+          28
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p04",
+        "style": "punctuated",
+        "gold": [
+          33,
+          69
+        ],
+        "predicted": [
+          32,
+          68
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p05",
+        "style": "punctuated",
+        "gold": [
+          35,
+          68
+        ],
+        "predicted": [
+          34,
+          67
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "p06",
+        "style": "punctuated",
+        "gold": [
+          41,
+          63
+        ],
+        "predicted": [
+          62
+        ]
+      },
+      {
+        "tp": 3,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p07",
+        "style": "punctuated",
+        "gold": [
+          58,
+          84,
+          100
+        ],
+        "predicted": [
+          57,
+          83,
+          99
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p08",
+        "style": "punctuated",
+        "gold": [
+          48
+        ],
+        "predicted": [
+          47
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p09",
+        "style": "punctuated",
+        "gold": [
+          29
+        ],
+        "predicted": [
+          28
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p10",
+        "style": "punctuated",
+        "gold": [
+          31,
+          70
+        ],
+        "predicted": [
+          30,
+          69
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p11",
+        "style": "punctuated",
+        "gold": [
+          28,
+          60
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p12",
+        "style": "punctuated",
+        "gold": [
+          26,
+          56
+        ],
+        "predicted": [
+          25,
+          55
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p13",
+        "style": "punctuated",
+        "gold": [
+          30
+        ],
+        "predicted": [
+          29
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p14",
+        "style": "punctuated",
+        "gold": [
+          29,
+          56
+        ],
+        "predicted": [
+          28,
+          55
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "p15",
+        "style": "punctuated",
+        "gold": [
+          15,
+          39
+        ],
+        "predicted": [
+          38
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "p16",
+        "style": "punctuated",
+        "gold": [
+          26,
+          44
+        ],
+        "predicted": [
+          43
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p17",
+        "style": "punctuated",
+        "gold": [
+          30
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p18",
+        "style": "punctuated",
+        "gold": [
+          26,
+          55
+        ],
+        "predicted": [
+          25,
+          54
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p19",
+        "style": "punctuated",
+        "gold": [
+          53,
+          82
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p20",
+        "style": "punctuated",
+        "gold": [
+          35,
+          61
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p21",
+        "style": "punctuated",
+        "gold": [
+          32,
+          55
+        ],
+        "predicted": [
+          31,
+          54
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p22",
+        "style": "punctuated",
+        "gold": [
+          28,
+          64
+        ],
+        "predicted": [
+          27,
+          63
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p23",
+        "style": "punctuated",
+        "gold": [
+          12,
+          44
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "p24",
+        "style": "punctuated",
+        "gold": [
+          19,
+          35
+        ],
+        "predicted": [
+          34
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p25",
+        "style": "punctuated",
+        "gold": [
+          16,
+          52
+        ],
+        "predicted": [
+          15,
+          51
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p26",
+        "style": "punctuated",
+        "gold": [
+          26,
+          60
+        ],
+        "predicted": [
+          25,
+          59
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p27",
+        "style": "punctuated",
+        "gold": [
+          54,
+          92
+        ],
+        "predicted": [
+          53,
+          91
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p28",
+        "style": "punctuated",
+        "gold": [
+          31,
+          48
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p29",
+        "style": "punctuated",
+        "gold": [
+          17,
+          40
+        ],
+        "predicted": [
+          16,
+          39
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p30",
+        "style": "punctuated",
+        "gold": [
+          60
+        ],
+        "predicted": [
+          59
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u01",
+        "style": "unpunctuated",
+        "gold": [
+          52,
+          84
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u02",
+        "style": "unpunctuated",
+        "gold": [
+          29,
+          56,
+          83
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u03",
+        "style": "unpunctuated",
+        "gold": [
+          27
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u04",
+        "style": "unpunctuated",
+        "gold": [
+          34,
+          69
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u05",
+        "style": "unpunctuated",
+        "gold": [
+          34,
+          66
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 1,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u06",
+        "style": "unpunctuated",
+        "gold": [
+          43,
+          64
+        ],
+        "predicted": [
+          18
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 1,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u07",
+        "style": "unpunctuated",
+        "gold": [
+          55,
+          80,
+          95
+        ],
+        "predicted": [
+          15
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u08",
+        "style": "unpunctuated",
+        "gold": [
+          46
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u09",
+        "style": "unpunctuated",
+        "gold": [
+          27
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u10",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          63
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u11",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          56
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u12",
+        "style": "unpunctuated",
+        "gold": [
+          27,
+          56
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u13",
+        "style": "unpunctuated",
+        "gold": [
+          28,
+          54
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u14",
+        "style": "unpunctuated",
+        "gold": [
+          14,
+          37
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u15",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          42
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u16",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          53
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u17",
+        "style": "unpunctuated",
+        "gold": [
+          33,
+          57
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u18",
+        "style": "unpunctuated",
+        "gold": [
+          31,
+          53
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u19",
+        "style": "unpunctuated",
+        "gold": [
+          15,
+          50
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u20",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          57
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p31",
+        "style": "punctuated",
+        "gold": [
+          37,
+          73
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p32",
+        "style": "punctuated",
+        "gold": [
+          39,
+          80
+        ],
+        "predicted": [
+          38,
+          79
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p33",
+        "style": "punctuated",
+        "gold": [
+          23,
+          40
+        ],
+        "predicted": [
+          22,
+          39
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p34",
+        "style": "punctuated",
+        "gold": [
+          40,
+          60
+        ],
+        "predicted": [
+          39,
+          59
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p35",
+        "style": "punctuated",
+        "gold": [
+          26,
+          47
+        ],
+        "predicted": [
+          25,
+          46
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p36",
+        "style": "punctuated",
+        "gold": [
+          44,
+          66
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "p37",
+        "style": "punctuated",
+        "gold": [
+          34,
+          66
+        ],
+        "predicted": [
+          65
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p38",
+        "style": "punctuated",
+        "gold": [
+          42,
+          68
+        ],
+        "predicted": [
+          20,
+          41,
+          67
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p39",
+        "style": "punctuated",
+        "gold": [
+          25,
+          57
+        ],
+        "predicted": [
+          24,
+          56
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p40",
+        "style": "punctuated",
+        "gold": [
+          35,
+          66
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p41",
+        "style": "punctuated",
+        "gold": [
+          50,
+          83
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.5,
+        "recall": 0.5,
+        "f1": 0.5,
+        "id": "p42",
+        "style": "punctuated",
+        "gold": [
+          29,
+          62
+        ],
+        "predicted": [
+          26,
+          61
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p43",
+        "style": "punctuated",
+        "gold": [
+          35,
+          61,
+          82
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p44",
+        "style": "punctuated",
+        "gold": [
+          29,
+          55
+        ],
+        "predicted": [
+          28,
+          54
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p45",
+        "style": "punctuated",
+        "gold": [
+          31,
+          62
+        ],
+        "predicted": [
+          30,
+          61
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p46",
+        "style": "punctuated",
+        "gold": [
+          4,
+          28
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.5,
+        "recall": 0.5,
+        "f1": 0.5,
+        "id": "p47",
+        "style": "punctuated",
+        "gold": [
+          39,
+          63
+        ],
+        "predicted": [
+          14,
+          62
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p48",
+        "style": "punctuated",
+        "gold": [
+          30,
+          52
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p49",
+        "style": "punctuated",
+        "gold": [
+          21,
+          41
+        ],
+        "predicted": [
+          20,
+          40
+        ]
+      },
+      {
+        "tp": 3,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p50",
+        "style": "punctuated",
+        "gold": [
+          21,
+          40,
+          63
+        ],
+        "predicted": [
+          20,
+          39,
+          62
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p51",
+        "style": "punctuated",
+        "gold": [
+          23,
+          44
+        ],
+        "predicted": [
+          22,
+          43
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p52",
+        "style": "punctuated",
+        "gold": [
+          32,
+          51
+        ],
+        "predicted": [
+          30,
+          50
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p53",
+        "style": "punctuated",
+        "gold": [
+          29,
+          52
+        ],
+        "predicted": [
+          28,
+          51
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p54",
+        "style": "punctuated",
+        "gold": [
+          16,
+          38
+        ],
+        "predicted": [
+          15,
+          37
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p55",
+        "style": "punctuated",
+        "gold": [
+          32,
+          68
+        ],
+        "predicted": [
+          31,
+          67
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 1,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u21",
+        "style": "unpunctuated",
+        "gold": [
+          23,
+          52,
+          74
+        ],
+        "predicted": [
+          66
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u22",
+        "style": "unpunctuated",
+        "gold": [
+          27,
+          45
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u23",
+        "style": "unpunctuated",
+        "gold": [
+          17,
+          41
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 1,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u24",
+        "style": "unpunctuated",
+        "gold": [
+          15,
+          31,
+          54
+        ],
+        "predicted": [
+          45
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u25",
+        "style": "unpunctuated",
+        "gold": [
+          17,
+          38
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u26",
+        "style": "unpunctuated",
+        "gold": [
+          21,
+          37,
+          53
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u27",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          48,
+          74
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u28",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          45
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 1,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u29",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          49,
+          68
+        ],
+        "predicted": [
+          15
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u30",
+        "style": "unpunctuated",
+        "gold": [
+          19,
+          36
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u31",
+        "style": "unpunctuated",
+        "gold": [
+          10,
+          24,
+          42
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u32",
+        "style": "unpunctuated",
+        "gold": [
+          7,
+          29
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u33",
+        "style": "unpunctuated",
+        "gold": [
+          3,
+          16
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u34",
+        "style": "unpunctuated",
+        "gold": [
+          21,
+          41
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u35",
+        "style": "unpunctuated",
+        "gold": [
+          14,
+          34,
+          55
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u36",
+        "style": "unpunctuated",
+        "gold": [
+          12,
+          26
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u37",
+        "style": "unpunctuated",
+        "gold": [
+          13,
+          29,
+          42
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u38",
+        "style": "unpunctuated",
+        "gold": [
+          20,
+          36,
+          58
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u39",
+        "style": "unpunctuated",
+        "gold": [
+          9,
+          19,
+          41
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u40",
+        "style": "unpunctuated",
+        "gold": [
+          21,
+          43
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u41",
+        "style": "unpunctuated",
+        "gold": [
+          22,
+          42
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u42",
+        "style": "unpunctuated",
+        "gold": [
+          23,
+          39
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u43",
+        "style": "unpunctuated",
+        "gold": [
+          3,
+          15
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u44",
+        "style": "unpunctuated",
+        "gold": [
+          23,
+          39,
+          57
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u45",
+        "style": "unpunctuated",
+        "gold": [
+          15,
+          36
+        ],
+        "predicted": []
+      }
+    ]
+  },
+  "segtok": {
+    "summary": {
+      "micro_precision": 0.9902912621359223,
+      "micro_recall": 0.4927536231884058,
+      "micro_f1": 0.6580645161290323,
+      "macro_f1": 0.5316666666666666,
+      "cases": 100
+    },
+    "by_style": {
+      "punctuated": {
+        "micro_precision": 0.9902912621359223,
+        "micro_recall": 0.9532710280373832,
+        "micro_f1": 0.9714285714285714,
+        "macro_f1": 0.9666666666666667,
+        "cases": 55
+      },
+      "unpunctuated": {
+        "micro_precision": 0.0,
+        "micro_recall": 0.0,
+        "micro_f1": 0.0,
+        "macro_f1": 0.0,
+        "cases": 45
+      }
+    },
+    "rows": [
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p01",
+        "style": "punctuated",
+        "gold": [
+          85,
+          118
+        ],
+        "predicted": [
+          85,
+          118
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p02",
+        "style": "punctuated",
+        "gold": [
+          30,
+          87
+        ],
+        "predicted": [
+          30,
+          87
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p03",
+        "style": "punctuated",
+        "gold": [
+          29
+        ],
+        "predicted": [
+          29
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p04",
+        "style": "punctuated",
+        "gold": [
+          33,
+          69
+        ],
+        "predicted": [
+          33,
+          69
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p05",
+        "style": "punctuated",
+        "gold": [
+          35,
+          68
+        ],
+        "predicted": [
+          35,
+          68
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p06",
+        "style": "punctuated",
+        "gold": [
+          41,
+          63
+        ],
+        "predicted": [
+          41,
+          63
+        ]
+      },
+      {
+        "tp": 3,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p07",
+        "style": "punctuated",
+        "gold": [
+          58,
+          84,
+          100
+        ],
+        "predicted": [
+          58,
+          84,
+          100
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p08",
+        "style": "punctuated",
+        "gold": [
+          48
+        ],
+        "predicted": [
+          48
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p09",
+        "style": "punctuated",
+        "gold": [
+          29
+        ],
+        "predicted": [
+          29
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p10",
+        "style": "punctuated",
+        "gold": [
+          31,
+          70
+        ],
+        "predicted": [
+          31,
+          70
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p11",
+        "style": "punctuated",
+        "gold": [
+          28,
+          60
+        ],
+        "predicted": [
+          28,
+          60
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p12",
+        "style": "punctuated",
+        "gold": [
+          26,
+          56
+        ],
+        "predicted": [
+          26,
+          56
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p13",
+        "style": "punctuated",
+        "gold": [
+          30
+        ],
+        "predicted": [
+          30
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p14",
+        "style": "punctuated",
+        "gold": [
+          29,
+          56
+        ],
+        "predicted": [
+          29,
+          56
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "p15",
+        "style": "punctuated",
+        "gold": [
+          15,
+          39
+        ],
+        "predicted": [
+          39
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p16",
+        "style": "punctuated",
+        "gold": [
+          26,
+          44
+        ],
+        "predicted": [
+          26,
+          44
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.5,
+        "recall": 1.0,
+        "f1": 0.6666666666666666,
+        "id": "p17",
+        "style": "punctuated",
+        "gold": [
+          30
+        ],
+        "predicted": [
+          6,
+          30
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p18",
+        "style": "punctuated",
+        "gold": [
+          26,
+          55
+        ],
+        "predicted": [
+          26,
+          55
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p19",
+        "style": "punctuated",
+        "gold": [
+          53,
+          82
+        ],
+        "predicted": [
+          53,
+          82
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p20",
+        "style": "punctuated",
+        "gold": [
+          35,
+          61
+        ],
+        "predicted": [
+          35,
+          61
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p21",
+        "style": "punctuated",
+        "gold": [
+          32,
+          55
+        ],
+        "predicted": [
+          32,
+          55
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "p22",
+        "style": "punctuated",
+        "gold": [
+          28,
+          64
+        ],
+        "predicted": [
+          64
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p23",
+        "style": "punctuated",
+        "gold": [
+          12,
+          44
+        ],
+        "predicted": [
+          12,
+          44
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p24",
+        "style": "punctuated",
+        "gold": [
+          19,
+          35
+        ],
+        "predicted": [
+          19,
+          35
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p25",
+        "style": "punctuated",
+        "gold": [
+          16,
+          52
+        ],
+        "predicted": [
+          16,
+          52
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p26",
+        "style": "punctuated",
+        "gold": [
+          26,
+          60
+        ],
+        "predicted": [
+          26,
+          60
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p27",
+        "style": "punctuated",
+        "gold": [
+          54,
+          92
+        ],
+        "predicted": [
+          54,
+          92
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p28",
+        "style": "punctuated",
+        "gold": [
+          31,
+          48
+        ],
+        "predicted": [
+          31,
+          48
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p29",
+        "style": "punctuated",
+        "gold": [
+          17,
+          40
+        ],
+        "predicted": [
+          17,
+          40
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p30",
+        "style": "punctuated",
+        "gold": [
+          60
+        ],
+        "predicted": [
+          60
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u01",
+        "style": "unpunctuated",
+        "gold": [
+          52,
+          84
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u02",
+        "style": "unpunctuated",
+        "gold": [
+          29,
+          56,
+          83
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u03",
+        "style": "unpunctuated",
+        "gold": [
+          27
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u04",
+        "style": "unpunctuated",
+        "gold": [
+          34,
+          69
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u05",
+        "style": "unpunctuated",
+        "gold": [
+          34,
+          66
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u06",
+        "style": "unpunctuated",
+        "gold": [
+          43,
+          64
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u07",
+        "style": "unpunctuated",
+        "gold": [
+          55,
+          80,
+          95
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u08",
+        "style": "unpunctuated",
+        "gold": [
+          46
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u09",
+        "style": "unpunctuated",
+        "gold": [
+          27
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u10",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          63
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u11",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          56
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u12",
+        "style": "unpunctuated",
+        "gold": [
+          27,
+          56
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u13",
+        "style": "unpunctuated",
+        "gold": [
+          28,
+          54
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u14",
+        "style": "unpunctuated",
+        "gold": [
+          14,
+          37
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u15",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          42
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u16",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          53
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u17",
+        "style": "unpunctuated",
+        "gold": [
+          33,
+          57
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u18",
+        "style": "unpunctuated",
+        "gold": [
+          31,
+          53
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u19",
+        "style": "unpunctuated",
+        "gold": [
+          15,
+          50
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u20",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          57
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p31",
+        "style": "punctuated",
+        "gold": [
+          37,
+          73
+        ],
+        "predicted": [
+          37,
+          73
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p32",
+        "style": "punctuated",
+        "gold": [
+          39,
+          80
+        ],
+        "predicted": [
+          39,
+          80
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p33",
+        "style": "punctuated",
+        "gold": [
+          23,
+          40
+        ],
+        "predicted": [
+          23,
+          40
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p34",
+        "style": "punctuated",
+        "gold": [
+          40,
+          60
+        ],
+        "predicted": [
+          40,
+          60
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p35",
+        "style": "punctuated",
+        "gold": [
+          26,
+          47
+        ],
+        "predicted": [
+          26,
+          47
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p36",
+        "style": "punctuated",
+        "gold": [
+          44,
+          66
+        ],
+        "predicted": [
+          44,
+          66
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p37",
+        "style": "punctuated",
+        "gold": [
+          34,
+          66
+        ],
+        "predicted": [
+          34,
+          66
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p38",
+        "style": "punctuated",
+        "gold": [
+          42,
+          68
+        ],
+        "predicted": [
+          42,
+          68
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p39",
+        "style": "punctuated",
+        "gold": [
+          25,
+          57
+        ],
+        "predicted": [
+          25,
+          57
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p40",
+        "style": "punctuated",
+        "gold": [
+          35,
+          66
+        ],
+        "predicted": [
+          35,
+          66
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p41",
+        "style": "punctuated",
+        "gold": [
+          50,
+          83
+        ],
+        "predicted": [
+          50,
+          83
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p42",
+        "style": "punctuated",
+        "gold": [
+          29,
+          62
+        ],
+        "predicted": [
+          29,
+          62
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 2,
+        "precision": 1.0,
+        "recall": 0.3333333333333333,
+        "f1": 0.5,
+        "id": "p43",
+        "style": "punctuated",
+        "gold": [
+          35,
+          61,
+          82
+        ],
+        "predicted": [
+          82
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p44",
+        "style": "punctuated",
+        "gold": [
+          29,
+          55
+        ],
+        "predicted": [
+          29,
+          55
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p45",
+        "style": "punctuated",
+        "gold": [
+          31,
+          62
+        ],
+        "predicted": [
+          31,
+          62
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p46",
+        "style": "punctuated",
+        "gold": [
+          4,
+          28
+        ],
+        "predicted": [
+          4,
+          28
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p47",
+        "style": "punctuated",
+        "gold": [
+          39,
+          63
+        ],
+        "predicted": [
+          39,
+          63
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "p48",
+        "style": "punctuated",
+        "gold": [
+          30,
+          52
+        ],
+        "predicted": [
+          52
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p49",
+        "style": "punctuated",
+        "gold": [
+          21,
+          41
+        ],
+        "predicted": [
+          21,
+          41
+        ]
+      },
+      {
+        "tp": 3,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p50",
+        "style": "punctuated",
+        "gold": [
+          21,
+          40,
+          63
+        ],
+        "predicted": [
+          21,
+          40,
+          63
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p51",
+        "style": "punctuated",
+        "gold": [
+          23,
+          44
+        ],
+        "predicted": [
+          23,
+          44
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p52",
+        "style": "punctuated",
+        "gold": [
+          32,
+          51
+        ],
+        "predicted": [
+          32,
+          51
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p53",
+        "style": "punctuated",
+        "gold": [
+          29,
+          52
+        ],
+        "predicted": [
+          29,
+          52
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p54",
+        "style": "punctuated",
+        "gold": [
+          16,
+          38
+        ],
+        "predicted": [
+          16,
+          38
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p55",
+        "style": "punctuated",
+        "gold": [
+          32,
+          68
+        ],
+        "predicted": [
+          32,
+          68
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u21",
+        "style": "unpunctuated",
+        "gold": [
+          23,
+          52,
+          74
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u22",
+        "style": "unpunctuated",
+        "gold": [
+          27,
+          45
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u23",
+        "style": "unpunctuated",
+        "gold": [
+          17,
+          41
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u24",
+        "style": "unpunctuated",
+        "gold": [
+          15,
+          31,
+          54
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u25",
+        "style": "unpunctuated",
+        "gold": [
+          17,
+          38
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u26",
+        "style": "unpunctuated",
+        "gold": [
+          21,
+          37,
+          53
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u27",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          48,
+          74
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u28",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          45
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u29",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          49,
+          68
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u30",
+        "style": "unpunctuated",
+        "gold": [
+          19,
+          36
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u31",
+        "style": "unpunctuated",
+        "gold": [
+          10,
+          24,
+          42
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u32",
+        "style": "unpunctuated",
+        "gold": [
+          7,
+          29
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u33",
+        "style": "unpunctuated",
+        "gold": [
+          3,
+          16
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u34",
+        "style": "unpunctuated",
+        "gold": [
+          21,
+          41
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u35",
+        "style": "unpunctuated",
+        "gold": [
+          14,
+          34,
+          55
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u36",
+        "style": "unpunctuated",
+        "gold": [
+          12,
+          26
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u37",
+        "style": "unpunctuated",
+        "gold": [
+          13,
+          29,
+          42
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u38",
+        "style": "unpunctuated",
+        "gold": [
+          20,
+          36,
+          58
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u39",
+        "style": "unpunctuated",
+        "gold": [
+          9,
+          19,
+          41
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u40",
+        "style": "unpunctuated",
+        "gold": [
+          21,
+          43
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u41",
+        "style": "unpunctuated",
+        "gold": [
+          22,
+          42
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u42",
+        "style": "unpunctuated",
+        "gold": [
+          23,
+          39
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u43",
+        "style": "unpunctuated",
+        "gold": [
+          3,
+          15
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u44",
+        "style": "unpunctuated",
+        "gold": [
+          23,
+          39,
+          57
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u45",
+        "style": "unpunctuated",
+        "gold": [
+          15,
+          36
+        ],
+        "predicted": []
+      }
+    ]
+  },
+  "sat_1l_sm": {
+    "summary": {
+      "micro_precision": 0.8780487804878049,
+      "micro_recall": 0.6956521739130435,
+      "micro_f1": 0.7762803234501348,
+      "macro_f1": 0.7240000000000002,
+      "cases": 100
+    },
+    "by_style": {
+      "punctuated": {
+        "micro_precision": 0.9724770642201835,
+        "micro_recall": 0.9906542056074766,
+        "micro_f1": 0.9814814814814815,
+        "macro_f1": 0.9781818181818183,
+        "cases": 55
+      },
+      "unpunctuated": {
+        "micro_precision": 0.6909090909090909,
+        "micro_recall": 0.38,
+        "micro_f1": 0.4903225806451613,
+        "macro_f1": 0.4133333333333334,
+        "cases": 45
+      }
+    },
+    "rows": [
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p01",
+        "style": "punctuated",
+        "gold": [
+          85,
+          118
+        ],
+        "predicted": [
+          85,
+          118
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p02",
+        "style": "punctuated",
+        "gold": [
+          30,
+          87
+        ],
+        "predicted": [
+          30,
+          79,
+          87
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p03",
+        "style": "punctuated",
+        "gold": [
+          29
+        ],
+        "predicted": [
+          29
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p04",
+        "style": "punctuated",
+        "gold": [
+          33,
+          69
+        ],
+        "predicted": [
+          33,
+          69
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p05",
+        "style": "punctuated",
+        "gold": [
+          35,
+          68
+        ],
+        "predicted": [
+          35,
+          68
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p06",
+        "style": "punctuated",
+        "gold": [
+          41,
+          63
+        ],
+        "predicted": [
+          41,
+          63
+        ]
+      },
+      {
+        "tp": 3,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p07",
+        "style": "punctuated",
+        "gold": [
+          58,
+          84,
+          100
+        ],
+        "predicted": [
+          58,
+          84,
+          100
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p08",
+        "style": "punctuated",
+        "gold": [
+          48
+        ],
+        "predicted": [
+          48
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.5,
+        "recall": 1.0,
+        "f1": 0.6666666666666666,
+        "id": "p09",
+        "style": "punctuated",
+        "gold": [
+          29
+        ],
+        "predicted": [
+          15,
+          29
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p10",
+        "style": "punctuated",
+        "gold": [
+          31,
+          70
+        ],
+        "predicted": [
+          31,
+          70
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p11",
+        "style": "punctuated",
+        "gold": [
+          28,
+          60
+        ],
+        "predicted": [
+          28,
+          60
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p12",
+        "style": "punctuated",
+        "gold": [
+          26,
+          56
+        ],
+        "predicted": [
+          26,
+          56
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p13",
+        "style": "punctuated",
+        "gold": [
+          30
+        ],
+        "predicted": [
+          30
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p14",
+        "style": "punctuated",
+        "gold": [
+          29,
+          56
+        ],
+        "predicted": [
+          29,
+          56
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p15",
+        "style": "punctuated",
+        "gold": [
+          15,
+          39
+        ],
+        "predicted": [
+          15,
+          39
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p16",
+        "style": "punctuated",
+        "gold": [
+          26,
+          44
+        ],
+        "predicted": [
+          26,
+          44
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p17",
+        "style": "punctuated",
+        "gold": [
+          30
+        ],
+        "predicted": [
+          30
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p18",
+        "style": "punctuated",
+        "gold": [
+          26,
+          55
+        ],
+        "predicted": [
+          26,
+          55
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p19",
+        "style": "punctuated",
+        "gold": [
+          53,
+          82
+        ],
+        "predicted": [
+          53,
+          82
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p20",
+        "style": "punctuated",
+        "gold": [
+          35,
+          61
+        ],
+        "predicted": [
+          35,
+          61
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p21",
+        "style": "punctuated",
+        "gold": [
+          32,
+          55
+        ],
+        "predicted": [
+          32,
+          55
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "p22",
+        "style": "punctuated",
+        "gold": [
+          28,
+          64
+        ],
+        "predicted": [
+          64
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p23",
+        "style": "punctuated",
+        "gold": [
+          12,
+          44
+        ],
+        "predicted": [
+          12,
+          44
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p24",
+        "style": "punctuated",
+        "gold": [
+          19,
+          35
+        ],
+        "predicted": [
+          19,
+          35
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p25",
+        "style": "punctuated",
+        "gold": [
+          16,
+          52
+        ],
+        "predicted": [
+          16,
+          52
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p26",
+        "style": "punctuated",
+        "gold": [
+          26,
+          60
+        ],
+        "predicted": [
+          26,
+          60
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p27",
+        "style": "punctuated",
+        "gold": [
+          54,
+          92
+        ],
+        "predicted": [
+          54,
+          92
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p28",
+        "style": "punctuated",
+        "gold": [
+          31,
+          48
+        ],
+        "predicted": [
+          31,
+          48
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p29",
+        "style": "punctuated",
+        "gold": [
+          17,
+          40
+        ],
+        "predicted": [
+          17,
+          40
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.5,
+        "recall": 1.0,
+        "f1": 0.6666666666666666,
+        "id": "p30",
+        "style": "punctuated",
+        "gold": [
+          60
+        ],
+        "predicted": [
+          13,
+          60
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 2,
+        "fn": 0,
+        "precision": 0.5,
+        "recall": 1.0,
+        "f1": 0.6666666666666666,
+        "id": "u01",
+        "style": "unpunctuated",
+        "gold": [
+          52,
+          84
+        ],
+        "predicted": [
+          50,
+          52,
+          84,
+          94
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.6666666666666666,
+        "recall": 0.6666666666666666,
+        "f1": 0.6666666666666666,
+        "id": "u02",
+        "style": "unpunctuated",
+        "gold": [
+          29,
+          56,
+          83
+        ],
+        "predicted": [
+          29,
+          76,
+          83
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u03",
+        "style": "unpunctuated",
+        "gold": [
+          27
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "u04",
+        "style": "unpunctuated",
+        "gold": [
+          34,
+          69
+        ],
+        "predicted": [
+          34,
+          69,
+          81
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u05",
+        "style": "unpunctuated",
+        "gold": [
+          34,
+          66
+        ],
+        "predicted": [
+          66
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u06",
+        "style": "unpunctuated",
+        "gold": [
+          43,
+          64
+        ],
+        "predicted": [
+          43
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.6666666666666666,
+        "recall": 0.6666666666666666,
+        "f1": 0.6666666666666666,
+        "id": "u07",
+        "style": "unpunctuated",
+        "gold": [
+          55,
+          80,
+          95
+        ],
+        "predicted": [
+          55,
+          72,
+          80
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u08",
+        "style": "unpunctuated",
+        "gold": [
+          46
+        ],
+        "predicted": [
+          25
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 2,
+        "fn": 0,
+        "precision": 0.3333333333333333,
+        "recall": 1.0,
+        "f1": 0.5,
+        "id": "u09",
+        "style": "unpunctuated",
+        "gold": [
+          27
+        ],
+        "predicted": [
+          15,
+          17,
+          27
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.5,
+        "recall": 0.5,
+        "f1": 0.5,
+        "id": "u10",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          63
+        ],
+        "predicted": [
+          22,
+          63
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u11",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          56
+        ],
+        "predicted": [
+          26
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u12",
+        "style": "unpunctuated",
+        "gold": [
+          27,
+          56
+        ],
+        "predicted": [
+          27
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "u13",
+        "style": "unpunctuated",
+        "gold": [
+          28,
+          54
+        ],
+        "predicted": [
+          28,
+          31,
+          54
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u14",
+        "style": "unpunctuated",
+        "gold": [
+          14,
+          37
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u15",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          42
+        ],
+        "predicted": [
+          42
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u16",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          53
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u17",
+        "style": "unpunctuated",
+        "gold": [
+          33,
+          57
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u18",
+        "style": "unpunctuated",
+        "gold": [
+          31,
+          53
+        ],
+        "predicted": [
+          53
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u19",
+        "style": "unpunctuated",
+        "gold": [
+          15,
+          50
+        ],
+        "predicted": [
+          50
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u20",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          57
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p31",
+        "style": "punctuated",
+        "gold": [
+          37,
+          73
+        ],
+        "predicted": [
+          37,
+          73
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p32",
+        "style": "punctuated",
+        "gold": [
+          39,
+          80
+        ],
+        "predicted": [
+          39,
+          80
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p33",
+        "style": "punctuated",
+        "gold": [
+          23,
+          40
+        ],
+        "predicted": [
+          23,
+          40
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p34",
+        "style": "punctuated",
+        "gold": [
+          40,
+          60
+        ],
+        "predicted": [
+          40,
+          60
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p35",
+        "style": "punctuated",
+        "gold": [
+          26,
+          47
+        ],
+        "predicted": [
+          26,
+          47
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p36",
+        "style": "punctuated",
+        "gold": [
+          44,
+          66
+        ],
+        "predicted": [
+          44,
+          66
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p37",
+        "style": "punctuated",
+        "gold": [
+          34,
+          66
+        ],
+        "predicted": [
+          34,
+          66
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p38",
+        "style": "punctuated",
+        "gold": [
+          42,
+          68
+        ],
+        "predicted": [
+          42,
+          68
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p39",
+        "style": "punctuated",
+        "gold": [
+          25,
+          57
+        ],
+        "predicted": [
+          25,
+          57
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p40",
+        "style": "punctuated",
+        "gold": [
+          35,
+          66
+        ],
+        "predicted": [
+          35,
+          66
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p41",
+        "style": "punctuated",
+        "gold": [
+          50,
+          83
+        ],
+        "predicted": [
+          50,
+          83
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p42",
+        "style": "punctuated",
+        "gold": [
+          29,
+          62
+        ],
+        "predicted": [
+          29,
+          62
+        ]
+      },
+      {
+        "tp": 3,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p43",
+        "style": "punctuated",
+        "gold": [
+          35,
+          61,
+          82
+        ],
+        "predicted": [
+          35,
+          61,
+          82
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p44",
+        "style": "punctuated",
+        "gold": [
+          29,
+          55
+        ],
+        "predicted": [
+          29,
+          55
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p45",
+        "style": "punctuated",
+        "gold": [
+          31,
+          62
+        ],
+        "predicted": [
+          31,
+          62
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p46",
+        "style": "punctuated",
+        "gold": [
+          4,
+          28
+        ],
+        "predicted": [
+          4,
+          28
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p47",
+        "style": "punctuated",
+        "gold": [
+          39,
+          63
+        ],
+        "predicted": [
+          39,
+          63
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p48",
+        "style": "punctuated",
+        "gold": [
+          30,
+          52
+        ],
+        "predicted": [
+          30,
+          52
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p49",
+        "style": "punctuated",
+        "gold": [
+          21,
+          41
+        ],
+        "predicted": [
+          21,
+          41
+        ]
+      },
+      {
+        "tp": 3,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p50",
+        "style": "punctuated",
+        "gold": [
+          21,
+          40,
+          63
+        ],
+        "predicted": [
+          21,
+          40,
+          63
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p51",
+        "style": "punctuated",
+        "gold": [
+          23,
+          44
+        ],
+        "predicted": [
+          23,
+          44
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p52",
+        "style": "punctuated",
+        "gold": [
+          32,
+          51
+        ],
+        "predicted": [
+          32,
+          51
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p53",
+        "style": "punctuated",
+        "gold": [
+          29,
+          52
+        ],
+        "predicted": [
+          29,
+          52
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p54",
+        "style": "punctuated",
+        "gold": [
+          16,
+          38
+        ],
+        "predicted": [
+          16,
+          38
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p55",
+        "style": "punctuated",
+        "gold": [
+          32,
+          68
+        ],
+        "predicted": [
+          32,
+          68
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 2,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u21",
+        "style": "unpunctuated",
+        "gold": [
+          23,
+          52,
+          74
+        ],
+        "predicted": [
+          3,
+          32
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "u22",
+        "style": "unpunctuated",
+        "gold": [
+          27,
+          45
+        ],
+        "predicted": [
+          27,
+          45
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.5,
+        "recall": 0.5,
+        "f1": 0.5,
+        "id": "u23",
+        "style": "unpunctuated",
+        "gold": [
+          17,
+          41
+        ],
+        "predicted": [
+          17,
+          28
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 2,
+        "precision": 1.0,
+        "recall": 0.3333333333333333,
+        "f1": 0.5,
+        "id": "u24",
+        "style": "unpunctuated",
+        "gold": [
+          15,
+          31,
+          54
+        ],
+        "predicted": [
+          54
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.5,
+        "recall": 0.5,
+        "f1": 0.5,
+        "id": "u25",
+        "style": "unpunctuated",
+        "gold": [
+          17,
+          38
+        ],
+        "predicted": [
+          38,
+          58
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 2,
+        "precision": 0.5,
+        "recall": 0.3333333333333333,
+        "f1": 0.4,
+        "id": "u26",
+        "style": "unpunctuated",
+        "gold": [
+          21,
+          37,
+          53
+        ],
+        "predicted": [
+          45,
+          53
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 2,
+        "precision": 1.0,
+        "recall": 0.3333333333333333,
+        "f1": 0.5,
+        "id": "u27",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          48,
+          74
+        ],
+        "predicted": [
+          48
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u28",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          45
+        ],
+        "predicted": [
+          45
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u29",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          49,
+          68
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "u30",
+        "style": "unpunctuated",
+        "gold": [
+          19,
+          36
+        ],
+        "predicted": [
+          19,
+          36,
+          56
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u31",
+        "style": "unpunctuated",
+        "gold": [
+          10,
+          24,
+          42
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u32",
+        "style": "unpunctuated",
+        "gold": [
+          7,
+          29
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u33",
+        "style": "unpunctuated",
+        "gold": [
+          3,
+          16
+        ],
+        "predicted": [
+          16
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u34",
+        "style": "unpunctuated",
+        "gold": [
+          21,
+          41
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.6666666666666666,
+        "recall": 0.6666666666666666,
+        "f1": 0.6666666666666666,
+        "id": "u35",
+        "style": "unpunctuated",
+        "gold": [
+          14,
+          34,
+          55
+        ],
+        "predicted": [
+          25,
+          34,
+          55
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u36",
+        "style": "unpunctuated",
+        "gold": [
+          12,
+          26
+        ],
+        "predicted": [
+          12
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u37",
+        "style": "unpunctuated",
+        "gold": [
+          13,
+          29,
+          42
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.6666666666666666,
+        "f1": 0.8,
+        "id": "u38",
+        "style": "unpunctuated",
+        "gold": [
+          20,
+          36,
+          58
+        ],
+        "predicted": [
+          20,
+          36
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u39",
+        "style": "unpunctuated",
+        "gold": [
+          9,
+          19,
+          41
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u40",
+        "style": "unpunctuated",
+        "gold": [
+          21,
+          43
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "u41",
+        "style": "unpunctuated",
+        "gold": [
+          22,
+          42
+        ],
+        "predicted": [
+          22,
+          42
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u42",
+        "style": "unpunctuated",
+        "gold": [
+          23,
+          39
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u43",
+        "style": "unpunctuated",
+        "gold": [
+          3,
+          15
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u44",
+        "style": "unpunctuated",
+        "gold": [
+          23,
+          39,
+          57
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u45",
+        "style": "unpunctuated",
+        "gold": [
+          15,
+          36
+        ],
+        "predicted": [
+          36
+        ]
+      }
+    ]
+  },
+  "sat_3l_sm": {
+    "summary": {
+      "micro_precision": 0.8676470588235294,
+      "micro_recall": 0.855072463768116,
+      "micro_f1": 0.8613138686131386,
+      "macro_f1": 0.867190476190476,
+      "cases": 100
+    },
+    "by_style": {
+      "punctuated": {
+        "micro_precision": 0.981651376146789,
+        "micro_recall": 1.0,
+        "micro_f1": 0.9907407407407407,
+        "macro_f1": 0.9937662337662337,
+        "cases": 55
+      },
+      "unpunctuated": {
+        "micro_precision": 0.7368421052631579,
+        "micro_recall": 0.7,
+        "micro_f1": 0.717948717948718,
+        "macro_f1": 0.7124867724867727,
+        "cases": 45
+      }
+    },
+    "rows": [
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p01",
+        "style": "punctuated",
+        "gold": [
+          85,
+          118
+        ],
+        "predicted": [
+          85,
+          118
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p02",
+        "style": "punctuated",
+        "gold": [
+          30,
+          87
+        ],
+        "predicted": [
+          30,
+          87
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p03",
+        "style": "punctuated",
+        "gold": [
+          29
+        ],
+        "predicted": [
+          29
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p04",
+        "style": "punctuated",
+        "gold": [
+          33,
+          69
+        ],
+        "predicted": [
+          33,
+          69
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p05",
+        "style": "punctuated",
+        "gold": [
+          35,
+          68
+        ],
+        "predicted": [
+          35,
+          68
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p06",
+        "style": "punctuated",
+        "gold": [
+          41,
+          63
+        ],
+        "predicted": [
+          41,
+          63
+        ]
+      },
+      {
+        "tp": 3,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.75,
+        "recall": 1.0,
+        "f1": 0.8571428571428571,
+        "id": "p07",
+        "style": "punctuated",
+        "gold": [
+          58,
+          84,
+          100
+        ],
+        "predicted": [
+          30,
+          58,
+          84,
+          100
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p08",
+        "style": "punctuated",
+        "gold": [
+          48
+        ],
+        "predicted": [
+          48
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p09",
+        "style": "punctuated",
+        "gold": [
+          29
+        ],
+        "predicted": [
+          29
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p10",
+        "style": "punctuated",
+        "gold": [
+          31,
+          70
+        ],
+        "predicted": [
+          31,
+          70
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p11",
+        "style": "punctuated",
+        "gold": [
+          28,
+          60
+        ],
+        "predicted": [
+          28,
+          60
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p12",
+        "style": "punctuated",
+        "gold": [
+          26,
+          56
+        ],
+        "predicted": [
+          26,
+          56
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p13",
+        "style": "punctuated",
+        "gold": [
+          30
+        ],
+        "predicted": [
+          30
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p14",
+        "style": "punctuated",
+        "gold": [
+          29,
+          56
+        ],
+        "predicted": [
+          29,
+          56
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p15",
+        "style": "punctuated",
+        "gold": [
+          15,
+          39
+        ],
+        "predicted": [
+          15,
+          39
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p16",
+        "style": "punctuated",
+        "gold": [
+          26,
+          44
+        ],
+        "predicted": [
+          26,
+          44
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p17",
+        "style": "punctuated",
+        "gold": [
+          30
+        ],
+        "predicted": [
+          30
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p18",
+        "style": "punctuated",
+        "gold": [
+          26,
+          55
+        ],
+        "predicted": [
+          26,
+          55
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p19",
+        "style": "punctuated",
+        "gold": [
+          53,
+          82
+        ],
+        "predicted": [
+          53,
+          82
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p20",
+        "style": "punctuated",
+        "gold": [
+          35,
+          61
+        ],
+        "predicted": [
+          35,
+          61
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p21",
+        "style": "punctuated",
+        "gold": [
+          32,
+          55
+        ],
+        "predicted": [
+          32,
+          55
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p22",
+        "style": "punctuated",
+        "gold": [
+          28,
+          64
+        ],
+        "predicted": [
+          28,
+          64
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p23",
+        "style": "punctuated",
+        "gold": [
+          12,
+          44
+        ],
+        "predicted": [
+          12,
+          44
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p24",
+        "style": "punctuated",
+        "gold": [
+          19,
+          35
+        ],
+        "predicted": [
+          19,
+          35
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p25",
+        "style": "punctuated",
+        "gold": [
+          16,
+          52
+        ],
+        "predicted": [
+          16,
+          52
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p26",
+        "style": "punctuated",
+        "gold": [
+          26,
+          60
+        ],
+        "predicted": [
+          26,
+          60
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p27",
+        "style": "punctuated",
+        "gold": [
+          54,
+          92
+        ],
+        "predicted": [
+          54,
+          92
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p28",
+        "style": "punctuated",
+        "gold": [
+          31,
+          48
+        ],
+        "predicted": [
+          31,
+          48
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p29",
+        "style": "punctuated",
+        "gold": [
+          17,
+          40
+        ],
+        "predicted": [
+          17,
+          40
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p30",
+        "style": "punctuated",
+        "gold": [
+          60
+        ],
+        "predicted": [
+          60
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 2,
+        "fn": 0,
+        "precision": 0.5,
+        "recall": 1.0,
+        "f1": 0.6666666666666666,
+        "id": "u01",
+        "style": "unpunctuated",
+        "gold": [
+          52,
+          84
+        ],
+        "predicted": [
+          50,
+          52,
+          69,
+          84
+        ]
+      },
+      {
+        "tp": 3,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.75,
+        "recall": 1.0,
+        "f1": 0.8571428571428571,
+        "id": "u02",
+        "style": "unpunctuated",
+        "gold": [
+          29,
+          56,
+          83
+        ],
+        "predicted": [
+          29,
+          56,
+          61,
+          83
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "u03",
+        "style": "unpunctuated",
+        "gold": [
+          27
+        ],
+        "predicted": [
+          27
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "u04",
+        "style": "unpunctuated",
+        "gold": [
+          34,
+          69
+        ],
+        "predicted": [
+          34,
+          69,
+          81
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "u05",
+        "style": "unpunctuated",
+        "gold": [
+          34,
+          66
+        ],
+        "predicted": [
+          34,
+          66
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "u06",
+        "style": "unpunctuated",
+        "gold": [
+          43,
+          64
+        ],
+        "predicted": [
+          43,
+          64
+        ]
+      },
+      {
+        "tp": 3,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.75,
+        "recall": 1.0,
+        "f1": 0.8571428571428571,
+        "id": "u07",
+        "style": "unpunctuated",
+        "gold": [
+          55,
+          80,
+          95
+        ],
+        "predicted": [
+          55,
+          64,
+          80,
+          95
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.5,
+        "recall": 1.0,
+        "f1": 0.6666666666666666,
+        "id": "u08",
+        "style": "unpunctuated",
+        "gold": [
+          46
+        ],
+        "predicted": [
+          25,
+          46
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 3,
+        "fn": 0,
+        "precision": 0.25,
+        "recall": 1.0,
+        "f1": 0.4,
+        "id": "u09",
+        "style": "unpunctuated",
+        "gold": [
+          27
+        ],
+        "predicted": [
+          15,
+          17,
+          27,
+          46
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "u10",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          63
+        ],
+        "predicted": [
+          22,
+          25,
+          63
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "u11",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          56
+        ],
+        "predicted": [
+          26,
+          56
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "u12",
+        "style": "unpunctuated",
+        "gold": [
+          27,
+          56
+        ],
+        "predicted": [
+          27,
+          56
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "u13",
+        "style": "unpunctuated",
+        "gold": [
+          28,
+          54
+        ],
+        "predicted": [
+          28,
+          31,
+          54
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u14",
+        "style": "unpunctuated",
+        "gold": [
+          14,
+          37
+        ],
+        "predicted": [
+          37
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "u15",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          42
+        ],
+        "predicted": [
+          25,
+          42
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 2,
+        "fn": 1,
+        "precision": 0.3333333333333333,
+        "recall": 0.5,
+        "f1": 0.4,
+        "id": "u16",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          53
+        ],
+        "predicted": [
+          33,
+          53,
+          61
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "u17",
+        "style": "unpunctuated",
+        "gold": [
+          33,
+          57
+        ],
+        "predicted": [
+          33,
+          57
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "u18",
+        "style": "unpunctuated",
+        "gold": [
+          31,
+          53
+        ],
+        "predicted": [
+          31,
+          53,
+          64
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u19",
+        "style": "unpunctuated",
+        "gold": [
+          15,
+          50
+        ],
+        "predicted": [
+          50
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "u20",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          57
+        ],
+        "predicted": [
+          25,
+          57
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p31",
+        "style": "punctuated",
+        "gold": [
+          37,
+          73
+        ],
+        "predicted": [
+          37,
+          73
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p32",
+        "style": "punctuated",
+        "gold": [
+          39,
+          80
+        ],
+        "predicted": [
+          39,
+          80
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p33",
+        "style": "punctuated",
+        "gold": [
+          23,
+          40
+        ],
+        "predicted": [
+          23,
+          40
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p34",
+        "style": "punctuated",
+        "gold": [
+          40,
+          60
+        ],
+        "predicted": [
+          40,
+          60
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p35",
+        "style": "punctuated",
+        "gold": [
+          26,
+          47
+        ],
+        "predicted": [
+          26,
+          47
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p36",
+        "style": "punctuated",
+        "gold": [
+          44,
+          66
+        ],
+        "predicted": [
+          44,
+          66
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p37",
+        "style": "punctuated",
+        "gold": [
+          34,
+          66
+        ],
+        "predicted": [
+          34,
+          66
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p38",
+        "style": "punctuated",
+        "gold": [
+          42,
+          68
+        ],
+        "predicted": [
+          42,
+          61,
+          68
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p39",
+        "style": "punctuated",
+        "gold": [
+          25,
+          57
+        ],
+        "predicted": [
+          25,
+          57
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p40",
+        "style": "punctuated",
+        "gold": [
+          35,
+          66
+        ],
+        "predicted": [
+          35,
+          66
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p41",
+        "style": "punctuated",
+        "gold": [
+          50,
+          83
+        ],
+        "predicted": [
+          50,
+          83
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p42",
+        "style": "punctuated",
+        "gold": [
+          29,
+          62
+        ],
+        "predicted": [
+          29,
+          62
+        ]
+      },
+      {
+        "tp": 3,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p43",
+        "style": "punctuated",
+        "gold": [
+          35,
+          61,
+          82
+        ],
+        "predicted": [
+          35,
+          61,
+          82
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p44",
+        "style": "punctuated",
+        "gold": [
+          29,
+          55
+        ],
+        "predicted": [
+          29,
+          55
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p45",
+        "style": "punctuated",
+        "gold": [
+          31,
+          62
+        ],
+        "predicted": [
+          31,
+          62
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p46",
+        "style": "punctuated",
+        "gold": [
+          4,
+          28
+        ],
+        "predicted": [
+          4,
+          28
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p47",
+        "style": "punctuated",
+        "gold": [
+          39,
+          63
+        ],
+        "predicted": [
+          39,
+          63
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p48",
+        "style": "punctuated",
+        "gold": [
+          30,
+          52
+        ],
+        "predicted": [
+          30,
+          52
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p49",
+        "style": "punctuated",
+        "gold": [
+          21,
+          41
+        ],
+        "predicted": [
+          21,
+          41
+        ]
+      },
+      {
+        "tp": 3,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p50",
+        "style": "punctuated",
+        "gold": [
+          21,
+          40,
+          63
+        ],
+        "predicted": [
+          21,
+          40,
+          63
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p51",
+        "style": "punctuated",
+        "gold": [
+          23,
+          44
+        ],
+        "predicted": [
+          23,
+          44
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p52",
+        "style": "punctuated",
+        "gold": [
+          32,
+          51
+        ],
+        "predicted": [
+          32,
+          51
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p53",
+        "style": "punctuated",
+        "gold": [
+          29,
+          52
+        ],
+        "predicted": [
+          29,
+          52
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p54",
+        "style": "punctuated",
+        "gold": [
+          16,
+          38
+        ],
+        "predicted": [
+          16,
+          38
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p55",
+        "style": "punctuated",
+        "gold": [
+          32,
+          68
+        ],
+        "predicted": [
+          32,
+          68
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 2,
+        "fn": 1,
+        "precision": 0.5,
+        "recall": 0.6666666666666666,
+        "f1": 0.5714285714285715,
+        "id": "u21",
+        "style": "unpunctuated",
+        "gold": [
+          23,
+          52,
+          74
+        ],
+        "predicted": [
+          3,
+          23,
+          32,
+          52
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "u22",
+        "style": "unpunctuated",
+        "gold": [
+          27,
+          45
+        ],
+        "predicted": [
+          27,
+          45
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u23",
+        "style": "unpunctuated",
+        "gold": [
+          17,
+          41
+        ],
+        "predicted": [
+          17
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 2,
+        "precision": 0.5,
+        "recall": 0.3333333333333333,
+        "f1": 0.4,
+        "id": "u24",
+        "style": "unpunctuated",
+        "gold": [
+          15,
+          31,
+          54
+        ],
+        "predicted": [
+          18,
+          54
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u25",
+        "style": "unpunctuated",
+        "gold": [
+          17,
+          38
+        ],
+        "predicted": [
+          38
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 2,
+        "fn": 2,
+        "precision": 0.3333333333333333,
+        "recall": 0.3333333333333333,
+        "f1": 0.3333333333333333,
+        "id": "u26",
+        "style": "unpunctuated",
+        "gold": [
+          21,
+          37,
+          53
+        ],
+        "predicted": [
+          29,
+          45,
+          53
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.6666666666666666,
+        "f1": 0.8,
+        "id": "u27",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          48,
+          74
+        ],
+        "predicted": [
+          26,
+          48
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "u28",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          45
+        ],
+        "predicted": [
+          26,
+          45
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u29",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          49,
+          68
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "u30",
+        "style": "unpunctuated",
+        "gold": [
+          19,
+          36
+        ],
+        "predicted": [
+          19,
+          36,
+          42
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 2,
+        "fn": 1,
+        "precision": 0.5,
+        "recall": 0.6666666666666666,
+        "f1": 0.5714285714285715,
+        "id": "u31",
+        "style": "unpunctuated",
+        "gold": [
+          10,
+          24,
+          42
+        ],
+        "predicted": [
+          18,
+          24,
+          35,
+          42
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u32",
+        "style": "unpunctuated",
+        "gold": [
+          7,
+          29
+        ],
+        "predicted": [
+          29
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u33",
+        "style": "unpunctuated",
+        "gold": [
+          3,
+          16
+        ],
+        "predicted": [
+          16
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u34",
+        "style": "unpunctuated",
+        "gold": [
+          21,
+          41
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 2,
+        "fn": 1,
+        "precision": 0.5,
+        "recall": 0.6666666666666666,
+        "f1": 0.5714285714285715,
+        "id": "u35",
+        "style": "unpunctuated",
+        "gold": [
+          14,
+          34,
+          55
+        ],
+        "predicted": [
+          14,
+          25,
+          34,
+          65
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "u36",
+        "style": "unpunctuated",
+        "gold": [
+          12,
+          26
+        ],
+        "predicted": [
+          12,
+          26
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u37",
+        "style": "unpunctuated",
+        "gold": [
+          13,
+          29,
+          42
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.6666666666666666,
+        "f1": 0.8,
+        "id": "u38",
+        "style": "unpunctuated",
+        "gold": [
+          20,
+          36,
+          58
+        ],
+        "predicted": [
+          20,
+          36
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 2,
+        "precision": 1.0,
+        "recall": 0.3333333333333333,
+        "f1": 0.5,
+        "id": "u39",
+        "style": "unpunctuated",
+        "gold": [
+          9,
+          19,
+          41
+        ],
+        "predicted": [
+          9
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "u40",
+        "style": "unpunctuated",
+        "gold": [
+          21,
+          43
+        ],
+        "predicted": [
+          21,
+          43
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "u41",
+        "style": "unpunctuated",
+        "gold": [
+          22,
+          42
+        ],
+        "predicted": [
+          22,
+          42
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "id": "u42",
+        "style": "unpunctuated",
+        "gold": [
+          23,
+          39
+        ],
+        "predicted": [
+          39
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "u43",
+        "style": "unpunctuated",
+        "gold": [
+          3,
+          15
+        ],
+        "predicted": [
+          3,
+          15
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 0,
+        "fn": 2,
+        "precision": 1.0,
+        "recall": 0.3333333333333333,
+        "f1": 0.5,
+        "id": "u44",
+        "style": "unpunctuated",
+        "gold": [
+          23,
+          39,
+          57
+        ],
+        "predicted": [
+          39
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.5,
+        "recall": 0.5,
+        "f1": 0.5,
+        "id": "u45",
+        "style": "unpunctuated",
+        "gold": [
+          15,
+          36
+        ],
+        "predicted": [
+          26,
+          36
+        ]
+      }
+    ]
+  },
+  "e5_boundary_loo": {
+    "summary": {
+      "micro_precision": 0.6262626262626263,
+      "micro_recall": 0.2995169082125604,
+      "micro_f1": 0.40522875816993464,
+      "macro_f1": 0.2607142857142858,
+      "cases": 100
+    },
+    "by_style": {
+      "punctuated": {
+        "micro_precision": 0.6262626262626263,
+        "micro_recall": 0.5794392523364486,
+        "micro_f1": 0.6019417475728156,
+        "macro_f1": 0.4740259740259742,
+        "cases": 55
+      },
+      "unpunctuated": {
+        "micro_precision": 0.0,
+        "micro_recall": 0.0,
+        "micro_f1": 0.0,
+        "macro_f1": 0.0,
+        "cases": 45
+      }
+    },
+    "rows": [
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p01",
+        "style": "punctuated",
+        "gold": [
+          85,
+          118
+        ],
+        "predicted": [
+          85,
+          118,
+          155
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p02",
+        "style": "punctuated",
+        "gold": [
+          30,
+          87
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.5,
+        "recall": 1.0,
+        "f1": 0.6666666666666666,
+        "id": "p03",
+        "style": "punctuated",
+        "gold": [
+          29
+        ],
+        "predicted": [
+          29,
+          61
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p04",
+        "style": "punctuated",
+        "gold": [
+          33,
+          69
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p05",
+        "style": "punctuated",
+        "gold": [
+          35,
+          68
+        ],
+        "predicted": [
+          35,
+          68,
+          110
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 2,
+        "fn": 0,
+        "precision": 0.5,
+        "recall": 1.0,
+        "f1": 0.6666666666666666,
+        "id": "p06",
+        "style": "punctuated",
+        "gold": [
+          41,
+          63
+        ],
+        "predicted": [
+          3,
+          41,
+          63,
+          88
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 2,
+        "fn": 1,
+        "precision": 0.5,
+        "recall": 0.6666666666666666,
+        "f1": 0.5714285714285715,
+        "id": "p07",
+        "style": "punctuated",
+        "gold": [
+          58,
+          84,
+          100
+        ],
+        "predicted": [
+          30,
+          58,
+          84,
+          125
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.5,
+        "recall": 1.0,
+        "f1": 0.6666666666666666,
+        "id": "p08",
+        "style": "punctuated",
+        "gold": [
+          48
+        ],
+        "predicted": [
+          48,
+          87
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p09",
+        "style": "punctuated",
+        "gold": [
+          29
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p10",
+        "style": "punctuated",
+        "gold": [
+          31,
+          70
+        ],
+        "predicted": [
+          31,
+          70,
+          91
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p11",
+        "style": "punctuated",
+        "gold": [
+          28,
+          60
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p12",
+        "style": "punctuated",
+        "gold": [
+          26,
+          56
+        ],
+        "predicted": [
+          26,
+          56,
+          90
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p13",
+        "style": "punctuated",
+        "gold": [
+          30
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p14",
+        "style": "punctuated",
+        "gold": [
+          29,
+          56
+        ],
+        "predicted": [
+          29,
+          56,
+          76
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p15",
+        "style": "punctuated",
+        "gold": [
+          15,
+          39
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p16",
+        "style": "punctuated",
+        "gold": [
+          26,
+          44
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p17",
+        "style": "punctuated",
+        "gold": [
+          30
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p18",
+        "style": "punctuated",
+        "gold": [
+          26,
+          55
+        ],
+        "predicted": [
+          26,
+          55,
+          77
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p19",
+        "style": "punctuated",
+        "gold": [
+          53,
+          82
+        ],
+        "predicted": [
+          53,
+          82
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 2,
+        "fn": 0,
+        "precision": 0.5,
+        "recall": 1.0,
+        "f1": 0.6666666666666666,
+        "id": "p20",
+        "style": "punctuated",
+        "gold": [
+          35,
+          61
+        ],
+        "predicted": [
+          9,
+          35,
+          61,
+          81
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p21",
+        "style": "punctuated",
+        "gold": [
+          32,
+          55
+        ],
+        "predicted": [
+          32,
+          55,
+          81
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p22",
+        "style": "punctuated",
+        "gold": [
+          28,
+          64
+        ],
+        "predicted": [
+          28,
+          64,
+          85
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p23",
+        "style": "punctuated",
+        "gold": [
+          12,
+          44
+        ],
+        "predicted": [
+          12,
+          44,
+          68
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 3,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p24",
+        "style": "punctuated",
+        "gold": [
+          19,
+          35
+        ],
+        "predicted": [
+          6,
+          26,
+          64
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p25",
+        "style": "punctuated",
+        "gold": [
+          16,
+          52
+        ],
+        "predicted": [
+          16,
+          52,
+          74
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p26",
+        "style": "punctuated",
+        "gold": [
+          26,
+          60
+        ],
+        "predicted": [
+          26,
+          60,
+          94
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p27",
+        "style": "punctuated",
+        "gold": [
+          54,
+          92
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.5,
+        "recall": 0.5,
+        "f1": 0.5,
+        "id": "p28",
+        "style": "punctuated",
+        "gold": [
+          31,
+          48
+        ],
+        "predicted": [
+          31,
+          71
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p29",
+        "style": "punctuated",
+        "gold": [
+          17,
+          40
+        ],
+        "predicted": [
+          17,
+          40,
+          62
+        ]
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.5,
+        "recall": 1.0,
+        "f1": 0.6666666666666666,
+        "id": "p30",
+        "style": "punctuated",
+        "gold": [
+          60
+        ],
+        "predicted": [
+          60,
+          122
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u01",
+        "style": "unpunctuated",
+        "gold": [
+          52,
+          84
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u02",
+        "style": "unpunctuated",
+        "gold": [
+          29,
+          56,
+          83
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u03",
+        "style": "unpunctuated",
+        "gold": [
+          27
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u04",
+        "style": "unpunctuated",
+        "gold": [
+          34,
+          69
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u05",
+        "style": "unpunctuated",
+        "gold": [
+          34,
+          66
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u06",
+        "style": "unpunctuated",
+        "gold": [
+          43,
+          64
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u07",
+        "style": "unpunctuated",
+        "gold": [
+          55,
+          80,
+          95
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u08",
+        "style": "unpunctuated",
+        "gold": [
+          46
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u09",
+        "style": "unpunctuated",
+        "gold": [
+          27
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u10",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          63
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u11",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          56
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u12",
+        "style": "unpunctuated",
+        "gold": [
+          27,
+          56
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u13",
+        "style": "unpunctuated",
+        "gold": [
+          28,
+          54
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u14",
+        "style": "unpunctuated",
+        "gold": [
+          14,
+          37
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u15",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          42
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u16",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          53
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u17",
+        "style": "unpunctuated",
+        "gold": [
+          33,
+          57
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u18",
+        "style": "unpunctuated",
+        "gold": [
+          31,
+          53
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u19",
+        "style": "unpunctuated",
+        "gold": [
+          15,
+          50
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u20",
+        "style": "unpunctuated",
+        "gold": [
+          25,
+          57
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p31",
+        "style": "punctuated",
+        "gold": [
+          37,
+          73
+        ],
+        "predicted": [
+          37,
+          73,
+          112
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p32",
+        "style": "punctuated",
+        "gold": [
+          39,
+          80
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.5,
+        "recall": 0.5,
+        "f1": 0.5,
+        "id": "p33",
+        "style": "punctuated",
+        "gold": [
+          23,
+          40
+        ],
+        "predicted": [
+          23,
+          69
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p34",
+        "style": "punctuated",
+        "gold": [
+          40,
+          60
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p35",
+        "style": "punctuated",
+        "gold": [
+          26,
+          47
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 1,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.5,
+        "recall": 0.5,
+        "f1": 0.5,
+        "id": "p36",
+        "style": "punctuated",
+        "gold": [
+          44,
+          66
+        ],
+        "predicted": [
+          28,
+          66
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 2,
+        "fn": 0,
+        "precision": 0.5,
+        "recall": 1.0,
+        "f1": 0.6666666666666666,
+        "id": "p37",
+        "style": "punctuated",
+        "gold": [
+          34,
+          66
+        ],
+        "predicted": [
+          14,
+          34,
+          66,
+          90
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p38",
+        "style": "punctuated",
+        "gold": [
+          42,
+          68
+        ],
+        "predicted": [
+          21,
+          42,
+          68
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p39",
+        "style": "punctuated",
+        "gold": [
+          25,
+          57
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p40",
+        "style": "punctuated",
+        "gold": [
+          35,
+          66
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p41",
+        "style": "punctuated",
+        "gold": [
+          50,
+          83
+        ],
+        "predicted": [
+          50,
+          83
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p42",
+        "style": "punctuated",
+        "gold": [
+          29,
+          62
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p43",
+        "style": "punctuated",
+        "gold": [
+          35,
+          61,
+          82
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p44",
+        "style": "punctuated",
+        "gold": [
+          29,
+          55
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p45",
+        "style": "punctuated",
+        "gold": [
+          31,
+          62
+        ],
+        "predicted": [
+          31,
+          62,
+          86
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p46",
+        "style": "punctuated",
+        "gold": [
+          4,
+          28
+        ],
+        "predicted": [
+          4,
+          28,
+          52
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p47",
+        "style": "punctuated",
+        "gold": [
+          39,
+          63
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p48",
+        "style": "punctuated",
+        "gold": [
+          30,
+          52
+        ],
+        "predicted": [
+          30,
+          52,
+          74
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p49",
+        "style": "punctuated",
+        "gold": [
+          21,
+          41
+        ],
+        "predicted": [
+          21,
+          41,
+          64
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p50",
+        "style": "punctuated",
+        "gold": [
+          21,
+          40,
+          63
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p51",
+        "style": "punctuated",
+        "gold": [
+          23,
+          44
+        ],
+        "predicted": [
+          23,
+          44
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "p52",
+        "style": "punctuated",
+        "gold": [
+          32,
+          51
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "id": "p53",
+        "style": "punctuated",
+        "gold": [
+          29,
+          52
+        ],
+        "predicted": [
+          29,
+          52
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p54",
+        "style": "punctuated",
+        "gold": [
+          16,
+          38
+        ],
+        "predicted": [
+          16,
+          38,
+          67
+        ]
+      },
+      {
+        "tp": 2,
+        "fp": 1,
+        "fn": 0,
+        "precision": 0.6666666666666666,
+        "recall": 1.0,
+        "f1": 0.8,
+        "id": "p55",
+        "style": "punctuated",
+        "gold": [
+          32,
+          68
+        ],
+        "predicted": [
+          32,
+          68,
+          88
+        ]
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u21",
+        "style": "unpunctuated",
+        "gold": [
+          23,
+          52,
+          74
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u22",
+        "style": "unpunctuated",
+        "gold": [
+          27,
+          45
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u23",
+        "style": "unpunctuated",
+        "gold": [
+          17,
+          41
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u24",
+        "style": "unpunctuated",
+        "gold": [
+          15,
+          31,
+          54
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u25",
+        "style": "unpunctuated",
+        "gold": [
+          17,
+          38
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u26",
+        "style": "unpunctuated",
+        "gold": [
+          21,
+          37,
+          53
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u27",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          48,
+          74
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u28",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          45
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u29",
+        "style": "unpunctuated",
+        "gold": [
+          26,
+          49,
+          68
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u30",
+        "style": "unpunctuated",
+        "gold": [
+          19,
+          36
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u31",
+        "style": "unpunctuated",
+        "gold": [
+          10,
+          24,
+          42
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u32",
+        "style": "unpunctuated",
+        "gold": [
+          7,
+          29
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u33",
+        "style": "unpunctuated",
+        "gold": [
+          3,
+          16
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u34",
+        "style": "unpunctuated",
+        "gold": [
+          21,
+          41
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u35",
+        "style": "unpunctuated",
+        "gold": [
+          14,
+          34,
+          55
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u36",
+        "style": "unpunctuated",
+        "gold": [
+          12,
+          26
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u37",
+        "style": "unpunctuated",
+        "gold": [
+          13,
+          29,
+          42
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u38",
+        "style": "unpunctuated",
+        "gold": [
+          20,
+          36,
+          58
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u39",
+        "style": "unpunctuated",
+        "gold": [
+          9,
+          19,
+          41
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u40",
+        "style": "unpunctuated",
+        "gold": [
+          21,
+          43
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u41",
+        "style": "unpunctuated",
+        "gold": [
+          22,
+          42
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u42",
+        "style": "unpunctuated",
+        "gold": [
+          23,
+          39
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u43",
+        "style": "unpunctuated",
+        "gold": [
+          3,
+          15
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u44",
+        "style": "unpunctuated",
+        "gold": [
+          23,
+          39,
+          57
+        ],
+        "predicted": []
+      },
+      {
+        "tp": 0,
+        "fp": 0,
+        "fn": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "id": "u45",
+        "style": "unpunctuated",
+        "gold": [
+          15,
+          36
+        ],
+        "predicted": []
+      }
+    ],
+    "protocol": "leave-one-out, threshold=0.5, tol=2",
+    "caveat": "corpus anotado de forma preliminar; números orientam escolha, não prova de precisão"
+  }
+}

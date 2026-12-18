@@ -1,0 +1,576 @@
+{
+  "annotation": "preliminar: fronteiras marcadas com ‖ por autoria interna, sem revisão humana ainda",
+  "tolerance_chars": 2,
+  "cases": [
+    {
+      "id": "p01",
+      "text_marked": "Estávamos conversando sobre aquele prato de comida X, a receita e o tempo de preparo.‖Eu fiz um desses uns dias atrás.‖Ficou bom, mas eu mudaria o tempero.",
+      "note": "dêitico dependente do contexto anterior"
+    },
+    {
+      "id": "p02",
+      "text_marked": "O servidor roda na porta 2002.‖Ontem mudou a configuração e hoje o health check falhou.‖Você pode verificar o log?",
+      "note": "turno técnico com número"
+    },
+    {
+      "id": "p03",
+      "text_marked": "Comprei café, açúcar e leite.‖Depois volto com a nota fiscal.",
+      "note": "listas com vírgula não são fronteira"
+    },
+    {
+      "id": "p04",
+      "text_marked": "Ele disse: 'não quero mais isso'.‖Eu respondi que respeito a decisão.‖Ainda assim, acho que vale conversar.",
+      "note": "aspas e dois-pontos"
+    },
+    {
+      "id": "p05",
+      "text_marked": "A versão 3.14.2 foi publicada hoje.‖O changelog está no repositório.‖Preciso testar em staging antes de subir.",
+      "note": "decimal/versão com pontos"
+    },
+    {
+      "id": "p06",
+      "text_marked": "Dr. Silva pediu para revisar o documento.‖Enviei ontem à noite.‖Ainda não tive resposta.",
+      "note": "abreviação com ponto"
+    },
+    {
+      "id": "p07",
+      "text_marked": "Tem três coisas para resolver: a porta, o token e o cache.‖Primeiro eu olho o token.‖Depois o cache.‖A porta fica por último.",
+      "note": "enumeração com dois-pontos e frases curtas"
+    },
+    {
+      "id": "p08",
+      "text_marked": "A taxa de juros está alta, então adiei a compra.‖Ainda bem, porque o orçamento apertou.",
+      "note": "vírgula com oração explicativa"
+    },
+    {
+      "id": "p09",
+      "text_marked": "Não era o prato X, era outro.‖O que você sugeriu era mais simples.",
+      "note": "correção de referência"
+    },
+    {
+      "id": "p10",
+      "text_marked": "Rodei o comando 'docker ps -a'.‖O container aparece com status exited.‖Vou reiniciar agora.",
+      "note": "comando entre aspas"
+    },
+    {
+      "id": "p11",
+      "text_marked": "Se você puder, revisa o PDF.‖Se não puder, eu reviso amanhã.‖Tudo bem?",
+      "note": "condicionais"
+    },
+    {
+      "id": "p12",
+      "text_marked": "A reunião começa às 14:30.‖O link já está no calendário.‖Não esquece de trazer os números.",
+      "note": "hora com dois-pontos"
+    },
+    {
+      "id": "p13",
+      "text_marked": "Eu já tinha falado isso antes.‖Você não lembra porque estávamos ocupados com a migração.",
+      "note": "Pronome sem antecedente explícito"
+    },
+    {
+      "id": "p14",
+      "text_marked": "O sistema parou de responder.‖Aí eu reiniciei o serviço.‖Agora está estável.",
+      "note": "marcador discursivo no início da frase"
+    },
+    {
+      "id": "p15",
+      "text_marked": "Sobre a viagem:‖vou levar só a mochila.‖O resto fica em casa.",
+      "note": "tópico introdutório com dois-pontos"
+    },
+    {
+      "id": "p16",
+      "text_marked": "Ela perguntou 'você vem?'.‖Eu disse que sim.‖Mas chego atrasado.",
+      "note": "interrogação dentro de aspas não é fronteira"
+    },
+    {
+      "id": "p17",
+      "text_marked": "Aprox. 40 pessoas confirmaram.‖Faltam ainda umas 10 respostas.",
+      "note": "abreviação numérica"
+    },
+    {
+      "id": "p18",
+      "text_marked": "De manhã fiz a entrevista.‖À tarde escrevi o relatório.‖À noite revisei tudo.",
+      "note": "frases coordenadas curtas"
+    },
+    {
+      "id": "p19",
+      "text_marked": "O banco está em 'Modules/session/db/ava_sessions.db'.‖Não edita direto, usa a API.‖Obrigado.",
+      "note": "caminho com extensão .db"
+    },
+    {
+      "id": "p20",
+      "text_marked": "Primeiro: instalar as dependências.‖Segundo: rodar os testes.‖Terceiro: publicar.",
+      "note": "lista com dois-pontos"
+    },
+    {
+      "id": "p21",
+      "text_marked": "Eu fiz um desses uns dias atrás.‖Na verdade foram dois.‖O primeiro não deu certo.",
+      "note": "correção encadeada"
+    },
+    {
+      "id": "p22",
+      "text_marked": "O pedido foi aprovado ontem;‖a entrega está prevista para sexta.‖Aviso quando chegar.",
+      "note": "ponto e vírgula"
+    },
+    {
+      "id": "p23",
+      "text_marked": "Tem certeza?‖Porque eu já deletei o arquivo.‖Se tiver, recrio agora.",
+      "note": "pergunta seguida de justificativa"
+    },
+    {
+      "id": "p24",
+      "text_marked": "Preço: R$ 1.234,56.‖Prazo: 30 dias.‖Condição: pagamento à vista.",
+      "note": "moeda e milhar"
+    },
+    {
+      "id": "p25",
+      "text_marked": "A Janaina ligou.‖Disse que o relatório ficou pronto.‖Pede para você olhar.",
+      "note": "sujeito elidido"
+    },
+    {
+      "id": "p26",
+      "text_marked": "Não usei a memória antiga.‖Usei a nova, que estava no grafo.‖A diferença apareceu na resposta.",
+      "note": "contraste entre memórias"
+    },
+    {
+      "id": "p27",
+      "text_marked": "Quando eu era criança, fazia esse prato com minha mãe.‖A receita mudou um pouco com o tempo.‖Ainda gosto do resultado.",
+      "note": "narrativa com oração temporal"
+    },
+    {
+      "id": "p28",
+      "text_marked": "v2.1.0 quebrou compatibilidade.‖v2.1.1 corrigiu.‖Estamos na v2.2 agora.",
+      "note": "versões com pontos"
+    },
+    {
+      "id": "p29",
+      "text_marked": "Sim, eu concordo.‖Mas discordo do prazo.‖Vamos revisar amanhã.",
+      "note": "concordância e discordância"
+    },
+    {
+      "id": "p30",
+      "text_marked": "O texto dizia 'Eu fiz um desses uns dias atrás' e nada mais.‖Sem o contexto do prato X, não dá para saber o que foi feito.",
+      "note": "trecho citado dentro da própria frase"
+    },
+    {
+      "id": "u01",
+      "style": "unpunctuated",
+      "text_marked": "Estávamos conversando sobre aquele prato de comida X‖eu fiz um desses uns dias atrás‖ficou bom mas eu mudaria o tempero",
+      "note": "versão sem pontuação do caso do usuário"
+    },
+    {
+      "id": "u02",
+      "style": "unpunctuated",
+      "text_marked": "o servidor roda na porta 2002‖ontem mudou a configuração‖hoje o health check falhou‖você pode verificar o log",
+      "note": "transcrição técnica sem pontuação"
+    },
+    {
+      "id": "u03",
+      "style": "unpunctuated",
+      "text_marked": "comprei café açúcar e leite‖depois volto com a nota fiscal",
+      "note": "lista sem vírgulas"
+    },
+    {
+      "id": "u04",
+      "style": "unpunctuated",
+      "text_marked": "ele disse que não queria mais isso‖eu respondi que respeito a decisão‖ainda assim acho que vale conversar",
+      "note": "discurso indireto"
+    },
+    {
+      "id": "u05",
+      "style": "unpunctuated",
+      "text_marked": "a versão 3.14.2 foi publicada hoje‖o changelog está no repositório‖preciso testar em staging antes de subir",
+      "note": "números decimais sem pontuação de frase"
+    },
+    {
+      "id": "u06",
+      "style": "unpunctuated",
+      "text_marked": "doutor Silva pediu para revisar o documento‖enviei ontem à noite‖ainda não tive resposta",
+      "note": "abreviação falada por extenso"
+    },
+    {
+      "id": "u07",
+      "style": "unpunctuated",
+      "text_marked": "tem três coisas para resolver a porta o token e o cache‖primeiro eu olho o token‖depois o cache‖a porta fica por último",
+      "note": "enumeração sem dois-pontos nem vírgulas"
+    },
+    {
+      "id": "u08",
+      "style": "unpunctuated",
+      "text_marked": "a taxa de juros está alta então adiei a compra‖ainda bem porque o orçamento apertou",
+      "note": "marcadores então/porque sem pontuação"
+    },
+    {
+      "id": "u09",
+      "style": "unpunctuated",
+      "text_marked": "não era o prato X era outro‖o que você sugeriu era mais simples",
+      "note": "correção de referência sem vírgula"
+    },
+    {
+      "id": "u10",
+      "style": "unpunctuated",
+      "text_marked": "rodei o comando docker ps‖o container aparece com status exited‖vou reiniciar agora",
+      "note": "fronteira entre comando e prosa"
+    },
+    {
+      "id": "u11",
+      "style": "unpunctuated",
+      "text_marked": "se você puder revisa o PDF‖se não puder eu reviso amanhã‖tudo bem",
+      "note": "condicionais encadeadas"
+    },
+    {
+      "id": "u12",
+      "style": "unpunctuated",
+      "text_marked": "a reunião começa às 14 e 30‖o link já está no calendário‖não esquece de trazer os números",
+      "note": "hora falada sem dois-pontos"
+    },
+    {
+      "id": "u13",
+      "style": "unpunctuated",
+      "text_marked": "o sistema parou de responder‖aí eu reiniciei o serviço‖agora está estável",
+      "note": "marcador discursivo aí"
+    },
+    {
+      "id": "u14",
+      "style": "unpunctuated",
+      "text_marked": "sobre a viagem‖vou levar só a mochila‖o resto fica em casa",
+      "note": "tópico introdutório sem dois-pontos"
+    },
+    {
+      "id": "u15",
+      "style": "unpunctuated",
+      "text_marked": "ela perguntou se você vem‖eu disse que sim‖mas chego atrasado",
+      "note": "interrogação indireta sem ponto"
+    },
+    {
+      "id": "u16",
+      "style": "unpunctuated",
+      "text_marked": "de manhã fiz a entrevista‖à tarde escrevi o relatório‖à noite revisei tudo",
+      "note": "adverbiais temporais"
+    },
+    {
+      "id": "u17",
+      "style": "unpunctuated",
+      "text_marked": "primeiro instalar as dependências‖segundo rodar os testes‖terceiro publicar",
+      "note": "enumeração falada"
+    },
+    {
+      "id": "u18",
+      "style": "unpunctuated",
+      "text_marked": "eu fiz um desses uns dias atrás‖na verdade foram dois‖o primeiro não deu certo",
+      "note": "correção encadeada sem pontuação"
+    },
+    {
+      "id": "u19",
+      "style": "unpunctuated",
+      "text_marked": "a Janaina ligou‖disse que o relatório ficou pronto‖pede para você olhar",
+      "note": "sujeito elidido sem pontuação"
+    },
+    {
+      "id": "u20",
+      "style": "unpunctuated",
+      "text_marked": "não usei a memória antiga‖usei a nova que estava no grafo‖a diferença apareceu na resposta",
+      "note": "contraste entre memórias sem pontuação"
+    },
+    {
+      "id": "p31",
+      "style": "punctuated",
+      "text_marked": "Enviei o e-mail para ana@exemplo.com.‖Ela respondeu em menos de uma hora.‖O link é https://site.exemplo.com/doc.",
+      "note": "e-mail e URL"
+    },
+    {
+      "id": "p32",
+      "style": "punctuated",
+      "text_marked": "O relatório (versão final) está pronto.‖O anterior tinha erro de arredondamento.‖Pode baixar agora.",
+      "note": "parênteses"
+    },
+    {
+      "id": "p33",
+      "style": "punctuated",
+      "text_marked": "A reunião foi às 10:30.‖Durou até 12:45.‖Ainda bem que terminou cedo.",
+      "note": "horas com dois-pontos"
+    },
+    {
+      "id": "p34",
+      "style": "punctuated",
+      "text_marked": "Tem três opções: azul, verde e vermelho.‖Eu escolhi a verde.‖Você prefere qual?",
+      "note": "dois-pontos e lista"
+    },
+    {
+      "id": "p35",
+      "style": "punctuated",
+      "text_marked": "Comprei 1,5 kg de farinha.‖O preço foi R$ 8,90.‖Ainda tenho troco.",
+      "note": "decimal com vírgula e moeda"
+    },
+    {
+      "id": "p36",
+      "style": "punctuated",
+      "text_marked": "O comando falhou com o erro: 'porta em uso'.‖Reiniciei o processo.‖Agora funcionou.",
+      "note": "dois-pontos seguidos de aspas"
+    },
+    {
+      "id": "p37",
+      "style": "punctuated",
+      "text_marked": "Ela perguntou: 'Você vem amanhã?'.‖Eu respondi: 'Sim, chego cedo'.‖Depois mudamos o plano.",
+      "note": "interrogação dentro de aspas com ponto final externo"
+    },
+    {
+      "id": "p38",
+      "style": "punctuated",
+      "text_marked": "O servidor 1 está ok; o servidor 2 falhou.‖Vou investigar o 2 agora.‖O 1 pode seguir.",
+      "note": "ponto e vírgula com números"
+    },
+    {
+      "id": "p39",
+      "style": "punctuated",
+      "text_marked": "Não era para fazer assim.‖Era para esperar a confirmação.‖Agora já fiz.",
+      "note": "correção de ação"
+    },
+    {
+      "id": "p40",
+      "style": "punctuated",
+      "text_marked": "A documentação diz 'use o token X'.‖Mas o código espera o token Y.‖Precisamos alinhar.",
+      "note": "citação entre aspas"
+    },
+    {
+      "id": "p41",
+      "style": "punctuated",
+      "text_marked": "Deixei os arquivos em /tmp/opencode/segbench-deps.‖Não apague, ainda preciso deles.‖Obrigado.",
+      "note": "caminho com pontos e hífens"
+    },
+    {
+      "id": "p42",
+      "style": "punctuated",
+      "text_marked": "A tarefa está em andamento...‖Na verdade, foi concluída ontem.‖O status está desatualizado.",
+      "note": "reticências"
+    },
+    {
+      "id": "p43",
+      "style": "punctuated",
+      "text_marked": "Primeiro, instalei as dependências;‖segundo, rodei os testes;‖terceiro, publiquei.‖Tudo passou.",
+      "note": "enumeração com ponto e vírgula"
+    },
+    {
+      "id": "p44",
+      "style": "punctuated",
+      "text_marked": "O pedido #1234 foi cancelado.‖O #1235 está em trânsito.‖Vou acompanhar os dois.",
+      "note": "hashtag numérica"
+    },
+    {
+      "id": "p45",
+      "style": "punctuated",
+      "text_marked": "Ela mora em São Paulo, capital.‖O escritório fica em Campinas.‖A viagem dura uma hora.",
+      "note": "vírgula de especificação"
+    },
+    {
+      "id": "p46",
+      "style": "punctuated",
+      "text_marked": "Sim!‖Eu concordo plenamente.‖Mas o prazo está curto.",
+      "note": "frase muito curta com exclamação"
+    },
+    {
+      "id": "p47",
+      "style": "punctuated",
+      "text_marked": "O preço é R$ 1.234,56, não R$ 1.234,65.‖Anotei o valor correto.‖Vou confirmar com o financeiro.",
+      "note": "milhar com ponto e decimal com vírgula"
+    },
+    {
+      "id": "p48",
+      "style": "punctuated",
+      "text_marked": "A versão 2.0.1 corrigiu o bug;‖a 2.0.2 trouxe outro.‖Estamos na 2.1 agora.",
+      "note": "versões e ponto e vírgula"
+    },
+    {
+      "id": "p49",
+      "style": "punctuated",
+      "text_marked": "Ele ligou duas vezes.‖Na segunda, atendi.‖Disse que era urgente.",
+      "note": "sujeito elidido"
+    },
+    {
+      "id": "p50",
+      "style": "punctuated",
+      "text_marked": "O sistema está lento.‖A CPU está em 90%.‖A memória está normal.‖Acho que é o disco.",
+      "note": "diagnóstico técnico"
+    },
+    {
+      "id": "p51",
+      "style": "punctuated",
+      "text_marked": "Não use o cache antigo!‖Ele está corrompido.‖Use o novo.",
+      "note": "imperativo com exclamação"
+    },
+    {
+      "id": "p52",
+      "style": "punctuated",
+      "text_marked": "A pergunta era: 'quem fez isso?'‖Ninguém respondeu.‖Eu acabei assumindo.",
+      "note": "aspas com interrogação e fronteira após aspas"
+    },
+    {
+      "id": "p53",
+      "style": "punctuated",
+      "text_marked": "Compramos café, chá e açúcar.‖O leite ficou de fora.‖Amanhã eu compro.",
+      "note": "lista com vírgula"
+    },
+    {
+      "id": "p54",
+      "style": "punctuated",
+      "text_marked": "O deploy falhou.‖O rollback funcionou.‖Vamos tentar de novo amanhã.",
+      "note": "operação e recuperação"
+    },
+    {
+      "id": "p55",
+      "style": "punctuated",
+      "text_marked": "Era uma vez uma receita de bolo.‖A minha avó fazia com muito açúcar.‖Eu reduzi a metade.",
+      "note": "narrativa"
+    },
+    {
+      "id": "u21",
+      "style": "unpunctuated",
+      "text_marked": "bom então vamos começar‖primeiro você abre o arquivo‖depois roda o comando‖e me diz o que apareceu",
+      "note": "marcador inicial bom"
+    },
+    {
+      "id": "u22",
+      "style": "unpunctuated",
+      "text_marked": "olha eu não tinha entendido‖agora ficou claro‖obrigado pela explicação",
+      "note": "marcador olha"
+    },
+    {
+      "id": "u23",
+      "style": "unpunctuated",
+      "text_marked": "tipo comprei café‖na verdade comprei dois‖um para você e um para mim",
+      "note": "marcador tipo e correção"
+    },
+    {
+      "id": "u24",
+      "style": "unpunctuated",
+      "text_marked": "o servidor caiu‖aí eu reiniciei‖mas continuou falhando‖então chamei o time",
+      "note": "sequência de marcadores"
+    },
+    {
+      "id": "u25",
+      "style": "unpunctuated",
+      "text_marked": "ela disse que vem‖mas não disse a hora‖eu pergunto de novo depois",
+      "note": "contraste com mas"
+    },
+    {
+      "id": "u26",
+      "style": "unpunctuated",
+      "text_marked": "de manhã tive reunião‖à tarde escrevi‖à noite revisei‖agora estou cansado",
+      "note": "marcadores temporais"
+    },
+    {
+      "id": "u27",
+      "style": "unpunctuated",
+      "text_marked": "aqui em casa fazemos assim‖você mistura primeiro‖depois acrescenta o leite‖e mexe devagar",
+      "note": "instruções faladas"
+    },
+    {
+      "id": "u28",
+      "style": "unpunctuated",
+      "text_marked": "não era isso que eu queria‖era o outro modelo‖o mais barato",
+      "note": "correção com retomada"
+    },
+    {
+      "id": "u29",
+      "style": "unpunctuated",
+      "text_marked": "tem muita coisa para fazer‖primeiro a nota fiscal‖depois o relatório‖e por último o e-mail",
+      "note": "enumeração falada"
+    },
+    {
+      "id": "u30",
+      "style": "unpunctuated",
+      "text_marked": "eu já tinha mandado‖você não recebeu‖então mando de novo agora",
+      "note": "passado e decisão"
+    },
+    {
+      "id": "u31",
+      "style": "unpunctuated",
+      "text_marked": "quer dizer‖o prazo mudou‖não é mais amanhã‖é sexta",
+      "note": "marcador quer dizer"
+    },
+    {
+      "id": "u32",
+      "style": "unpunctuated",
+      "text_marked": "ou seja‖a gente decidiu adiar‖não cancelar",
+      "note": "marcador ou seja"
+    },
+    {
+      "id": "u33",
+      "style": "unpunctuated",
+      "text_marked": "hum‖deixa eu ver‖acho que está no arquivo antigo",
+      "note": "disfluência hum"
+    },
+    {
+      "id": "u34",
+      "style": "unpunctuated",
+      "text_marked": "o pedido foi aprovado‖a entrega sai sexta‖aviso quando chegar",
+      "note": "aprovação e promessa"
+    },
+    {
+      "id": "u35",
+      "style": "unpunctuated",
+      "text_marked": "eu fiz o prato‖na verdade fiz dois‖o primeiro deu certo‖o segundo não",
+      "note": "correção encadeada"
+    },
+    {
+      "id": "u36",
+      "style": "unpunctuated",
+      "text_marked": "a taxa subiu‖então esperei‖agora está melhor",
+      "note": "causa e decisão"
+    },
+    {
+      "id": "u37",
+      "style": "unpunctuated",
+      "text_marked": "se você puder‖manda o arquivo‖se não puder‖eu busco amanhã",
+      "note": "condicionais paralelas"
+    },
+    {
+      "id": "u38",
+      "style": "unpunctuated",
+      "text_marked": "o sistema está lento‖a cpu está alta‖a memória está normal‖deve ser o disco",
+      "note": "diagnóstico sem pontuação"
+    },
+    {
+      "id": "u39",
+      "style": "unpunctuated",
+      "text_marked": "ele ligou‖eu atendi‖disse que era urgente‖e desligou",
+      "note": "narrativa curta"
+    },
+    {
+      "id": "u40",
+      "style": "unpunctuated",
+      "text_marked": "comprei café e açúcar‖o leite ficou de fora‖amanhã eu levo",
+      "note": "lista e omissão"
+    },
+    {
+      "id": "u41",
+      "style": "unpunctuated",
+      "text_marked": "não use o cache antigo‖ele está corrompido‖use o novo",
+      "note": "imperativo sem pontuação"
+    },
+    {
+      "id": "u42",
+      "style": "unpunctuated",
+      "text_marked": "a versão antiga quebrou‖a nova corrigiu‖estamos usando a nova agora",
+      "note": "versões faladas"
+    },
+    {
+      "id": "u43",
+      "style": "unpunctuated",
+      "text_marked": "sim‖eu concordo‖mas o prazo está curto",
+      "note": "concordância e ressalva"
+    },
+    {
+      "id": "u44",
+      "style": "unpunctuated",
+      "text_marked": "era uma vez uma receita‖minha avó fazia‖eu mudei o açúcar‖ficou bom",
+      "note": "narrativa sem pontuação"
+    },
+    {
+      "id": "u45",
+      "style": "unpunctuated",
+      "text_marked": "o deploy falhou‖o rollback funcionou‖vamos tentar de novo amanhã",
+      "note": "operação e recuperação sem pontuação"
+    }
+  ]
+}
