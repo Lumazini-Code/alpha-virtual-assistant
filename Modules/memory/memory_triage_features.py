@@ -1,9 +1,9 @@
 """Builder UNICO de features da triagem de memoria (Fase 2).
 
-Regra de ouro: treino (scripts/train_memory_triage.py) e inferencia
-(/triage/classify) chamam ESTE modulo. Qualquer divergencia entre os dois
-e train/serve skew, o risco no 1 da Fase 2 -- por isso nao existe uma segunda
-implementacao em lugar nenhum.
+Regra de ouro: qualquer treino futuro e a inferencia (/triage/classify)
+chamam ESTE modulo. Qualquer divergencia entre os dois e train/serve skew,
+o risco no 1 da Fase 2 -- por isso nao existe uma segunda implementacao em
+lugar nenhum.
 
 O vetor de entrada e SOMENTE escalares (triage_v2). Ate a v1 ele concatenava
 quatro blocos de embedding de 384 dims (seg, cand, seg*cand, |seg-cand|) e o
