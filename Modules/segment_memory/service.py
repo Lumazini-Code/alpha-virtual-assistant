@@ -61,13 +61,20 @@ def _model_dir() -> Path:
 
 # Import helpers com fallback (processo da memória roda com cwd Modules/memory)
 def _import_ops():
+    # No processo da API de memória os módulos são carregados como top-level
+    # (`memory_state`, `memory_ops_memory`). Importar `Modules.memory.*` aqui
+    # criava uma SEGUNDA cópia do `state` (não inicializada, scope=None) e
+    # fazia todo /segment/process_turn cair no backup LLM. Preferir o mesmo
+    # módulo já carregado pelo processo; `Modules.memory.*` fica só como
+    # fallback para testes/pacote.
     try:
-        from Modules.memory import memory_ops_memory as ops  # type: ignore
-        from Modules.memory import memory_state as ms  # type: ignore
-    except ImportError:  # pragma: no cover
         import memory_ops_memory as ops  # type: ignore
         import memory_state as ms  # type: ignore
-    return ops, ms
+        return ops, ms
+    except ImportError:  # pragma: no cover
+        from Modules.memory import memory_ops_memory as ops  # type: ignore
+        from Modules.memory import memory_state as ms  # type: ignore
+        return ops, ms
 
 
 _API = None

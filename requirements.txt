@@ -86,6 +86,7 @@ pymupdf4llm
 
 # Segmentação de frases/parágrafos (Estágio 1/2/3/4 - memory por segmentos).
 # O segmentador SaT usa a versão ONNX-only embutida em
-# `Modules/segment_memory/wtpsplit_onnx` (onnxruntime + tokenizers). Sem
-# transformers/torch/wtpsplit — huggingface-hub baixa os arquivos do modelo.
+# `Modules/segment_memory/wtpsplit_onnx` (onnxruntime + tokenizers). Os pesos
+# ficam LOCAIS em Modules/Models/{sat-3l-sm,tokenizer-xlm-roberta-base}; o
+# runtime não baixa nada (huggingface-hub só como dependência transitiva).
 huggingface-hub

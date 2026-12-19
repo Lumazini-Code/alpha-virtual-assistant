@@ -8,16 +8,57 @@ from pathlib import Path
 from tokenizers import Tokenizer
 
 
-def _resolve_tokenizer_path(name_or_path: str | Path) -> str:
-    """Resolve `tokenizer.json` a partir de um diretório local ou repo Hugging Face."""
+_MODELS_DIR = Path(__file__).resolve().parents[2] / "Models"
+
+
+def _local_tokenizer_dir(name_or_path: str | Path) -> Path | None:
+    """Diretório local do tokenizador (sem rede). `Modules/Models/*` por padrão."""
     p = Path(name_or_path)
     if p.is_dir():
-        candidate = p / "tokenizer.json"
+        return p
+    candidates: list[Path] = []
+    env = os.getenv("AVA_SAT_TOKENIZER_DIR", "").strip()
+    if env:
+        candidates.append(Path(env))
+    raw = str(name_or_path)
+    if raw in ("facebookAI/xlm-roberta-base", "xlm-roberta-base",
+               "tokenizer-xlm-roberta-base"):
+        candidates.extend([
+            _MODELS_DIR / "tokenizer-xlm-roberta-base",
+            _MODELS_DIR / "xlm-roberta-base",
+        ])
+    else:
+        candidates.append(_MODELS_DIR / raw)
+        if "/" in raw:
+            candidates.append(_MODELS_DIR / raw.rsplit("/", 1)[-1])
+    for cand in candidates:
+        if cand.is_dir() and (cand / "tokenizer.json").exists():
+            return cand
+    return None
+
+
+def _resolve_tokenizer_path(name_or_path: str | Path) -> str:
+    """Resolve `tokenizer.json` a partir de um diretório local.
+
+    O runtime NÃO baixa modelos: o padrão é `Modules/Models/tokenizer-xlm-roberta-base`
+    (ou `AVA_SAT_TOKENIZER_DIR`). Download via huggingface-hub só com
+    `AVA_SAT_ALLOW_DOWNLOAD=1` (opt-in de desenvolvimento).
+    """
+    local = _local_tokenizer_dir(name_or_path)
+    if local is not None:
+        candidate = local / "tokenizer.json"
         if not candidate.exists():
-            raise FileNotFoundError(f"tokenizer.json não encontrado em {p}")
+            raise FileNotFoundError(f"tokenizer.json não encontrado em {local}")
         return str(candidate)
 
-    # Repo Hugging Face (ex.: "facebookAI/xlm-roberta-base" ou "sat-3l-sm")
+    if os.getenv("AVA_SAT_ALLOW_DOWNLOAD", "0") != "1":
+        wanted = _MODELS_DIR / "tokenizer-xlm-roberta-base"
+        raise FileNotFoundError(
+            f"tokenizer local não encontrado para {name_or_path!r}. "
+            f"Coloque tokenizer.json em {wanted} (ou defina AVA_SAT_TOKENIZER_DIR)."
+        )
+
+    # Fallback explícito de desenvolvimento (ex.: bake-off com modelos do hub).
     from huggingface_hub import hf_hub_download
 
     repo = str(name_or_path)

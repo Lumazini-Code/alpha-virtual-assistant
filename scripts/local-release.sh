@@ -147,6 +147,8 @@ MODELS=(
     3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
     nemotron-3.5-asr-streaming-0.6b-Q4_K_M.gguf
     zonos3
+    sat-3l-sm
+    tokenizer-xlm-roberta-base
 )
 for m in "${MODELS[@]}"; do
     [[ -e "Modules/Models/$m" ]] || die "Modelo ausente: Modules/Models/$m"

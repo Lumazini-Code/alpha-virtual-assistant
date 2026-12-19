@@ -5984,6 +5984,7 @@ def _build_codemode_snapshot(
     mcp_schema: list[dict[str, Any]],
     mcp_dispatch: dict[str, tuple[str, str]],
     on_event: Optional[Any] = None,
+    nested_sink: Optional[dict[str, Any]] = None,
 ) -> tuple[ToolSnapshot, Optional[Catalog], Optional[ToolSpec]]:
     """Registry com a tool `execute` + catálogo MCP para o Code Mode."""
     base = _build_tool_snapshot(req, sid, eid, native_schema, mcp_schema, mcp_dispatch)
@@ -6014,8 +6015,6 @@ def _build_codemode_snapshot(
     _nested_seq = {"n": 0}
 
     async def _on_nested_call(name: str, payload: dict[str, Any]) -> None:
-        if on_event is None:
-            return
         _nested_seq["n"] += 1
         data: dict[str, Any] = {
             "step": _nested_seq["n"],
@@ -6025,15 +6024,36 @@ def _build_codemode_snapshot(
         diff = await _host_edit_diff(name, payload, req.cwd)
         if diff:
             data["diff"] = diff
-        await on_event("nested_tool", data)
+        # A timeline persistida é o que a WebUI reidrata depois de um reload:
+        # sem ela o histórico mostra só a caixa opaca do `execute`.
+        bucket = nested_sink.get("current") if nested_sink is not None else None
+        if bucket is not None:
+            bucket.append({
+                "step": data["step"],
+                "ex": name,
+                "arguments": data["arguments"],
+                "success": None,
+                "summary": "",
+                "diff": diff or None,
+            })
+        if on_event is not None:
+            await on_event("nested_tool", data)
 
     async def _on_nested_done(name: str, ok: bool, output: Any) -> None:
+        summary = _tool_output_summary(output)
+        bucket = nested_sink.get("current") if nested_sink is not None else None
+        if bucket is not None:
+            for entry in reversed(bucket):
+                if entry.get("ex") == name and entry.get("success") is None:
+                    entry["success"] = bool(ok)
+                    entry["summary"] = summary
+                    break
         if on_event is None:
             return
         await on_event("nested_tool_done", {
             "tool": name,
             "success": bool(ok),
-            "summary": _tool_output_summary(output),
+            "summary": summary,
         })
 
     execute_spec = make_execute_spec(
@@ -7640,11 +7660,16 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
     codemode_catalog: Optional[Catalog] = None
     codemode_execute_spec: Optional[ToolSpec] = None
     codemode_tool_names: set[str] = set()
+    # Bucket das chamadas aninhadas da chamada `execute` em andamento; o loop
+    # troca `current` antes de cada execução e persiste o resultado em
+    # metadata.timeline da mensagem role=tool.
+    nested_sink: dict[str, Any] = {"current": None}
     if TOOL_REGISTRY_ENABLED:
         if CODEMODE_ENABLED:
             tool_snapshot, codemode_catalog, codemode_execute_spec = _build_codemode_snapshot(
                 req, sid, eid, native_tools_schema, mcp_schema, mcp_dispatch,
                 on_event=on_event,
+                nested_sink=nested_sink,
             )
             if codemode_catalog is not None and codemode_execute_spec is not None:
                 codemode_tool_names = {codemode_execute_spec.name}
@@ -8315,6 +8340,12 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             t0 = time.perf_counter()
             _metric_inc("tool_calls_total")
             _CURRENT_HISTORY.set(history)
+            # `execute` (Code Mode) é serial (parallel_safe=False): o bucket
+            # pode ser trocado sem corrida entre chamadas concorrentes.
+            nested_bucket: Optional[list[dict[str, Any]]] = None
+            if tool_name == "execute":
+                nested_bucket = []
+                nested_sink["current"] = nested_bucket
             try:
                 if TOOL_REGISTRY_ENABLED and tool_snapshot is not None:
                     tool_result = await tool_snapshot.execute(
@@ -8470,6 +8501,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                 "used_mcp": used_mcp, "used_skill": used_skill,
                 "used_mcp_names": used_mcp_names,
                 "restart_spec": restart_spec,
+                "nested_timeline": nested_bucket,
             }
 
         applied_outcomes: list[dict[str, Any]] = []
@@ -8485,7 +8517,13 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             }
             history.append(tool_message)
             durable_count += 1
-            _session_append(sid, tool_message)
+            stored_tool = tool_message
+            nested = out.get("nested_timeline")
+            if nested:
+                # Só a cópia durável leva a timeline: o modelo não precisa
+                # (nem deve) receber metadata no histórico.
+                stored_tool = {**tool_message, "metadata": {"timeline": nested}}
+            _session_append(sid, stored_tool)
             if out["used_mcp"] and out["rec"]["tool_name"] not in used_mcp_tools:
                 used_mcp_tools.append(out["rec"]["tool_name"])
             for name in out.get("used_mcp_names") or []:

@@ -1298,7 +1298,10 @@ def main(argv: list[str] | None = None):
                 evt = queue_events.get(timeout=5)
             except queue.Empty:
                 continue
-            print(json.dumps(evt, ensure_ascii=False), flush=True)
+            # Broadcaster.publish já entrega a linha serializada (str);
+            # serializar de novo embrulharia o JSON numa string e o cliente
+            # receberia um evento sem "type".
+            print(evt if isinstance(evt, str) else json.dumps(evt, ensure_ascii=False), flush=True)
     except (BrokenPipeError, KeyboardInterrupt):
         pass
 

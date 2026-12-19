@@ -45,7 +45,7 @@ header{display:flex;align-items:center;gap:8px;padding:10px 16px;min-height:52px
 .sp{flex:1}
 .mode{display:flex;border:1px solid var(--ln);border-radius:99px;padding:2px;background:var(--sf);font-size:13px}
 .mode button{padding:3px 12px;border-radius:99px;color:var(--mu)}.mode button.on{background:var(--ink);color:var(--bg)}
-#chat{flex:1;overflow:auto;scroll-behavior:smooth}
+#chat{flex:1;overflow:auto}
 .col{max-width:760px;margin:0 auto;padding:8px 20px 24px}
 .m{display:flex;gap:12px;margin:22px 0}.m.u{justify-content:flex-end;margin:18px 0}
 /* Compactação de contexto: cartão centralizado, nem usuário nem agente. */
@@ -111,9 +111,6 @@ textarea{width:100%;border:0;outline:0;background:none;resize:none;max-height:22
 .mbar i{display:block;height:100%;width:0;background:var(--gr);border-radius:99px;transition:width .35s,background .35s}
 .metric.wa .mbar i{background:var(--am)}
 .metric.er .mbar i{background:var(--rd)}
-#m-triage{grid-template-columns:46px 1fr auto}
-.tri-notice{margin:2px 10px 8px;padding:7px 9px;border:1px solid var(--gr);background:var(--acs);border-radius:8px;font-size:11.5px;line-height:1.35;color:var(--ink)}
-.tri-notice[hidden]{display:none}
 .jobs{display:flex;flex-direction:column;gap:4px;padding:2px 10px 8px;max-height:160px;overflow:auto}
 .jobcount{color:var(--ac);font-weight:500;margin-left:6px}
 .jobitem{border:1px solid var(--ln);border-radius:8px;padding:5px 8px;background:var(--bg);font-size:12px;color:var(--mu)}
@@ -565,9 +562,7 @@ body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.boo
       <div class="metric" id="m-cpu"><span>CPU</span><div class="mbar"><i id="bcpu"></i></div><b id="tcpu">–</b></div>
       <div class="metric" id="m-ram"><span>RAM</span><div class="mbar"><i id="bram"></i></div><b id="tram">–</b></div>
       <div class="metric" id="m-gpu"><span>GPU</span><div class="mbar"><i id="bgpu"></i></div><b id="tgpu">–</b></div>
-      <div class="metric" id="m-triage" hidden title="Dataset de triagem de memória para a rede da Fase 2"><span>Dados</span><div class="mbar"><i id="btri"></i></div><b id="ttri">–</b></div>
     </div>
-    <div class="tri-notice" id="triNotice" role="status" aria-live="polite" hidden></div>
     <div class="st"><i id="sd"></i><span id="sdt">docker: verificando…</span></div>
     <button class="nb" id="olog">▤ Logs do Docker</button>
     <button class="nb" id="oset">⚙ Configurações</button>
@@ -963,7 +958,14 @@ async function hydrate(c){
   c._hydrating=(async()=>{
     try{
       const d=await jf('orch','/session/'+encodeURIComponent(c.sid)+'/messages?limit='+HISTORY_LIMIT);
-      const serverMs=(d.messages||[]).map(msgToUi).filter(Boolean);
+      // Resultados de tool por tool_call_id: a bolha do assistant só tem a
+      // chamada; o conteúdo (e a timeline do Code Mode) vem da mensagem
+      // role=tool seguinte.
+      const toolResults=new Map();
+      for(const m of (d.messages||[])){
+        if(m&&m.role==='tool'&&m.tool_call_id)toolResults.set(m.tool_call_id,m);
+      }
+      const serverMs=(d.messages||[]).map(m=>msgToUi(m,toolResults)).filter(Boolean);
       // Mensagens locais criadas DURANTE o fetch (ex.: usuário enviou a
       // primeira pergunta logo após abrir o chat) não podem ser apagadas
       // quando o histórico chega. Anexa só o que é novo, sem duplicar a
@@ -986,8 +988,10 @@ async function hydrate(c){
   })();
   return c._hydrating;
 }
-/** Converte uma mensagem do session store no formato de bolha da UI. */
-function msgToUi(m){
+/** Converte uma mensagem do session store no formato de bolha da UI.
+    `toolResults` (opcional) mapeia tool_call_id → mensagem role=tool, para
+    recuperar o conteúdo e a timeline das chamadas aninhadas do Code Mode. */
+function msgToUi(m,toolResults){
   if(!m||typeof m!=='object')return null;
   const content=m.content;
   const flat=v=>typeof v==='string'?v:Array.isArray(v)
@@ -1001,9 +1005,29 @@ function msgToUi(m){
   if(m.role==='assistant'){
     const tl=[];
     if(m.reasoning)tl.push({kind:'reason',text:String(m.reasoning)});
+    let nestedSeq=0;
     for(const tc of (m.tool_calls||[])){
-      tl.push({kind:'tool',id:tc.id,ex:(tc.function||{}).name||'tool',
-        act:String((tc.function||{}).arguments||'').slice(0,90),st:'done'});
+      const ex=(tc.function||{}).name||'tool';
+      let args=null;
+      try{args=JSON.parse((tc.function||{}).arguments||'null')}catch{}
+      const tm=toolResults&&tc.id?toolResults.get(tc.id):null;
+      const rawRes=tm?flat(tm.content):'';
+      const nested=tm&&tm.metadata&&Array.isArray(tm.metadata.timeline)?tm.metadata.timeline:null;
+      if(nested&&nested.length){
+        // O Code Mode embrulha tudo em `execute`; a timeline persistida traz
+        // as tools reais (nome, argumento, resumo) que a UI mostrava ao vivo.
+        tl.push({kind:'tool',id:tc.id,ex,args:toolArgs(ex,args),st:'done',wrap:true});
+        for(const e of nested){
+          tl.push({kind:'tool',id:'n'+(++nestedSeq),n:e.step,ex:e.ex,
+            args:toolArgs(e.ex,e.arguments),
+            st:e.success===false?'error':'done',
+            res:e.summary||'',diff:e.diff||null,nested:true});
+        }
+      }else{
+        const isErr=!!rawRes&&/^ERROR/.test(rawRes);
+        tl.push({kind:'tool',id:tc.id,ex,args:toolArgs(ex,args),
+          st:isErr?'error':'done',res:rawRes||undefined});
+      }
     }
     // O session store não guarda a ordem da timeline: na reidratação o texto
     // entra como último item, senão ele sumiria (html() não renderiza m.text
@@ -1455,14 +1479,22 @@ function html(m){
   return h+'</div></div>';
 }
 let raf=0;
+/* Auto-follow do chat: quem manda é o usuário. Rolar para cima desliga o
+   acompanhamento; voltar ao fim religa. O scroll é instantâneo (sem
+   scroll-behavior:smooth) para não ficar atrás do streaming. */
+let chatStick=true;
+const CHAT_STICK_PX=80;
+function chatAtBottom(el){return el.scrollHeight-el.scrollTop-el.clientHeight<=CHAT_STICK_PX}
 function draw(all){
   const c=chat();const ms=c?c.ms:[];
   $('#hero').style.display=ms.length?'none':'';
   const box=$('#ms');
   if(all||box.children.length!==ms.length){box.innerHTML=ms.map(html).join('')}
   else if(ms.length){const l=box.lastElementChild;l.outerHTML=html(ms.at(-1))}
-  if(!raf)raf=requestAnimationFrame(()=>{raf=0;const el=$('#chat');if(el.scrollHeight-el.scrollTop-el.clientHeight<160||all)el.scrollTop=el.scrollHeight});
+  if(all)chatStick=true;
+  if(!raf)raf=requestAnimationFrame(()=>{raf=0;const el=$('#chat');if(!el)return;if(chatStick||all)el.scrollTop=el.scrollHeight});
 }
+$('#chat').addEventListener('scroll',()=>{const el=$('#chat');chatStick=chatAtBottom(el)},{passive:true});
 function ui(){
   const c=chat();
   const busy=!!(c&&c.busy);
@@ -2162,54 +2194,7 @@ async function loadStats(){
   }catch{
     setBar('m-cpu','bcpu','tcpu',0,'—');setBar('m-ram','bram','tram',0,'—');setBar('m-gpu','bgpu','tgpu',0,'—');
   }
-  void loadTriageStats();
 }
-/* ---------- Dataset da triagem de memória (Fase 1 → Fase 2) ----------
-   A barra acompanha o número de rótulos em relação ao alvo configurável
-   (AVA_MEMORY_TRIAGE_TARGET_SAMPLES). O aviso é one-shot por alvo: salvo em
-   localStorage para não reaparecer a cada 2s do polling. */
-let triNoticeTimer=null;
-function showTriageNotice(msg){
-  const n=$('#triNotice');if(!n)return;
-  n.textContent=msg;n.hidden=false;
-  clearTimeout(triNoticeTimer);
-  triNoticeTimer=setTimeout(()=>{n.hidden=true},12000);
-}
-async function loadTriageStats(){
-  if(cfg.demo)return;
-  try{
-    const s=await jf('mem','/triage/stats');
-    const r=s.readiness||{},row=$('#m-triage');
-    if(!row)return;
-    row.hidden=false;
-    // Barra do plano v1: minimo entre segmentos/DISCARD/MERGE/gold (o
-    // gargalo e a classe rara, nao a contagem bruta de rotulos).
-    const hasV1=r.progress_v1!=null;
-    const pct=Math.max(0,Math.min(100,Number(hasV1?r.progress_v1:r.progress||0)*100));
-    row.classList.toggle('wa',!(hasV1?r.ready_v1:r.ready)&&pct>=60);
-    row.classList.remove('er');
-    $('#btri').style.width=pct+'%';
-    $('#ttri').textContent=Math.round(pct)+'%';
-    const byO=s.labelled_by_origin||{};
-    const v1txt=hasV1?` · segmentos ${r.segments||0}/${r.segments_target||0} · DISCARD ${r.discard_segments||0}/${r.discard_target||0} · MERGE ${r.merge_segments||0}/${r.merge_target||0} · gold ${r.gold_segments||0}/${r.gold_target_segments||0} segmentos`:'';
-    const title=`Dataset plano v1: ${Math.round(pct)}% do gate de sinal${v1txt} · ${r.labelled||0}/${r.target||0} rótulos efetivos (peso ${s.weighted_labelled_total||0}) · ${r.labelled_raw||0} linhas rotuladas · ao vivo ${byO.live||0} · replay ${byO.replay||0} · probe ${byO.probe||0} · ${s.samples_total||0} amostras · ${s.turns_total||0} turnos · gold ${s.gold_total||0}/${s.gold_target||0}`;
-    row.title=title;$('#ttri').title=title;
-    if(hasV1&&r.ready_v1){
-      const key='ava-triage-v1-ready';
-      if(!localStorage.getItem(key)){
-        localStorage.setItem(key,'1');
-        showTriageNotice(`✓ Dataset no gate de sinal do plano v1: ${r.segments} segmentos, ${r.discard_segments} DISCARD, ${r.merge_segments} MERGE, ${r.gold_segments} gold.`);
-      }
-    }else if(r.ready){
-      const key='ava-triage-ready-'+String(r.target||0);
-      if(!localStorage.getItem(key)){
-        localStorage.setItem(key,'1');
-        showTriageNotice(`✓ Dataset pronto: ${r.labelled} de ${r.target} rótulos. Já é possível treinar a rede da Fase 2.`);
-      }
-    }
-  }catch{ const row=$('#m-triage');if(row)row.hidden=true }
-}
-
 /* ---------- Logs do Docker (Ctrl+D) ---------- */
 let logTimer=null;
 async function refreshLogs(){
@@ -4241,6 +4226,10 @@ function startEvents(){
     if (!ev.data) return;
     let evt;
     try { evt = JSON.parse(ev.data); } catch { return; }
+    // Defesa contra linha duplamente serializada (string JSON dentro de JSON):
+    // o worker já emitiu assim e o evento caía no vazio sem "type".
+    if (typeof evt === 'string') { try { evt = JSON.parse(evt); } catch { return; } }
+    if (!evt || typeof evt !== 'object') return;
     if (evt.type === 'snapshot') { applySnapshot(evt); return; }
     if (evt.type === 'worker_down') {
       statusEl.textContent = 'worker parado — reconectando…'; statusEl.style.color = '#ffb703';

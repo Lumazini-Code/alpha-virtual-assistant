@@ -28,9 +28,13 @@ instalar o `pysbd` de forma isolada:
 ```
 
 O SaT roda pela versão ONNX-only embutida em
-`Modules/segment_memory/wtpsplit_onnx/` (`onnxruntime` + `tokenizers` +
-`huggingface-hub`), portada do wtpsplit 2.2.3 e sem `transformers`/`torch`.
-Nenhuma instalação extra é necessária: basta rodar o bake-off normalmente.
+`Modules/segment_memory/wtpsplit_onnx/` (`onnxruntime` + `tokenizers`),
+portada do wtpsplit 2.2.3 e sem `transformers`/`torch`. Os pesos ficam
+locais em `Modules/Models/sat-3l-sm/` (ONNX + config) e
+`Modules/Models/tokenizer-xlm-roberta-base/` (tokenizer.json). O runtime
+não acessa a rede: para outros modelos de desenvolvimento (ex.: `sat-1l-sm`
+no bake-off), defina `AVA_SAT_MODEL_DIR`/`AVA_SAT_TOKENIZER_DIR` ou
+`AVA_SAT_ALLOW_DOWNLOAD=1` explicitamente.
 
 O `--model-dir` aponta para `Modules/Models/multilingual-e5-small`, que já contém
 o tokenizador e o ONNX int8 usados em produção.
@@ -301,13 +305,15 @@ Porta mínima do wtpsplit 2.2.3 para inferência SaT sem `transformers`/`torch`:
 - `extract.py` — `SaTORTWrapper` + `extract` (chunks com stride, CLS/SEP,
   média ponderada dos logits) usando `onnxruntime`.
 - `tokenizer.py` — wrapper sobre `tokenizers.Tokenizer` (CLS/SEP/PAD ids,
-  `encode_batch` com offsets); baixa `tokenizer.json` via `huggingface-hub`.
+  `encode_batch` com offsets); lê `tokenizer.json` de
+  `Modules/Models/tokenizer-xlm-roberta-base/` por padrão (sem rede).
 - `utils.py` — `sigmoid`, `indices_to_sentences`, `token_to_char_probs`,
   `hash_encode`.
 
 Paridade verificada com o wtpsplit original: 100/100 casos do corpus com
-fronteiras idênticas (`sat-3l-sm`, limiar 0,1). Dependências: `onnxruntime`,
-`tokenizers` e `huggingface-hub` (já no `requirements.txt`); a partir desta
+fronteiras idênticas (`sat-3l-sm`, limiar 0,1). Dependências: `onnxruntime`
+e `tokenizers` (já no `requirements.txt`); os pesos entram no `Models.zip`
+via `scripts/local-release.sh`. A partir desta
 versão o `segmenters.py` usa o pacote local e `transformers`, `torch`, `skops`,
 `mosestokenizer`, `pandas` etc. não são mais necessários para segmentar.
 

@@ -20,23 +20,53 @@ from .tokenizer import load_tokenizer
 from .utils import Constants, indices_to_sentences, sigmoid, token_to_char_probs
 
 
+_MODELS_DIR = Path(__file__).resolve().parents[2] / "Models"
+
+
 def _resolve_hub_repo(model_name: str, hub_prefix: str | None) -> str:
     if "/" in model_name or hub_prefix is None:
         return model_name
     return f"{hub_prefix}/{model_name}"
 
 
+def _local_model_dir(model_name: str) -> Path | None:
+    """Resolve o diretório local do modelo (`Modules/Models/<nome>`)."""
+    env = os.getenv("AVA_SAT_MODEL_DIR", "").strip()
+    candidates: list[Path] = []
+    if env:
+        candidates.append(Path(env))
+    p = Path(model_name)
+    if p.is_dir():
+        candidates.append(p)
+    candidates.append(_MODELS_DIR / model_name)
+    if "/" in model_name:
+        candidates.append(_MODELS_DIR / model_name.rsplit("/", 1)[-1])
+    for cand in candidates:
+        if cand.is_dir() and (cand / "model_optimized.onnx").exists():
+            return cand
+    return None
+
+
+def _allow_download() -> bool:
+    return os.getenv("AVA_SAT_ALLOW_DOWNLOAD", "0") == "1"
+
+
 def _load_config(model_name: str, hub_prefix: str | None) -> SimpleNamespace:
-    path = Path(model_name)
-    if path.is_dir():
-        cfg_path = path / "config.json"
+    local = _local_model_dir(model_name)
+    if local is not None:
+        cfg_path = local / "config.json"
         if not cfg_path.exists():
-            raise FileNotFoundError(f"config.json não encontrado em {path}")
-    else:
+            raise FileNotFoundError(f"config.json não encontrado em {local}")
+    elif _allow_download():
         from huggingface_hub import hf_hub_download
 
         repo = _resolve_hub_repo(model_name, hub_prefix)
         cfg_path = hf_hub_download(repo, "config.json")
+    else:
+        raise FileNotFoundError(
+            f"Modelo SaT local não encontrado para {model_name!r}. "
+            f"Esperado em {_MODELS_DIR / model_name} (ou defina AVA_SAT_MODEL_DIR)."
+        )
 
     with open(cfg_path) as f:
         cfg = json.load(f)
@@ -56,13 +86,17 @@ def _load_config(model_name: str, hub_prefix: str | None) -> SimpleNamespace:
 
 
 def _resolve_onnx(model_name: str, hub_prefix: str | None) -> str:
-    path = Path(model_name)
-    if path.is_dir():
-        onnx_path = path / "model_optimized.onnx"
+    local = _local_model_dir(model_name)
+    if local is not None:
+        onnx_path = local / "model_optimized.onnx"
         if not onnx_path.exists():
-            raise FileNotFoundError(f"model_optimized.onnx não encontrado em {path}")
+            raise FileNotFoundError(f"model_optimized.onnx não encontrado em {local}")
         return str(onnx_path)
-
+    if not _allow_download():
+        raise FileNotFoundError(
+            f"Modelo SaT local não encontrado para {model_name!r}. "
+            f"Esperado em {_MODELS_DIR / model_name} (ou defina AVA_SAT_MODEL_DIR)."
+        )
     from huggingface_hub import hf_hub_download
 
     repo = _resolve_hub_repo(model_name, hub_prefix)
