@@ -38,6 +38,7 @@ from memory_config import (
     AUTO_LINK_MIN_COSINE,
     AUTO_LINK_MIN_CROSS,
     AUTO_LINK_TOP_K,
+    MAX_NEIGHBOR_DEGREE,
     BLOCK_MIN_SCORE,
     CROSS_SCOPE_RECALL,
     BLOCK_SEED_WEIGHT,
@@ -215,8 +216,29 @@ async def _auto_link_task(new_id: int, embedding, text: str,
             None, lt_db.get_by_ids, [mid for mid, _ in candidates]
         )
         by_id = {r["id"]: r for r in rows}
-        cand_ids = [mid for mid, _ in candidates if mid in by_id]
+        candidate_ids = [mid for mid, _ in candidates if mid in by_id]
+        if not candidate_ids:
+            return
+        # Teto de grau: não transformar nós já muito conectados em hubs.
+        degrees = await loop.run_in_executor(
+            None, lt_db.get_coactivation_degrees, [new_id] + candidate_ids
+        )
+        if degrees.get(new_id, 0) >= MAX_NEIGHBOR_DEGREE:
+            log.info(
+                f"[AUTO-LINK] LT #{new_id}: grau {degrees.get(new_id, 0)} já atingiu "
+                f"MAX_NEIGHBOR_DEGREE={MAX_NEIGHBOR_DEGREE} — auto-link pulado"
+            )
+            return
+        sim_by_id = {mid: sim for mid, sim in candidates}
+        cand_ids = [
+            mid for mid in candidate_ids
+            if degrees.get(mid, 0) < MAX_NEIGHBOR_DEGREE
+        ]
         if not cand_ids:
+            log.debug(
+                f"[AUTO-LINK] LT #{new_id}: todos os candidatos acima do teto de grau "
+                f"{MAX_NEIGHBOR_DEGREE} — auto-link pulado"
+            )
             return
 
         # Gate por cross-encoder em lote (1 round-trip). Obrigatório: sem
@@ -233,18 +255,29 @@ async def _auto_link_task(new_id: int, embedding, text: str,
             )
             return
 
+        ranked = sorted(
+            zip(cand_ids, cross_scores),
+            key=lambda item: (-float(item[1]), degrees.get(item[0], 0),
+                              -sim_by_id.get(item[0], 0.0)),
+        )
         linked, linked_ids = 0, []
         now = time.time()
         top_cos = max(sim for _, sim in candidates)
         top_cross = max(cross_scores) if cross_scores else 0.0
-        for mid, cross in zip(cand_ids, cross_scores):
-            if cross < AUTO_LINK_MIN_CROSS:
+        for mid, cross in ranked:
+            if float(cross) < AUTO_LINK_MIN_CROSS:
+                continue
+            if degrees.get(new_id, 0) >= MAX_NEIGHBOR_DEGREE:
+                break
+            if degrees.get(mid, 0) >= MAX_NEIGHBOR_DEGREE:
                 continue
             await loop.run_in_executor(
                 None, lt_db.upsert_edge,
                 new_id, mid, EDGE_LEARNING_RATE, now,
                 EDGE_CO_ACTIVATION, AUTO_LINK_INITIAL_WEIGHT,
             )
+            degrees[new_id] = degrees.get(new_id, 0) + 1
+            degrees[mid] = degrees.get(mid, 0) + 1
             linked += 1
             linked_ids.append(mid)
             if linked >= AUTO_LINK_MAX_EDGES:

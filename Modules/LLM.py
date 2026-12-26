@@ -74,6 +74,18 @@ try:
 except ImportError:  # execução a partir de Modules/
     from session import SessionStore, message_text, sanitize_for_model  # type: ignore
 
+# Guardrail de loop: detector puro de repetição degenerada (ver loop_guard.py).
+try:
+    from Modules.loop_guard import (
+        LoopDetector, LOOP_GUARD_ENABLED, LOOP_GUARD_MAX_BREAKS,
+        LOOP_GUARD_CONTEXT_CHARS, LOOP_GUARD_PREFILL, LOOP_GUARD_ABORT_NOTICE,
+    )
+except ImportError:  # execução a partir de Modules/
+    from loop_guard import (  # type: ignore
+        LoopDetector, LOOP_GUARD_ENABLED, LOOP_GUARD_MAX_BREAKS,
+        LOOP_GUARD_CONTEXT_CHARS, LOOP_GUARD_PREFILL, LOOP_GUARD_ABORT_NOTICE,
+    )
+
 SESSION_STORE_ENABLED = os.getenv("AVA_SESSION_STORE", "1").strip().lower() in (
     "1", "true", "yes", "on",
 )
@@ -156,6 +168,12 @@ LLM_IS_OPENROUTER = "openrouter.ai" in LLM_BASE_URL
 # Compat: os nomes antigos continuam válidos (mesmos valores das envs acima).
 OPENROUTER_BASE_URL = LLM_BASE_URL
 OPENROUTER_API_KEY  = LLM_API_KEY
+
+# Provedor ativo (cadastro da WebUI grava AVA_LLM_PROVIDER no .env). Usado
+# apenas como fallback quando o perfil do provedor não está em
+# provider_profiles.json.
+_ACTIVE_PROVIDER_ID = os.getenv("AVA_LLM_PROVIDER", "").strip()
+_PROVIDER_PROFILES_PATH = Path(__file__).resolve().parent / "provider_profiles.json"
 
 # Modelos
 MAIN_MODEL  = LLM_MODEL
@@ -499,17 +517,142 @@ async def _get_llm_client() -> httpx.AsyncClient:
 # Compat: nome antigo (só o provider era "openrouter" quando este helper nasceu).
 _get_openrouter_client = _get_llm_client
 
+# Clients por provedor (modelos escolhidos em outro provedor no WebUI). A
+# chave inclui base_url + hash da key para não reutilizar credencial antiga.
+_PROVIDER_CLIENTS: dict[str, httpx.AsyncClient] = {}
+
+
+async def _get_provider_client(cfg: Optional[dict] = None) -> httpx.AsyncClient:
+    cfg = cfg or _active_provider_cfg()
+    if (cfg.get("base_url") == LLM_BASE_URL
+            and cfg.get("api_key") == LLM_API_KEY
+            and bool(cfg.get("is_openrouter")) == LLM_IS_OPENROUTER):
+        return await _get_llm_client()
+    key = "|".join((
+        str(cfg.get("base_url") or ""),
+        hashlib.sha1(str(cfg.get("api_key") or "").encode("utf-8")).hexdigest(),
+        "or" if cfg.get("is_openrouter") else "oai",
+    ))
+    cached = _PROVIDER_CLIENTS.get(key)
+    if cached is not None and not cached.is_closed:
+        return cached
+    headers = {"Content-Type": "application/json"}
+    if cfg.get("api_key"):
+        headers["Authorization"] = f"Bearer {cfg['api_key']}"
+    if cfg.get("is_openrouter"):
+        headers["HTTP-Referer"] = "http://localhost:4003"
+        headers["X-Title"] = "AVA-LLM"
+    client = httpx.AsyncClient(
+        base_url=str(cfg.get("base_url") or LLM_BASE_URL),
+        timeout=httpx.Timeout(9999999.0, connect=10.0),
+        limits=httpx.Limits(
+            max_connections=10, max_keepalive_connections=6, keepalive_expiry=60.0,
+        ),
+        headers=headers,
+    )
+    _PROVIDER_CLIENTS[key] = client
+    return client
+
 
 class LlmConfigReloadRequest(BaseModel):
     base_url: str = ""
     api_key: Optional[str] = None
     model: Optional[str] = None
     local: Optional[bool] = None
+    provider_id: Optional[str] = None
+
+
+def _is_local_url(base_url: str) -> bool:
+    host = (urlparse(base_url or "").hostname or "").lower()
+    return host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith(".local")
+
+
+def _load_provider_profiles() -> list[dict]:
+    try:
+        data = json.loads(_PROVIDER_PROFILES_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _active_provider_cfg() -> dict:
+    pid = _ACTIVE_PROVIDER_ID
+    if not pid:
+        for p in reversed(_load_provider_profiles()):
+            if str(p.get("base_url") or "").rstrip("/") == LLM_BASE_URL:
+                pid = str(p.get("provider_id") or "custom")
+                break
+    return {
+        "provider_id": pid or "custom",
+        "base_url": LLM_BASE_URL,
+        "api_key": LLM_API_KEY,
+        "local": bool(LLM_LOCAL_PROVIDER),
+        "is_openrouter": bool(LLM_IS_OPENROUTER),
+    }
+
+
+def _resolve_provider(model: Optional[str], provider_id: Optional[str] = None
+                      ) -> tuple[str, dict]:
+    """Resolve (modelo_efetivo, config_do_provedor) para um request.
+
+    O chat pode usar um modelo de QUALQUER provedor que já tenha perfil salvo
+    em provider_profiles.json, sem trocar o provedor ativo. `provider_id`
+    NULL/"" usa o provedor ativo; `custom` casa o perfil personalizado.
+    """
+    raw_model = (model or "").strip() or MAIN_MODEL
+    pid = (provider_id or "").strip()
+    model_name = raw_model
+    profiles = _load_provider_profiles()
+
+    # Compat: também aceita "providerId:modelId" no campo model.
+    if not pid and ":" in raw_model:
+        maybe_pid, maybe_model = raw_model.split(":", 1)
+        if maybe_model and (
+            maybe_pid == "custom"
+            or any(str(p.get("provider_id") or "") == maybe_pid for p in profiles)
+        ):
+            pid = maybe_pid
+            model_name = maybe_model
+
+    active = _active_provider_cfg()
+    if not pid:
+        return model_name, active
+
+    if pid == "custom":
+        matches = [
+            p for p in profiles
+            if str(p.get("provider_id") or "").strip() in ("", "custom")
+        ]
+    else:
+        matches = [p for p in profiles if str(p.get("provider_id") or "") == pid]
+
+    if matches:
+        p = sorted(matches, key=lambda x: float(x.get("updated_at") or 0))[-1]
+        base = str(p.get("base_url") or "").strip().rstrip("/")
+        if base:
+            local = bool(p.get("local")) or _is_local_url(base)
+            return model_name, {
+                "provider_id": pid,
+                "base_url": base,
+                "api_key": str(p.get("api_key") or "").strip(),
+                "local": local,
+                "is_openrouter": "openrouter.ai" in base,
+            }
+
+    if (pid == active.get("provider_id") or pid == "custom"
+            or not profiles):
+        return model_name, active
+
+    raise RuntimeError(
+        f"Provedor '{pid}' não tem credencial cadastrada — salve a chave em "
+        f"Configurações → Listar / trocar provedor."
+    )
 
 
 async def reload_llm_config(base_url: str = "", api_key: Optional[str] = None,
                             model: Optional[str] = None,
-                            local: Optional[bool] = None) -> dict:
+                            local: Optional[bool] = None,
+                            provider_id: Optional[str] = None) -> dict:
     """Troca o provider em tempo real, sem reiniciar o servico.
 
     Atualiza os globals de configuracao, fecha o client HTTP cacheado (o
@@ -520,11 +663,14 @@ async def reload_llm_config(base_url: str = "", api_key: Optional[str] = None,
     global LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, _LLM_HOST, LLM_LOCAL_PROVIDER
     global LLM_IS_OPENROUTER, OPENROUTER_BASE_URL, OPENROUTER_API_KEY
     global MAIN_MODEL, MEMORY_EXTRACTOR_MODEL, _llm_client
+    global _ACTIVE_PROVIDER_ID
 
     new_base = (base_url or LLM_BASE_URL).rstrip("/")
     new_key = LLM_API_KEY if api_key is None else api_key.strip()
     new_model = (model or "").strip() or LLM_MODEL
     host = (urlparse(new_base).hostname or "").lower()
+    if provider_id is not None:
+        _ACTIVE_PROVIDER_ID = str(provider_id or "").strip()
     if local is not None:
         new_local = bool(local)
     else:
@@ -551,10 +697,19 @@ async def reload_llm_config(base_url: str = "", api_key: Optional[str] = None,
     if _llm_client is not None and not _llm_client.is_closed:
         await _llm_client.aclose()
     _llm_client = None
+    for cached in list(_PROVIDER_CLIENTS.values()):
+        try:
+            if not cached.is_closed:
+                await cached.aclose()
+        except Exception:
+            pass
+    _PROVIDER_CLIENTS.clear()
 
     os.environ["LLM_BASE_URL"] = new_base
     os.environ["LLM_API_KEY"] = new_key
     os.environ["LLM_MODEL"] = new_model
+    if _ACTIVE_PROVIDER_ID:
+        os.environ["AVA_LLM_PROVIDER"] = _ACTIVE_PROVIDER_ID
     if new_local:
         os.environ["LLM_PROVIDER_LOCAL"] = "1"
     else:
@@ -869,18 +1024,22 @@ def _reasoning_payload_extra(thinking_depth: int) -> dict:
 
 
 async def _execute_inference(json_payload: dict, stream: bool = False, model: str = MAIN_MODEL,
-                             headers: Optional[dict[str, str]] = None):
+                             headers: Optional[dict[str, str]] = None,
+                             provider: Optional[dict] = None):
     """
-    Executa a inferência contra o provider configurado (LLM_BASE_URL).
+    Executa a inferência contra o provider configurado (LLM_BASE_URL) ou o
+    `provider` resolvido para o modelo escolhido no request.
 
     `stream=True` retorna um context manager pronto para iteração SSE.
     `stream=False` retorna a resposta síncrona completa.
     """
-    client = await _get_llm_client()
+    cfg = provider or _active_provider_cfg()
+    client = await _get_provider_client(cfg)
     payload = {**json_payload, "model": model, "stream": stream}
     if stream:
-        return client, model, await _llm_post(payload, stream=True, label="LLM stream", headers=headers)
-    r = await _llm_post(payload, label="LLM stream", headers=headers)
+        return client, model, await _llm_post(
+            payload, stream=True, label="LLM stream", headers=headers, provider=cfg)
+    r = await _llm_post(payload, label="LLM stream", headers=headers, provider=cfg)
     return client, model, r
 
 
@@ -957,30 +1116,37 @@ def _approx_usage(messages: list[dict], response_text: str) -> dict:
         "estimated": True,
     }
 
-# Campos já rejeitados por este backend nesta sessão (400 com campo citado).
-_LLM_UNSUPPORTED: set[str] = set()
+# Campos já rejeitados por cada backend nesta sessão (base_url -> campos).
+_LLM_UNSUPPORTED: dict[str, set[str]] = {}
 
 
-def _llm_mark_unsupported(field: str, err_body: str = "") -> None:
+def _unsupported_for(base_url: Optional[str] = None) -> set[str]:
+    return _LLM_UNSUPPORTED.setdefault((base_url or LLM_BASE_URL).rstrip("/"), set())
+
+
+def _llm_mark_unsupported(field: str, err_body: str = "",
+                          base_url: Optional[str] = None) -> None:
     """Memoriza `field` como não-suportado — aviso único, não reenvia mais."""
-    if field in _LLM_UNSUPPORTED:
+    unsupported = _unsupported_for(base_url)
+    if field in unsupported:
         return
-    _LLM_UNSUPPORTED.add(field)
+    unsupported.add(field)
     log.warning(
         f"LLM: backend rejeitou `{field}` — desativado p/ os próximos requests "
-        f"desta sessão (provider: {LLM_BASE_URL})."
+        f"desta sessão (provider: {base_url or LLM_BASE_URL})."
         + (f" Erro: {err_body[:160]}" if err_body else "")
     )
 
 
-def _llm_payload_prepare(payload: dict) -> None:
+def _llm_payload_prepare(payload: dict, base_url: Optional[str] = None) -> None:
     """Remove do payload campos já marcados como não-suportados (400 anterior)."""
-    for field in list(_LLM_UNSUPPORTED):
+    for field in list(_unsupported_for(base_url)):
         if field in payload:
             payload.pop(field)
 
 
-def _llm_strip_unsupported(payload: dict, err_body: str) -> bool:
+def _llm_strip_unsupported(payload: dict, err_body: str,
+                           base_url: Optional[str] = None) -> bool:
     """400 → remove do payload TODAS as capabilities opcionais presentes nele
     e devolve True (caller reenvia imediatamente, sem contar tentativa).
 
@@ -999,9 +1165,9 @@ def _llm_strip_unsupported(payload: dict, err_body: str) -> bool:
     for field in to_strip:
         payload.pop(field)
     for field in mentioned:
-        _llm_mark_unsupported(field, err_body)
+        _llm_mark_unsupported(field, err_body, base_url)
     log.warning(
-        f"LLM: HTTP 400 — strip {to_strip} e reenvio (provider: {LLM_BASE_URL}); "
+        f"LLM: HTTP 400 — strip {to_strip} e reenvio (provider: {base_url or LLM_BASE_URL}); "
         f"memorizados: {mentioned or '[] (transiente)'}; "
         f"erro: {(err_body or '?')[:200]}"
     )
@@ -1037,6 +1203,7 @@ async def _llm_post(
     retry_backoff: float = LLM_RETRY_BACKOFF,
     label: str = "LLM",
     headers: Optional[dict[str, str]] = None,
+    provider: Optional[dict] = None,
 ):
     """POST genérico em {LLM_BASE_URL}/chat/completions.
 
@@ -1045,10 +1212,15 @@ async def _llm_post(
     - Stream: devolve context manager p/ `async with ... as r:` (status
       visível; 400 stripável é reenviado aqui dentro antes do SSE).
     - 401/403 sem API key configurada ganham hint claro.
+
+    `provider` (opcional): configuração resolvida para o modelo do request
+    (outro provedor cadastrado); sem ele usa o provedor ativo.
     """
-    client = await _get_llm_client()
+    cfg = provider or _active_provider_cfg()
+    base_url = str(cfg.get("base_url") or LLM_BASE_URL).rstrip("/")
+    client = await _get_provider_client(cfg)
     payload = dict(payload)          # strip nunca muta o dict do caller
-    _llm_payload_prepare(payload)
+    _llm_payload_prepare(payload, base_url)
     _apply_prompt_cache_control(payload)
 
     def _post():
@@ -1071,7 +1243,7 @@ async def _llm_post(
                     err_body = (await r.aread()).decode("utf-8", errors="replace")
                 except Exception:
                     err_body = ""
-                if _llm_strip_unsupported(payload, err_body):
+                if _llm_strip_unsupported(payload, err_body, base_url):
                     strip_passes += 1
                     await ctx.__aexit__(None, None, None)
                     continue
@@ -1086,11 +1258,11 @@ async def _llm_post(
         except (httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError) as e:
             log.warning(
                 f"{label}: erro de rede ({type(e).__name__}), "
-                f"tentativa {attempt + 1}/{max_retries + 1} ({LLM_BASE_URL})."
+                f"tentativa {attempt + 1}/{max_retries + 1} ({base_url})."
             )
             if attempt >= max_retries:
                 raise RuntimeError(
-                    f"LLM provider inacessível ({LLM_BASE_URL}): {e}"
+                    f"LLM provider inacessível ({base_url}): {e}"
                 ) from e
             attempt += 1
             await asyncio.sleep(retry_backoff)
@@ -1102,7 +1274,7 @@ async def _llm_post(
                 err_body = r.text
             except Exception:
                 err_body = ""
-            if _llm_strip_unsupported(payload, err_body):
+            if _llm_strip_unsupported(payload, err_body, base_url):
                 strip_passes += 1
                 continue
 
@@ -1126,12 +1298,11 @@ async def _llm_post(
             await asyncio.sleep(retry_backoff)
             continue
 
-        if r.status_code in (401, 403) and not LLM_API_KEY:
+        if r.status_code in (401, 403) and not cfg.get("api_key") and not cfg.get("local"):
             raise RuntimeError(
                 f"{label}: HTTP {r.status_code} — nenhuma API key configurada "
-                f"para {LLM_BASE_URL}. Defina LLM_API_KEY (ou "
-                f"OPENROUTER_API_KEY) no Modules/.env; provider local em "
-                f"localhost não exige key."
+                f"para {base_url}. Configure a chave do provedor nas "
+                f"configurações; provider local em localhost não exige key."
             )
 
         return r
@@ -1148,6 +1319,7 @@ async def _openrouter_post_with_retry(
     stream: bool = False,
     model: str = MAIN_MODEL,
     headers: Optional[dict[str, str]] = None,
+    provider: Optional[dict] = None,
 ):
     """
     Executa POST no /chat/completions do provider configurado, com retry
@@ -1155,15 +1327,17 @@ async def _openrouter_post_with_retry(
 
     Retorna tupla: (client, model_name, response_obj | stream_ctx).
     """
-    client = await _get_llm_client()
+    cfg = provider or _active_provider_cfg()
+    client = await _get_provider_client(cfg)
     payload = {**json_payload, "model": model, "stream": stream}
 
     if stream:
         # No streaming, devolvemos o context manager — 5xx/erro de rede
         # dentro do stream é tratado por quem consome (ver /chat/stream).
-        return client, model, await _llm_post(payload, stream=True, label="LLM /chat", headers=headers)
+        return client, model, await _llm_post(
+            payload, stream=True, label="LLM /chat", headers=headers, provider=cfg)
 
-    r = await _llm_post(payload, label="LLM /chat", headers=headers)
+    r = await _llm_post(payload, label="LLM /chat", headers=headers, provider=cfg)
     return client, model, r
 
 
@@ -3451,6 +3625,7 @@ class ChatRequest(BaseModel):
         ),
     )
     model: Optional[str] = Field(default=None, description="Override do modelo para esta chamada (WebUI). None = MAIN_MODEL (LLM_MODEL).")
+    provider_id: Optional[str] = Field(default=None, description="Provedor cadastrado do modelo escolhido (provider_profiles.json). None = provedor ativo.")
 
     # ── NEW (projetos): escopo ativo de memória (slug ou None/"general").
     # Repassado pelo orchestrator (re-afirmado a cada turno — a memory pode
@@ -3533,6 +3708,7 @@ class ToolUseRequest(BaseModel):
     affinity: Optional[str] = Field(default=None, description="Chave de afinidade de cache (filho/fork usa a do pai).")
     grammar: Optional[str] = Field(default=None, description="Mantido por compatibilidade com chamadores antigos do llama-server. No OpenRouter, quando presente, ativamos response_format=json_object (equivalente aproximado de GBNF). A resposta vem em message.content e o caller é responsável por parsear.")
     model: Optional[str] = Field(default=None, description="Override do modelo para esta chamada (WebUI). None = MAIN_MODEL (LLM_MODEL).")
+    provider_id: Optional[str] = Field(default=None, description="Provedor cadastrado do modelo escolhido (provider_profiles.json). None = provedor ativo.")
     temperature: float = Field(default=0.3, ge=0.0, le=2.0)
     max_tokens: int = Field(default=4096, ge=1, le=32000)
     reasoning_effort: Optional[str] = Field(
@@ -3620,7 +3796,8 @@ async def llm_config_reload(req: LlmConfigReloadRequest,
     provided = authorization.removeprefix("Bearer ").strip()
     if expected and provided != expected:
         return {"ok": False, "reason": "unauthorized"}
-    result = await reload_llm_config(req.base_url, req.api_key, req.model, req.local)
+    result = await reload_llm_config(
+        req.base_url, req.api_key, req.model, req.local, req.provider_id)
     return {"ok": True, **result}
 
 
@@ -3693,6 +3870,7 @@ async def chat(req: ChatRequest):
             req.session_id,
         )
     try:
+        chat_model, chat_provider = _resolve_provider(req.model, req.provider_id)
         client_used, model_used, r = await _openrouter_post_with_retry(
             json_payload={
                 "messages":    messages,
@@ -3700,8 +3878,9 @@ async def chat(req: ChatRequest):
                 **_reasoning_payload_extra(req.thinking_depth),
             },
             stream=False,
-            model=req.model or MAIN_MODEL,
+            model=chat_model,
             headers=_cache_headers(req.affinity or req.session_id),
+            provider=chat_provider,
         )
         r.raise_for_status()
     except httpx.HTTPStatusError as e:
@@ -3837,6 +4016,11 @@ async def chat_stream(req: ChatRequest):
     if req.reasoning_effort:
         reasoning_extra = {"reasoning": {"effort": req.reasoning_effort}}
 
+    try:
+        stream_model, stream_provider = _resolve_provider(req.model, req.provider_id)
+    except RuntimeError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     # ── Confidence-watch: pede logprobs por token ao OpenRouter ────────────
     # Vale nos dois modos (CHAT e TOOLS). No TOOLS o guard no loop de
     # streaming impede a interrupção com tool_calls em montagem; a leitura de
@@ -3845,7 +4029,7 @@ async def chat_stream(req: ChatRequest):
     # ── NEW: backend sem logprobs (400 memorizado em _LLM_UNSUPPORTED) →
     # vigia desligado já na hora, sem gastar um request p/ descobrir. O probe
     # do vigia continua p/ o caso do backend ACEITAR logprobs e só ignorá-los.
-    if watch_confidence and "logprobs" in _LLM_UNSUPPORTED:
+    if watch_confidence and "logprobs" in _unsupported_for(stream_provider["base_url"]):
         log.warning("LLM: watch_confidence ignorado — o backend rejeitou logprobs nesta sessão.")
         watch_confidence = False
 
@@ -3948,6 +4132,10 @@ async def chat_stream(req: ChatRequest):
         full_response = ""       # texto exposto ao usuário (sem os blocos <MEMORY_CORRECTION>)
         full_reasoning = ""
         tool_calls_acc: dict[int, dict] = {}   # index -> tool_call em montagem
+        # Progresso dos tool_calls em montagem: (nome, len(arguments)) da
+        # última emissão por índice. A UI mostra "preparando edição/escrita"
+        # enquanto o modelo ainda está escrevendo a chamada, antes de executar.
+        emitted_tc: dict[int, tuple[str, int]] = {}
         finish_reason: Optional[str] = None
         t0 = time.perf_counter()
         cached_tokens = 0
@@ -3964,8 +4152,18 @@ async def chat_stream(req: ChatRequest):
         watch_chunks_no_lp = 0  # chunks de conteúdo observados sem nenhum logprob
         current_messages = list(messages)   # cresce a cada correção (novo request)
 
+        # ── Guardrail de loop: detectores de repetição degenerada ──────────
+        # Dois detectores independentes (reasoning e content) para não misturar
+        # os buffers. A ação (interromper + prefill) vive no bloco abaixo.
+        reasoning_detector = LoopDetector() if LOOP_GUARD_ENABLED else None
+        content_detector = LoopDetector() if LOOP_GUARD_ENABLED else None
+        loop_breaks = 0
+        loop_aborted = False
+        loop_source = ""
+
         while True:
             interrupted_for_correction = False
+            interrupted_for_loop = False
 
             # Retry simples p/ falhas transitórias (5xx/rede/429) do provider
             # (strip de capability em 400 acontece dentro de _llm_post, antes
@@ -3974,8 +4172,9 @@ async def chat_stream(req: ChatRequest):
                 client_used, model_used, r_ctx = await _execute_inference(
                     json_payload={**payload, "messages": current_messages},
                     stream=True,
-                    model=req.model or MAIN_MODEL,
+                    model=stream_model,
                     headers=_cache_headers(req.affinity or req.session_id),
+                    provider=stream_provider,
                 )
 
                 try:
@@ -4035,11 +4234,19 @@ async def chat_stream(req: ChatRequest):
                                 if finish:
                                     finish_reason = finish
 
-                                if req.stream_reasoning:
-                                    reasoning = delta_obj.get("reasoning_content", "") or delta_obj.get("reasoning", "")
-                                    if reasoning:
-                                        full_reasoning += reasoning
+                                reasoning = delta_obj.get("reasoning_content", "") or delta_obj.get("reasoning", "")
+                                if reasoning:
+                                    full_reasoning += reasoning
+                                    if req.stream_reasoning:
                                         yield f"data: {json.dumps({'reasoning': reasoning})}\n\n"
+                                    if reasoning_detector is not None and reasoning_detector.feed(reasoning):
+                                        log.warning(
+                                            f"[LOOP-GUARD] loop no reasoning ({reasoning_detector.last_reason}) "
+                                            f"após {len(full_reasoning)} chars — interrompendo geração."
+                                        )
+                                        interrupted_for_loop = True
+                                        loop_source = "reasoning"
+                                        break
 
                                 # ── Fragments de tool_calls: apenas ACUMULA aqui.
                                 # A "ativação" das tools acontece ao FINAL da
@@ -4060,6 +4267,16 @@ async def chat_stream(req: ChatRequest):
                                         entry["function"]["name"] += fn["name"]
                                     if fn.get("arguments"):
                                         entry["function"]["arguments"] += fn["arguments"]
+                                    cur_name = entry["function"]["name"]
+                                    cur_args = entry["function"]["arguments"]
+                                    prev_emit = emitted_tc.get(idx)
+                                    if cur_name and (
+                                        prev_emit is None
+                                        or prev_emit[0] != cur_name
+                                        or len(cur_args) - prev_emit[1] >= 160
+                                    ):
+                                        emitted_tc[idx] = (cur_name, len(cur_args))
+                                        yield f"data: {json.dumps({'tool_call_progress': {'index': idx, 'id': entry.get('id') or '', 'name': cur_name, 'arguments_head': cur_args[:8000]}})}\n\n"
 
                                 content = delta_obj.get("content", "") or ""
                                 if not content:
@@ -4072,6 +4289,14 @@ async def chat_stream(req: ChatRequest):
 
                                 full_response += content
                                 yield f"data: {json.dumps({'delta': content})}\n\n"
+                                if content_detector is not None and content_detector.feed(content):
+                                    log.warning(
+                                        f"[LOOP-GUARD] loop no content ({content_detector.last_reason}) "
+                                        f"após {len(full_response)} chars — interrompendo geração."
+                                    )
+                                    interrupted_for_loop = True
+                                    loop_source = "content"
+                                    break
 
                                 # TTS incremental apenas quando não há tools na
                                 # jogada — com tools, o content pode ser texto
@@ -4163,6 +4388,55 @@ async def chat_stream(req: ChatRequest):
                     yield f"data: {json.dumps({'error': str(e)})}\n\n"
                     return
 
+            # ── LOOP DETECTADO: interrompe e retoma com prefill ─────────────
+            # A conexão de streaming já foi fechada (break no async for). O
+            # modelo "ouve" o próprio aviso como se tivesse acabado de gerar e
+            # continua a partir dali. Cap de LOOP_GUARD_MAX_BREAKS por request;
+            # estourou o cap, aborta com aviso explícito (fallback).
+            if interrupted_for_loop:
+                loop_breaks += 1
+                if loop_breaks > LOOP_GUARD_MAX_BREAKS:
+                    loop_aborted = True
+                    log.warning(
+                        f"[LOOP-GUARD] cap de {LOOP_GUARD_MAX_BREAKS} interrupções "
+                        "atingido — abortando a geração."
+                    )
+                    yield f"data: {json.dumps({'loop_break': {'action': 'abort', 'source': loop_source, 'breaks': loop_breaks}})}\n\n"
+                    yield f"data: {json.dumps({'delta': LOOP_GUARD_ABORT_NOTICE})}\n\n"
+                    full_response += LOOP_GUARD_ABORT_NOTICE
+                    tool_calls_acc.clear()
+                    emitted_tc.clear()
+                    break
+
+                prefill_text = "\n\n" + LOOP_GUARD_PREFILL
+                if loop_source == "reasoning":
+                    base = full_reasoning[-LOOP_GUARD_CONTEXT_CHARS:]
+                    current_messages = messages + [{
+                        "role": "assistant",
+                        "content": base + prefill_text,
+                    }]
+                    full_reasoning += prefill_text
+                    yield f"data: {json.dumps({'reasoning': prefill_text})}\n\n"
+                else:
+                    base = full_response[-max(LOOP_GUARD_CONTEXT_CHARS * 2, 4000):]
+                    current_messages = messages + [{
+                        "role": "assistant",
+                        "content": base + prefill_text,
+                    }]
+                    full_response += prefill_text
+                    yield f"data: {json.dumps({'delta': prefill_text})}\n\n"
+
+                yield f"data: {json.dumps({'loop_break': {'action': 'prefill', 'source': loop_source, 'breaks': loop_breaks}})}\n\n"
+                # Novo request recomeça as tool_calls do zero — descarta
+                # fragmentos parciais do passe interrompido.
+                tool_calls_acc.clear()
+                emitted_tc.clear()
+                if reasoning_detector is not None:
+                    reasoning_detector.reset()
+                if content_detector is not None:
+                    content_detector.reset()
+                continue
+
             if not interrupted_for_correction:
                 break   # resposta terminou normalmente — sai do while de passes
 
@@ -4243,6 +4517,8 @@ async def chat_stream(req: ChatRequest):
             f"cached: {cached_tokens} tokens"
             + (f" | memory_corrections: {watch_events_used}" if watch_confidence else "")
             + (f" | watch_logprobs: {watch_lp_seen}" if watch_confidence else "")
+            + (f" | loop_breaks: {loop_breaks}" if loop_breaks else "")
+            + (" | loop_aborted" if loop_aborted else "")
         )
         if watch_confidence and watch_lp_seen == 0:
             log.warning(
@@ -4452,6 +4728,7 @@ async def _openrouter_tool_call(
     reasoning_effort: Optional[str] = None,
     affinity: Optional[str] = None,
     model: Optional[str] = None,
+    provider_id: Optional[str] = None,
 ) -> tuple[dict, str, dict, bool]:
     """
     Executa tool call no provider configurado (LLM_BASE_URL).
@@ -4477,8 +4754,9 @@ async def _openrouter_tool_call(
     Retorna (message_dict, model_used, fallback_used=False sempre — um
     único provider configurado, sem fallback entre provedores).
     """
+    tool_model, tool_provider = _resolve_provider(model, provider_id)
     payload: dict = {
-        "model":       (model or "").strip() or MAIN_MODEL,
+        "model":       tool_model,
         "messages":    messages,
         "temperature": temperature,
     }
@@ -4500,6 +4778,7 @@ async def _openrouter_tool_call(
         max_retries=max_retries,
         label="LLM /chat/tools",
         headers=_cache_headers(affinity),
+        provider=tool_provider,
     )
 
     if r.status_code == 200:
@@ -4508,7 +4787,7 @@ async def _openrouter_tool_call(
         message = choice["message"]
         if isinstance(message, dict):
             message["_finish_reason"] = choice.get("finish_reason")
-        return message, (model or "").strip() or MAIN_MODEL, _normalize_usage(data.get("usage") or {}), False
+        return message, tool_model, _normalize_usage(data.get("usage") or {}), False
 
     # Erro de contexto grande demais: não faz sentido retentar
     try:
@@ -4573,6 +4852,7 @@ async def chat_tools(req: ToolUseRequest):
             reasoning_effort=req.reasoning_effort,
             affinity=req.affinity or req.session_id,
             model=req.model,
+            provider_id=req.provider_id,
         )
     except RequestTooLargeError as e:
         elapsed_ms = (time.perf_counter() - t0) * 1000

@@ -113,8 +113,8 @@ import datetime
 import httpx
 import socket
 import ipaddress
-from urllib.parse import urlparse
-from fastapi import FastAPI, HTTPException
+from urllib.parse import quote, urlparse
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 import regex as re
@@ -424,9 +424,8 @@ TOOL_REGISTRY_ENABLED = os.getenv("AVA_TOOL_REGISTRY", "1").strip().lower() in (
 CODEMODE_ENABLED = os.getenv("AVA_CODEMODE", "1").strip().lower() in (
     "1", "true", "yes", "on",
 )
-CODEMODE_TIMEOUT_MS = max(1_000, int(os.getenv("AVA_CODEMODE_TIMEOUT_MS", "180000")))
-# 0 = sem limite de chamadas dentro de um mesmo `execute`. O timeout por
-# execução (CODEMODE_TIMEOUT_MS) continua sendo o guarda-corpo.
+# 0 = sem limite de chamadas dentro de um mesmo `execute`. O tempo de execução
+# é informado pelo modelo no argumento obrigatório `timeout_ms` da tool.
 CODEMODE_MAX_TOOL_CALLS = max(0, int(os.getenv("AVA_CODEMODE_MAX_TOOL_CALLS", "0")))
 CODEMODE_MAX_OUTPUT_CHARS = max(1_000, int(os.getenv("AVA_CODEMODE_MAX_OUTPUT_CHARS", "200000")))
 SKILL_CATALOG_ENABLED = os.getenv("AVA_SKILL_CATALOG", "1").strip().lower() in (
@@ -987,33 +986,26 @@ def _session_finalize_turn(sid: str, assistant_text: str) -> bool:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Auto-update: retomada do MESMO turno após o self_update reiniciar o processo
+# Retomada durável do MESMO turno a partir de `session_resume`
 # ══════════════════════════════════════════════════════════════════════════════
-# O alpha-mcp `self_update` só valida a instalação e devolve "queued". Quem
-# controla o restart é este loop: assim que o resultado da tool é persistido
-# (role=tool), o turno é interrompido, a pendência fica em `session_resume` e o
-# script do host recria o container. No boot, `_resume_pending_turns()` relê a
-# pendência e continua O MESMO loop a partir do histórico durável — já com o
-# código novo, sem precisar de uma nova mensagem do usuário.
-SELF_UPDATE_TOOL_SUFFIX = "__self_update"
-SELF_INSTALL_DIR_DEFAULT = "~/.local/opt/alpha-ai"
+# Alguns eventos adiam a continuação do turno (ex.: job de shell em background
+# que termina depois do loop). A pendência fica em `session_resume` e
+# `_resume_pending_turns()` continua o MESMO loop a partir do histórico durável.
 try:
-    SELF_RESUME_MAX_ATTEMPTS = max(1, int(os.getenv("AVA_SELF_RESUME_MAX_ATTEMPTS", "2")))
+    RESUME_MAX_ATTEMPTS = max(1, int(os.getenv("AVA_RESUME_MAX_ATTEMPTS", "2")))
 except (TypeError, ValueError):
-    SELF_RESUME_MAX_ATTEMPTS = 2
-SELF_RESUME_PROMPT = (
-    "SYSTEM NOTICE: the code update was applied and the process restarted. "
-    "Continue exactly where you stopped, now running the new code. Do not "
-    "call self_update again for this same change."
+    RESUME_MAX_ATTEMPTS = 2
+RESUME_PROMPT = (
+    "SYSTEM NOTICE: the previous step finished and the turn is continuing. "
+    "Continue from where it stopped without repeating work already done."
 )
-_RESTART_REQUESTS: dict[str, dict[str, Any]] = {}
 
 # ── Shell em background: job desacoplado com notificação ao loop ──────────
 # host_shell(background=true) devolve job_id na hora; o processo continua no
 # host (Manager). Um poller consulta o status: se o loop da sessão está
 # ativo, a notificação entra no histórico (recarregado a cada passo); se o
 # turno já acabou, a pendência vai para session_resume (kind=shell_job) e o
-# loop é retomado com a resposta injetada — mesmo mecanismo do self_update.
+# loop é retomado com a resposta injetada.
 try:
     SHELL_BACKGROUND_ENABLED = os.getenv("AVA_SHELL_BACKGROUND", "1") != "0"
 except Exception:
@@ -1022,10 +1014,6 @@ SHELL_JOB_POLL_S = 5.0
 SHELL_JOB_TAIL_CHARS = 8000
 _SHELL_JOB_WATCHING: set[str] = set()
 _RESUMING: set[str] = set()
-
-
-def _is_self_update_tool(name: str) -> bool:
-    return name == "self_update" or name.endswith(SELF_UPDATE_TOOL_SUFFIX)
 
 
 _BOOK_EXCERPT_PREFIX = "AVA_BOOK_EXCERPTS:"
@@ -1053,135 +1041,24 @@ def _extract_book_excerpts(result: Any) -> tuple[Any, Optional[dict]]:
     return result[first_nl + 1:], payload
 
 
-def _host_path_expr(path: str) -> str:
-    """Caminho com ~/ expandido pelo shell DO HOST (o container tem outro HOME)."""
-    raw = (path or "").strip() or SELF_INSTALL_DIR_DEFAULT
-    if raw.startswith("~/"):
-        return '"$HOME"/' + shlex.quote(raw[2:])
-    return shlex.quote(raw)
-
-
-def _self_update_shell_command(spec: dict[str, Any]) -> str:
-    """Comando que roda `scripts/self-update.sh` em background NO HOST."""
-    install = (str(spec.get("install_dir") or "").strip()
-               or os.getenv("AVA_SELF_INSTALL_DIR", "").strip()
-               or SELF_INSTALL_DIR_DEFAULT)
-    d = _host_path_expr(install)
-    log = f"{d}/logs/self-update.log"
-    parts = [
-        f"mkdir -p {d}/logs && nohup bash {d}/scripts/self-update.sh",
-        "--mode", shlex.quote(str(spec.get("mode") or "reload")),
-        "--install-dir", d,
-        "--services", shlex.quote(str(spec.get("services") or "ava alpha-mcp")),
-        "--delay", "0",
-        "--log", log,
-    ]
-    if spec.get("source"):
-        parts += ["--source", shlex.quote(str(spec["source"]))]
-    if spec.get("version"):
-        parts += ["--version", shlex.quote(str(spec["version"]))]
-    return " ".join(parts) + " >/dev/null 2>&1 < /dev/null & echo started"
-
-
-def _capture_self_update(
-    applied_outcomes: list[dict[str, Any]],
-    req: "ExecuteRequest",
-    sid: str,
-    eid: str,
-    *,
-    resume: Optional[dict[str, Any]],
-) -> Optional[dict[str, Any]]:
-    """Persiste a pendência de resume e devolve a spec do restart, se houver."""
-    if resume is not None:
-        # Turno retomado não dispara outro restart (evita loop de boot).
-        return None
-    spec: Optional[dict[str, Any]] = None
-    for out in applied_outcomes:
-        if out.get("success") and out.get("restart_spec") is not None:
-            spec = out.get("restart_spec") or {}
-            break
-    if spec is None:
-        return None
-    store = _session_store()
-    if store is None:
-        log.warning("[self_update] session store indisponível — restart cancelado")
-        return None
-    payload = {
-        "input": req.input,
-        "cwd": req.cwd,
-        "lang": req.lang,
-        "source": req.source,
-        "model": req.model,
-        "context_mode": req.context_mode,
-        "project": _resolve_turn_project(req, sid),
-        "restart": spec,
-    }
-    try:
-        store.set_resume(sid, eid, payload, attempts=0)
-    except Exception as e:
-        log.error(f"[self_update] falha ao persistir o resume: {type(e).__name__}: {e}")
-        return None
-    return {"sid": sid, "eid": eid, "spec": spec}
-
-
-async def _fire_self_update_restart(restart: dict[str, Any]) -> None:
-    """Dispara o script no host; se o processo não cair, retoma localmente."""
-    await asyncio.sleep(1.5)
-    spec = restart.get("spec") or {}
-    mode = str(spec.get("mode") or "reload")
-    cmd = _self_update_shell_command(spec)
-    try:
-        r = await state.process_manager_client.post(
-            "/host/shell",
-            json={"command": cmd, "cwd": None, "timeout_s": 30},
-            timeout=45.0,
-        )
-        if r.status_code >= 400:
-            log.error(f"[self_update] /host/shell {r.status_code}: {r.text[:300]}")
-            await _resume_pending_turns()
-            return
-    except Exception as e:
-        log.error(f"[self_update] falha ao iniciar o restart: {type(e).__name__}: {e}")
-        await _resume_pending_turns()
-        return
-    # Watchdog: o restart recria o container e mata este processo. Se ele
-    # continuar vivo (script falhou), o turno é retomado aqui mesmo.
-    watchdog = 90.0 if mode == "reload" else 1800.0
-    await asyncio.sleep(watchdog)
-    log.warning(
-        f"[self_update] processo ainda vivo após {int(watchdog)}s (mode={mode}) — "
-        "retomando o turno localmente."
-    )
-    await _resume_pending_turns()
-    # Shell jobs que sobreviveram ao restart: reanexa o watcher de cada
-    # sessão com job pendente (o processo continua no host, via Manager).
-    try:
-        _store0 = _session_store()
-        if _store0 is not None:
-            for _job in _store0.pending_shell_jobs(limit=50):
-                _spawn(_watch_shell_jobs(str(_job.get("session_id") or "")))
-    except Exception as e:
-        log.warning(f"[shell_job] falha ao reanexar watchers no boot: {type(e).__name__}: {e}")
-
-
 async def _resume_pending_turns() -> None:
-    """Continua no boot os turnos interrompidos por um self_update."""
+    """Continua no boot os turnos adiados que ficaram pendentes no store."""
     store = _session_store()
     if store is None:
         return
     try:
         rows = store.pending_resumes(limit=4)
     except Exception as e:
-        log.warning(f"[self_update] falha ao ler pendências: {type(e).__name__}: {e}")
+        log.warning(f"[resume] falha ao ler pendências: {type(e).__name__}: {e}")
         return
     for row in rows:
         sid = str(row.get("session_id") or "")
         if not sid or sid in _RESUMING:
             continue
         attempts = int(row.get("attempts") or 0)
-        if attempts >= SELF_RESUME_MAX_ATTEMPTS:
+        if attempts >= RESUME_MAX_ATTEMPTS:
             log.warning(
-                f"[self_update] resume de {sid[:8]} excedeu {attempts} tentativa(s) — descartando"
+                f"[resume] resume de {sid[:8]} excedeu {attempts} tentativa(s) — descartando"
             )
             store.clear_resume(sid)
             continue
@@ -1202,18 +1079,17 @@ async def _resume_pending_turns() -> None:
             )
             resume = {
                 "resume_of": row.get("execution_id"),
-                "spec": data.get("restart") or {},
-                "kind": data.get("kind") or "self_update",
+                "kind": data.get("kind") or "shell_job",
                 "shell_job": data.get("shell_job"),
             }
             log.warning(
-                f"[self_update] retomando turno de {sid[:8]} "
-                f"(tentativa {attempts + 1}/{SELF_RESUME_MAX_ATTEMPTS})"
+                f"[resume] retomando turno de {sid[:8]} "
+                f"(tentativa {attempts + 1}/{RESUME_MAX_ATTEMPTS})"
             )
             async for _ in _execute_stream_generator(req, resume=resume):
                 pass
         except Exception as e:
-            log.exception(f"[self_update] resume de {sid[:8]} falhou: {type(e).__name__}: {e}")
+            log.exception(f"[resume] resume de {sid[:8]} falhou: {type(e).__name__}: {e}")
         finally:
             _RESUMING.discard(sid)
             try:
@@ -1226,6 +1102,7 @@ async def _summarize_for_compaction(
     prompt: str,
     model: Optional[str] = None,
     on_delta: Optional[Any] = None,
+    provider_id: Optional[str] = None,
 ) -> str:
     """Chama o modelo principal para produzir o resumo de compactação.
 
@@ -1235,10 +1112,12 @@ async def _summarize_for_compaction(
     """
     messages = [{"role": "user", "content": prompt}]
     if on_delta is None:
-        message = await _llm_chat(messages, temperature=0.2, model=model)
+        message = await _llm_chat(
+            messages, temperature=0.2, model=model, provider_id=provider_id)
     else:
         message = await _llm_chat_stream(
             messages, temperature=0.2, model=model, on_delta=on_delta,
+            provider_id=provider_id,
         )
     return str(message.get("content") or "")
 
@@ -1315,6 +1194,7 @@ async def _maybe_precompute(
     eid: str = "",
     extra_text: str = "",
     model: Optional[str] = None,
+    provider_id: Optional[str] = None,
 ) -> bool:
     """Inicia um resumo em background quando a janela está perto do teto."""
     compactor = _compactor()
@@ -1329,7 +1209,8 @@ async def _maybe_precompute(
     started = compactor.maybe_precompute(
         sid,
         state["entries"],
-        lambda prompt: _summarize_for_compaction(prompt, model=model),
+        lambda prompt: _summarize_for_compaction(
+            prompt, model=model, provider_id=provider_id),
         ceiling_tokens=state["ceiling"],
         total=state["total"],
     )
@@ -1348,6 +1229,7 @@ async def _maybe_compact(
     extra_text: str = "",
     force: bool = False,
     model: Optional[str] = None,
+    provider_id: Optional[str] = None,
     on_event: Optional[Any] = None,
 ) -> bool:
     """Compacta o histórico se o request estimado passar do limiar.
@@ -1392,6 +1274,7 @@ async def _maybe_compact(
                 prompt,
                 model=model,
                 on_delta=_on_summary_delta if on_event is not None else None,
+                provider_id=provider_id,
             ),
             reason=reason,
             on_event=on_event,
@@ -1545,6 +1428,22 @@ EXECUTOR_TIMEOUTS: dict[str, float] = {
     "use_skill": 15.0, "skill_file": 15.0,  # leitura local (disco) — rápido
     "view_image": 30.0,  # leitura de imagem no host via Manager
 }
+
+def _mcp_timeout_for_tool(tool_name: str, args: Any) -> float:
+    """Timeout efetivo de uma tool MCP; host_shell respeita o timeout_s
+    escolhido pelo modelo (sem teto fixo por tool)."""
+    short = str(tool_name or "").replace(".", "__").split("__")[-1]
+    if short == "host_shell" and isinstance(args, dict):
+        if args.get("background"):
+            return 60.0
+        try:
+            requested = float(args.get("timeout_s") or 0)
+        except (TypeError, ValueError):
+            requested = 0.0
+        if requested > 0:
+            return requested + 30.0
+    return EXECUTOR_TIMEOUTS.get(tool_name, MCP_CALL_TIMEOUT)
+
 
 MAX_CONTEXT_CHARS = 3000
 DEFAULT_TOP_K     = 5
@@ -1819,10 +1718,10 @@ _PERSONA = _load_persona()
 def _record_persona_usage(sid: str) -> None:
     """Grava no session store a persona usada neste turno.
 
-    É a rede de segurança do self_update: o modo release extrai o zip por
-    cima da instalação e o resource/persona.json do pacote sobrescreve o do
-    usuário. Com o histórico, o boot recupera a última persona efetivamente
-    usada em vez de voltar ao default do pacote.
+    É a rede de segurança de uma reinstalação: o zip extraído por cima
+    sobrescreve o resource/persona.json do usuário. Com o histórico, o boot
+    recupera a última persona efetivamente usada em vez de voltar ao default
+    do pacote.
     """
     store = _session_store()
     if store is None:
@@ -2061,6 +1960,12 @@ class ExecuteRequest(BaseModel):
     # O provider (base URL/key) continua sendo o do Modules/.env; só o ID do
     # modelo muda por turno, então trocar de modelo não reinicia o stack.
     model:         Optional[str]  = Field(None, max_length=200)
+    # Provedor cadastrado do modelo escolhido (quando o chat usa um modelo de
+    # outro provedor sem trocar o ativo). None = provedor ativo.
+    provider_id:   Optional[str]  = Field(None, max_length=64)
+    # Primeira mensagem de configurações iniciais (WebUI): injeta a instrução
+    # do fluxo mcp-setup no tail dinâmico e espera o marcador de conclusão.
+    initial_setup: bool           = False
     # Modo de contexto escolhido pelo usuário na WebUI (Shift+Tab/clique).
     # "conversational" = janela ST + episódios; "execution" = histórico completo.
     context_mode:  Optional[Literal["conversational", "execution"]] = None
@@ -2300,10 +2205,19 @@ async def lifespan(app: FastAPI):
         if recovered:
             log.warning(f"[subagent] {recovered} job(s) órfão(s) marcados como interrupted")
 
-    # Turnos interrompidos por um self_update (o processo foi recriado para
-    # aplicar o código) continuam sozinhos no boot, a partir do histórico já
-    # persistido. Roda depois do startup para os clientes HTTP estarem prontos.
+    # Turnos adiados que ficaram pendentes no store continuam sozinhos no boot,
+    # a partir do histórico já persistido. Roda depois do startup para os
+    # clientes HTTP estarem prontos.
     _spawn(_resume_pending_turns())
+    # Shell jobs que sobreviveram ao restart: reanexa o watcher de cada sessão
+    # com job pendente (o processo continua no host, via Manager).
+    try:
+        _store0 = _session_store()
+        if _store0 is not None:
+            for _job in _store0.pending_shell_jobs(limit=50):
+                _spawn(_watch_shell_jobs(str(_job.get("session_id") or "")))
+    except Exception as e:
+        log.warning(f"[shell_job] falha ao reanexar watchers no boot: {type(e).__name__}: {e}")
 
     log.info("Orchestrator pronto — todos os clientes HTTP inicializados")
     yield
@@ -2457,7 +2371,21 @@ class _StreamedTTS:
     Falha de síntese de um chunk = buraco na fala, nunca derruba o turno
     (payload None pula a posição sem travar a sequência)."""
 
-    BOUNDARIES = ".!?\n"
+    # Fronteira de frase: . ! ? … seguidos de espaço, sem cortar em
+    # decimais/versões (1.601, v6.0), abreviações (Dr.) nem siglas (U.S.A.);
+    # linha em branco também encerra a frase.
+    _SENTENCE_END = re.compile(
+        r"[.!?…]"
+        r"(?!\w)"
+        r"(?<!\w\.\w\.)"
+        r"(?<!\w\.\w)"
+        r"(?<![A-Z][a-z]\.)"
+        r"(?<![A-Z]\.)"
+        r"(?!\.)"
+        r"[\"'”’)\]]*"
+        r"\s+"
+        r"|\n\s*\n"
+    )
     # Gate do 1º chunk: 2+ frases ou 25+ palavras acumuladas. Preambulos
     # curtos de turno intermediário raramente chegam lá — reduz a chance de
     # o usuário ouvir texto que vai ser seguido de tool_call.
@@ -2481,11 +2409,11 @@ class _StreamedTTS:
             return
         self._buf += delta
         while True:
-            idx = next((i for i, ch in enumerate(self._buf) if ch in self.BOUNDARIES), -1)
-            if idx < 0:
+            m = self._SENTENCE_END.search(self._buf)
+            if not m:
                 break
-            sent = self._buf[:idx + 1].strip()
-            self._buf = self._buf[idx + 1:]
+            sent = self._buf[:m.start() + 1].strip()
+            self._buf = self._buf[m.end():]
             if sent:
                 self._ready.append(sent)
 
@@ -3482,12 +3410,13 @@ def _mcp_spec_for_step(spec: dict, dispatch: dict, req: "ExecuteRequest") -> Too
 
     async def execute(args: dict[str, Any], _ctx: ToolContext, _name: str = name):
         server, mcp_tool_name = dispatch[_name]
-        timeout = EXECUTOR_TIMEOUTS.get(_name, MCP_CALL_TIMEOUT)
+        timeout = _mcp_timeout_for_tool(_name, args)
         if server in CDP_BROWSERS:
             await _ensure_browser()
         call_data = await _mcp_call_with_retry(
             server, mcp_tool_name, args, timeout, req.cwd,
             safe=_is_parallel_safe(_name, "mcp"),
+            chat_id=_ctx.session_id,
         )
         result = call_data.get("result") or ""
         if call_data.get("is_error"):
@@ -3680,41 +3609,59 @@ async def _record_segment_usage(recall_hits: list[dict], final_response: str,
                                 sid: str, turn_id: str, query: str = "") -> None:
     """Verifica uso real dos segmentos recuperados e envia ao serviço de memória.
 
-    Funil: sobreposição lexical alta → used; zero → surfaced; faixa ambígua →
-    juiz LLM (se habilitado) ou unknown. Roda em background após a resposta.
+    Funil: sobreposição lexical alta → used (atalho barato); todo o resto
+    (inclusive overlap zero, que pode ser paráfrase) → juiz LLM em lote (se
+    habilitado) ou unknown — nunca `surfaced` só por não repetir palavras.
+    Roda em background após a resposta.
     """
     if not recall_hits or not final_response:
         return
     try:
-        from Modules.segment_memory.verifier import verify_usage_async, llm_judge_usage
+        from Modules.segment_memory.verifier import (
+            verify_usage_batch_async, llm_judge_usage_batch,
+        )
     except Exception as e:
         log.debug(f"[_record_segment_usage] verifier indisponível ({e})")
         return
 
-    judge_fn = None
+    batch_judge_fn = None
     if _SEGMENT_USAGE_JUDGE:
-        async def _judge(memory_text: str, answer_text: str):
-            return await llm_judge_usage(
-                state.llm_client, memory_text, answer_text,
+        async def _batch_judge(texts: list[str], answer_text: str):
+            return await llm_judge_usage_batch(
+                state.llm_client, texts, answer_text,
                 timeout=20.0, model=_SEGMENT_USAGE_JUDGE_MODEL,
             )
-        judge_fn = _judge
+        batch_judge_fn = _batch_judge
 
-    seg_hits = [
-        h for h in recall_hits
-        if (h.get("source") or "").startswith("segment:")
-        and (h.get("source") or "") != "segment:turn"
-        and h.get("role") != "context"
-    ]
+    # Deduplica por id (o union de recalls de vários steps pode repetir o
+    # mesmo segmento). O teto vale só para o juiz LLM; os demais continuam
+    # sendo classificados pelo atalho lexical e, sem juiz, viram unknown —
+    # nunca negativo.
+    max_judge = max(1, int(os.getenv("AVA_SEGMENT_USAGE_JUDGE_MAX", "12")))
+    seg_hits: list[dict] = []
+    seen_ids: set = set()
+    for h in recall_hits:
+        src = h.get("source") or ""
+        if not src.startswith("segment:") or src == "segment:turn":
+            continue
+        if h.get("role") == "context":
+            continue
+        hid = h.get("id")
+        if hid is not None:
+            if hid in seen_ids:
+                continue
+            seen_ids.add(hid)
+        seg_hits.append(h)
     if not seg_hits:
         return
 
+    texts = [h.get("text") or "" for h in seg_hits]
+    results = await verify_usage_batch_async(
+        texts, final_response, batch_judge_fn=batch_judge_fn,
+        max_judge=max_judge,
+    )
     items: list[dict] = []
-    for h in seg_hits:
-        try:
-            res = await verify_usage_async(h.get("text") or "", final_response, judge_fn=judge_fn)
-        except Exception:
-            res = None
+    for h, res in zip(seg_hits, results):
         if res is None:
             continue
         items.append({
@@ -5014,6 +4961,7 @@ async def _run_subagent_job(
             source=req.source,
             max_steps=req.max_steps,
             model=model or req.model,
+            provider_id=req.provider_id,
         )
         _steps, final, _ = await _run_tool_loop(
             child_req, eid, child_id, on_event=on_child_event,
@@ -5578,8 +5526,8 @@ def _shell_job_from_tool(tool_name: str, output: Any) -> Optional[dict[str, Any]
     alpha-mcp repassa como JSON. Só interessa quando há job_id — o shell
     síncrono (stdout/exit_code) nunca entra aqui.
     """
-    name = str(tool_name or "")
-    if not name.endswith("__host_shell"):
+    name = str(tool_name or "").replace(".", "__")
+    if not (name == "host_shell" or name.endswith("__host_shell")):
         return None
     data: Any = output
     if isinstance(data, str):
@@ -5601,13 +5549,13 @@ def _shell_job_from_tool(tool_name: str, output: Any) -> Optional[dict[str, Any]
 
 def _record_shell_job(
     job: dict[str, Any], args: dict[str, Any], sid: str, eid: str
-) -> None:
+) -> bool:
     """Persiste o vínculo sessão↔job e garante o watcher da sessão."""
     if not SHELL_BACKGROUND_ENABLED:
-        return
+        return False
     store = _session_store()
     if store is None:
-        return
+        return False
     try:
         store.record_shell_job(
             job_id=str(job["job_id"]),
@@ -5619,8 +5567,9 @@ def _record_shell_job(
         )
     except Exception as e:
         log.warning(f"[shell_job] falha ao registrar job: {type(e).__name__}: {e}")
-        return
+        return False
     _spawn(_watch_shell_jobs(sid))
+    return True
 
 
 def _shell_job_notification(job: dict[str, Any], status: dict[str, Any]) -> str:
@@ -5654,36 +5603,39 @@ async def _deliver_shell_job(job: dict[str, Any], status: dict[str, Any]) -> Non
     if not sid:
         return
     text = _shell_job_notification(job, status)
-    try:
-        store.append_message(
-            sid,
-            {
-                "role": "user",
-                "content": text,
-                "metadata": {
-                    "shell_job": {
-                        "job": job.get("job_id"),
-                        "status": status.get("status"),
-                        "exit_code": status.get("exit_code"),
-                    }
+    active = _session_turn_active(sid)
+    if active:
+        # Turno em andamento: a notificação entra no histórico do store e o
+        # loop a recarrega no próximo passo, sem novo POST /execute.
+        try:
+            store.append_message(
+                sid,
+                {
+                    "role": "user",
+                    "content": text,
+                    "metadata": {
+                        "shell_job": {
+                            "job": job.get("job_id"),
+                            "status": status.get("status"),
+                            "exit_code": status.get("exit_code"),
+                        }
+                    },
                 },
-            },
-        )
-    except Exception as e:
-        log.warning(f"[shell_job] falha ao injetar notificação: {type(e).__name__}: {e}")
+            )
+        except Exception as e:
+            log.warning(f"[shell_job] falha ao injetar notificação: {type(e).__name__}: {e}")
+            return
+        try:
+            store.mark_shell_job_notified(str(job.get("job_id") or ""))
+        except Exception:
+            pass
         return
-    try:
-        store.mark_shell_job_notified(str(job.get("job_id") or ""))
-    except Exception:
-        pass
-    if _session_turn_active(sid):
-        # O loop recarrega o histórico do store a cada passo: a notificação
-        # entra na próxima chamada ao LLM sem nenhum empurrão extra.
-        return
-    # Loop encerrado: persiste a pendência e retoma já, sem esperar reboot.
+    # Loop encerrado: a retomada é um turno novo cujo input é a notificação.
+    # Não gravamos a mensagem aqui (evita user duplicado: notificação +
+    # "(continuar)"); o próprio loop a persiste ao montar o turno.
     payload = {
         "kind": "shell_job",
-        "input": "(continuar)",
+        "input": text,
         "cwd": job.get("cwd"),
         "lang": "pt",
         "source": None,
@@ -5697,6 +5649,10 @@ async def _deliver_shell_job(job: dict[str, Any], status: dict[str, Any]) -> Non
     except Exception as e:
         log.warning(f"[shell_job] falha ao persistir resume: {type(e).__name__}: {e}")
         return
+    try:
+        store.mark_shell_job_notified(str(job.get("job_id") or ""))
+    except Exception:
+        pass
     _spawn(_resume_pending_turns())
 
 
@@ -5723,6 +5679,17 @@ async def _watch_shell_jobs(sid: str) -> None:
                 return
             for job in jobs:
                 job_id = str(job.get("job_id") or "")
+                # Encerrado manualmente na UI (killed, notified=1) ou já
+                # notificado por outra via: não notifica nem retoma o modelo.
+                try:
+                    current = store.get_shell_job(job_id) or {}
+                except Exception:
+                    current = {}
+                if current and (
+                    current.get("notified")
+                    or str(current.get("status") or "") in ("killed", "cancelled")
+                ):
+                    continue
                 try:
                     r = await state.process_manager_client.post(
                         "/host/shell/status",
@@ -5798,7 +5765,7 @@ def _build_tool_snapshot(
 
         async def execute(args: dict[str, Any], _ctx: ToolContext, _name: str = name):
             server, mcp_tool_name = mcp_dispatch[_name]
-            timeout = EXECUTOR_TIMEOUTS.get(_name, MCP_CALL_TIMEOUT)
+            timeout = _mcp_timeout_for_tool(_name, args)
             if server in CDP_BROWSERS:
                 await _ensure_browser()
             call_data = await _mcp_call_with_retry(
@@ -5808,6 +5775,7 @@ def _build_tool_snapshot(
                 timeout,
                 req.cwd,
                 safe=_is_parallel_safe(_name, "mcp"),
+                chat_id=_ctx.session_id,
             )
             result = call_data.get("result") or ""
             if call_data.get("is_error"):
@@ -5859,12 +5827,13 @@ def _host_write_tool(name: str) -> Optional[str]:
 
 
 def _redact_tool_args(payload: dict[str, Any]) -> dict[str, Any]:
-    """Argumentos seguros para a UI: corta valores gigantes (conteúdo de
-    arquivo, base64) para o evento não carregar megabytes."""
+    """Argumentos seguros para a UI: mantém o conteúdo das chamadas
+    completo; só corta valores realmente gigantes (conteúdo de arquivo,
+    base64) para o evento não carregar megabytes."""
     out: dict[str, Any] = {}
     for key, value in (payload or {}).items():
-        if isinstance(value, str) and len(value) > 600:
-            out[key] = value[:600] + f"… ({len(value)} chars)"
+        if isinstance(value, str) and len(value) > 20_000:
+            out[key] = value[:20_000] + f"… ({len(value)} chars)"
         else:
             out[key] = value
     return out
@@ -6060,7 +6029,6 @@ def _build_codemode_snapshot(
         base,
         runtime,
         catalog,
-        timeout_ms=CODEMODE_TIMEOUT_MS,
         max_tool_calls=CODEMODE_MAX_TOOL_CALLS,
         max_output_chars=CODEMODE_MAX_OUTPUT_CHARS,
         on_tool_result=_after_tool,
@@ -6383,6 +6351,7 @@ def _is_parallel_safe(tool_name: str, kind: str = "mcp") -> bool:
 async def _mcp_call_with_retry(
     server: str, tool: str, args: dict, timeout: float, cwd: Optional[str],
     safe: bool,
+    chat_id: Optional[str] = None,
 ) -> dict:
     """POST /servers/{server}/call com UM retry de infraestrutura para tools
     idempotentes. Não retenta erro de negócio (is_error) nem 4xx. Um 5xx ou
@@ -6396,7 +6365,8 @@ async def _mcp_call_with_retry(
                     f"/servers/{server}/call",
                     json={"tool": tool, "arguments": args,
                           "timeout": timeout,
-                          **({"cwd": cwd} if cwd else {})},
+                          **({"cwd": cwd} if cwd else {}),
+                          **({"chat_id": chat_id} if chat_id else {})},
                 ),
                 timeout=timeout + 10.0,
             )
@@ -6771,7 +6741,8 @@ async def _llm_chat(messages: list[dict], tools: Optional[list[dict]] = None,
                      reasoning_effort: Optional[str] = None,
                      session_id: Optional[str] = None,
                      affinity: Optional[str] = None,
-                     model: Optional[str] = None) -> dict:
+                     model: Optional[str] = None,
+                     provider_id: Optional[str] = None) -> dict:
     """
     Chama o LLM.py (porta 4003) via seu endpoint real de tool-calling,
     /chat/tools, e retorna a mensagem completa (content + tool_calls).
@@ -6788,6 +6759,8 @@ async def _llm_chat(messages: list[dict], tools: Optional[list[dict]] = None,
     payload: dict = {"messages": messages, "temperature": temperature}
     if model:
         payload["model"] = model
+    if provider_id:
+        payload["provider_id"] = provider_id
     if session_id:
         payload["session_id"] = session_id
     if affinity:
@@ -6854,11 +6827,12 @@ class _LLMNoRetryError(RuntimeError):
 
 async def _llm_chat_stream(messages: list[dict], tools: Optional[list[dict]] = None,
                            temperature: float = 0.0, max_tokens: Optional[int] = None,
-                           on_delta=None, on_thinking=None,
+                           on_delta=None, on_thinking=None, on_tool_progress=None,
                            reasoning_effort: Optional[str] = None,
                            session_id: Optional[str] = None,
                            affinity: Optional[str] = None,
-                           model: Optional[str] = None) -> dict:
+                           model: Optional[str] = None,
+                           provider_id: Optional[str] = None) -> dict:
     """
     Variante STREAMING de _llm_chat: fala com o /chat/stream do LLM.py no modo
     TOOLS (messages + tools) e consome o SSE devolvido. Cada fragmento de
@@ -6899,6 +6873,8 @@ async def _llm_chat_stream(messages: list[dict], tools: Optional[list[dict]] = N
                      "watch_confidence": _WATCH_CONFIDENCE}
     if model:
         payload["model"] = model
+    if provider_id:
+        payload["provider_id"] = provider_id
     _reasoning_effort = (reasoning_effort
                          or os.environ.get("AVA_REASONING_EFFORT", "")).strip().lower() or None
     if _reasoning_effort:
@@ -6964,6 +6940,19 @@ async def _llm_chat_stream(messages: list[dict], tools: Optional[list[dict]] = N
                         piece = evt.get("reasoning") or ""
                         if piece and on_thinking is not None and attempt == 0:
                             await on_thinking(piece)
+                    elif "loop_break" in evt:
+                        # Guardrail de loop do LLM.py: a geração foi cortada e
+                        # retomada com prefill (ou abortada no cap). Só loga —
+                        # o texto/prefill já chega como delta/reasoning normal.
+                        lb = evt.get("loop_break") or {}
+                        log.warning(
+                            f"[LOOP-GUARD] {lb.get('action')} no {lb.get('source')} "
+                            f"(interrupção {lb.get('breaks')})"
+                        )
+                    elif "tool_call_progress" in evt:
+                        prog = evt.get("tool_call_progress") or {}
+                        if prog and on_tool_progress is not None and attempt == 0:
+                            await on_tool_progress(prog)
                     elif "tool_calls" in evt:
                         tool_calls_final = evt.get("tool_calls") or []
                     elif evt.get("done"):
@@ -7014,7 +7003,8 @@ async def _llm_chat_stream(messages: list[dict], tools: Optional[list[dict]] = N
     # o próprio ciclo de retry; sem streaming, a resposta sai em bloco único).
     log.warning("LLM.py /chat/stream falhou após retries — caindo para /chat/tools síncrono")
     return await _llm_chat(messages, tools=tools, temperature=temperature, max_tokens=max_tokens,
-                           reasoning_effort=_reasoning_effort, model=model)
+                           reasoning_effort=_reasoning_effort, model=model,
+                           provider_id=provider_id)
 
 
 def _tools_system_prompt(think_instruction: Optional[str] = None, lang_hint: Optional[str] = None,
@@ -7149,11 +7139,21 @@ def _tools_system_prompt(think_instruction: Optional[str] = None, lang_hint: Opt
             "When the user asks how a delegated task is going, call",
             "`subagent_status` (sessionID or jobID) instead of guessing — it",
             "returns the job state, the last tool calls and the files written.",
-            "For long shell commands, use the executor's background/start_process tool",
-            "when available and do not poll for completion.",
+            "Choose an explicit timeout for every shell/tool execution. For long",
+            "shell commands use host_shell(background=true) and do not poll for completion.",
             "</subagents>",
             "",
         ] if SUBAGENTS_ENABLED else []),
+        "<shell>",
+        "Use host_shell(background=true) for anything that may take more than a few",
+        "seconds: builds, installs/downloads, tests, servers, data scripts, training.",
+        "In background mode the call returns job_id immediately and does not hold the",
+        "tool queue; the process keeps running after the turn ends until it finishes or",
+        "is killed with host_shell_kill. Check progress only when needed with",
+        "host_shell_status (no sleep/poll loop). Use synchronous host_shell only for",
+        "quick commands (<~20s); a synchronous shell can be cancelled when the turn ends.",
+        "</shell>",
+        "",
         "<autonomy>",
         "Act without asking when the action is reversible and low-risk. Reversible means you",
         "can undo it or it leaves no lasting effect: reading files, searching, listing, looking",
@@ -7386,7 +7386,8 @@ async def _force_finish(history: list[dict], eid: str,
                         lang_hint: Optional[str] = None,
                         reason: str = "max_steps",
                         session_id: Optional[str] = None,
-                        model: Optional[str] = None) -> str:
+                        model: Optional[str] = None,
+                        provider_id: Optional[str] = None) -> str:
     """
     Rede de segurança do teto de turnos (max_steps): chamada quando o loop
     atinge o teto sem o modelo ter entregado a resposta final (texto puro
@@ -7417,6 +7418,7 @@ async def _force_finish(history: list[dict], eid: str,
             session_id=session_id,
             affinity=_session_affinity(session_id) if session_id else None,
             model=model,
+            provider_id=provider_id,
         )
         text = (message.get("content") or "").strip()
         if text:
@@ -7448,6 +7450,199 @@ async def _force_finish(history: list[dict], eid: str,
     return fallback["pt"] if not lang else fallback["en"]
 
 
+def _compact_mcp_schema(schema: Any) -> dict:
+    """Resumo do input_schema para o prompt de geração de exemplos."""
+    if not isinstance(schema, dict):
+        return {"properties": {}, "required": []}
+    props = schema.get("properties") or {}
+    out_props: dict[str, Any] = {}
+    for key, val in props.items():
+        if not isinstance(val, dict):
+            continue
+        item: dict[str, Any] = {}
+        kind = val.get("type")
+        if not kind and isinstance(val.get("anyOf"), list):
+            kind = "|".join(
+                str(part.get("type")) for part in val["anyOf"]
+                if isinstance(part, dict) and part.get("type")
+            ) or None
+        if kind:
+            item["type"] = kind
+        desc = str(val.get("description") or "").strip()
+        if desc:
+            item["description"] = desc[:160]
+        if isinstance(val.get("enum"), list):
+            item["enum"] = [str(x)[:40] for x in val["enum"][:10]]
+        out_props[str(key)] = item
+    required = schema.get("required")
+    return {
+        "properties": out_props,
+        "required": [str(x) for x in required] if isinstance(required, list) else [],
+    }
+
+
+def _parse_mcp_examples(text: str, expected: list[str]) -> Optional[dict[str, list[str]]]:
+    """Extrai {tool: [frases]} da resposta do modelo; None se inválida."""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*", "", raw)
+        raw = re.sub(r"\s*```$", "", raw)
+    start, end = raw.find("{"), raw.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(raw[start:end + 1])
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    out: dict[str, list[str]] = {}
+    for name in expected:
+        val = data.get(name)
+        if isinstance(val, str):
+            val = [val]
+        if not isinstance(val, list):
+            return None
+        phrases: list[str] = []
+        for item in val:
+            s = str(item or "").strip()
+            if s and s not in phrases:
+                phrases.append(s)
+        if not phrases:
+            return None
+        out[name] = phrases[:5]
+    return out
+
+
+async def _run_mcp_initial_setup(req: ExecuteRequest, eid: str,
+                                 on_event=None) -> tuple[bool, str]:
+    """Configurações iniciais de MCPs conduzidas PELO CÓDIGO.
+
+    O código lista servidores/tools, descobre quais estão sem exemplos, chama
+    o modelo selecionado no chat APENAS para escrever as frases-gatilho em
+    português (em lotes pequenos, sem tools/loop) e salva/re-sincroniza tudo.
+    """
+    try:
+        r = await state.mcp_client.get("/servers", timeout=30.0)
+        r.raise_for_status()
+        servers = (r.json() or {}).get("servers") or []
+    except Exception as e:
+        msg = f"mcp_manager indisponível ao listar servidores: {type(e).__name__}: {e}"
+        log.warning(f"[{eid[:8]}] setup inicial: {msg}")
+        return False, msg
+
+    model = (req.model or "").strip() or None
+    provider_id = (req.provider_id or "").strip() or None
+    batch_size = 6
+    total_tools = 0
+    total_servers = 0
+    errors: list[str] = []
+
+    for srv in servers:
+        name = str(srv.get("name") or "").strip()
+        if not name or srv.get("enabled") is False:
+            continue
+        try:
+            tr = await state.mcp_client.get(f"/servers/{name}/tools", timeout=30.0)
+            tr.raise_for_status()
+            tools = (tr.json() or {}).get("tools") or []
+        except Exception as e:
+            errors.append(f"{name}: falha ao listar tools ({type(e).__name__})")
+            continue
+        existing = srv.get("examples") if isinstance(srv.get("examples"), dict) else {}
+        pending: list[dict] = []
+        for t in tools:
+            if not isinstance(t, dict):
+                continue
+            tname = str(t.get("name") or "").strip()
+            if not tname:
+                continue
+            have = existing.get(tname) or t.get("examples") or []
+            if not isinstance(have, list) or len(have) < 2:
+                pending.append(t)
+        if not pending:
+            continue
+        log.info(f"[{eid[:8]}] setup inicial: '{name}' — {len(pending)} tool(s) sem exemplos suficientes")
+        updates: dict[str, list[str]] = {}
+        for pos in range(0, len(pending), batch_size):
+            batch = pending[pos:pos + batch_size]
+            payload = [{
+                "name": str(t.get("name") or ""),
+                "description": " ".join(str(t.get("description") or "").split())[:500],
+                "input_schema": _compact_mcp_schema(t.get("input_schema")),
+            } for t in batch]
+            messages = [
+                {"role": "system", "content": (
+                    "Você gera exemplos de acionamento (frases-gatilho em português do Brasil) "
+                    "para tools de servidores MCP. Para cada tool recebida, escreva de 3 a 5 frases "
+                    "curtas e naturais que um usuário brasileiro digitaria para pedir essa ação, "
+                    "usando a descrição e o input_schema reais (não invente capacidades). Responda "
+                    "SOMENTE com um objeto JSON válido no formato {\"nome_da_tool\": [\"frase 1\", ...]} "
+                    "com TODAS as tools recebidas; sem texto extra, sem markdown."
+                )},
+                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+            ]
+            expected = [str(t.get("name") or "") for t in batch]
+            parsed = None
+            last_err = ""
+            for attempt in range(2):
+                try:
+                    msg = await asyncio.wait_for(
+                        _llm_chat(
+                            messages, tools=None, temperature=0.2,
+                            max_tokens=max(700, 220 * len(batch)),
+                            model=model, provider_id=provider_id,
+                        ),
+                        timeout=120.0,
+                    )
+                    parsed = _parse_mcp_examples(msg.get("content") or "", expected)
+                    if parsed:
+                        break
+                    last_err = "resposta sem JSON válido"
+                except Exception as e:
+                    last_err = f"{type(e).__name__}: {e}"
+                log.warning(
+                    f"[{eid[:8]}] setup inicial: lote de '{name}' tentativa {attempt + 1} falhou: {last_err}"
+                )
+            if parsed:
+                updates.update(parsed)
+            else:
+                errors.append(f"{name}: {len(batch)} tool(s) sem exemplos ({last_err})")
+        if updates:
+            try:
+                pr = await state.mcp_client.post(
+                    f"/servers/{name}/examples",
+                    json={"examples": updates, "replace": False},
+                    timeout=180.0,
+                )
+                pr.raise_for_status()
+                total_servers += 1
+                total_tools += len(updates)
+                log.info(
+                    f"[{eid[:8]}] setup inicial: '{name}' — {len(updates)} tool(s) atualizada(s) e sincronizada(s)"
+                )
+            except Exception as e:
+                errors.append(f"{name}: falha ao salvar exemplos ({type(e).__name__})")
+                log.warning(f"[{eid[:8]}] setup inicial: salvar exemplos de '{name}' falhou: {e}")
+
+    if errors:
+        summary = (
+            f"Configurações iniciais incompletas: {total_tools} tool(s) em "
+            f"{total_servers} servidor(es) atualizada(s), mas houve falha: "
+            + "; ".join(errors[:6])
+        )
+        return False, summary[:600]
+    if total_tools == 0:
+        return True, "Todos os servidores MCP já têm exemplos suficientes — nada a alterar."
+    summary = (
+        f"Configurações iniciais concluídas: exemplos em português gerados para "
+        f"{total_tools} tool(s) em {total_servers} servidor(es) MCP."
+    )
+    return True, summary
+
+
 def _build_agent_skills_query(user_input: str, st_turns: Optional[list[dict]] = None) -> str:
     """Monta a query de seleção de Agent Skills com contexto conversacional.
 
@@ -7470,6 +7665,27 @@ def _build_agent_skills_query(user_input: str, st_turns: Optional[list[dict]] = 
 # Tool-calling loop (substitui router MiniLM + CoT/DAG)
 # ══════════════════════════════════════════════════════════════════════════════
 
+async def _cancel_chat_mcp_calls(sid: str) -> None:
+    """Avisa o Manager que o turno do chat terminou/cancelou.
+
+    O Manager encerra só as chamadas sequenciais (shell síncrono + chamadas
+    MCP em andamento) e as sessões/filas MCP desse chat. Shell em background
+    é desacoplado e continua rodando até terminar ou ser encerrado.
+    """
+    if not sid:
+        return
+    try:
+        r = await state.mcp_client.post(
+            f"/chats/{quote(sid, safe='')}/cancel", timeout=10.0
+        )
+        if r.status_code >= 400:
+            log.debug(
+                f"[mcp_cancel] chat {sid[:12]} respondeu HTTP {r.status_code}"
+            )
+    except Exception as e:
+        log.debug(f"[mcp_cancel] falha ao cancelar chat {sid[:12]}: {type(e).__name__}: {e}")
+
+
 async def _run_tool_loop(req: ExecuteRequest, eid: str, sid: str,
                           on_event=None,
                           resume: Optional[dict[str, Any]] = None
@@ -7490,6 +7706,7 @@ async def _run_tool_loop(req: ExecuteRequest, eid: str, sid: str,
                                                      resume=resume)
             finally:
                 _close_turn(project)
+                await _cancel_chat_mcp_calls(sid)
 
 
 async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
@@ -7535,6 +7752,35 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
     # Persona usada neste turno vai para o histórico: se uma reinstalação
     # sobrescrever resource/persona.json, o boot recupera daqui.
     _record_persona_usage(sid)
+
+    # ── Configurações iniciais: código conduz; modelo só gera exemplos ──────
+    setup_text = str(req.input or "").strip()
+    setup_requested = bool(getattr(req, "initial_setup", False)) or (
+        setup_text.lower().startswith("iniciando configurações iniciais")
+    )
+    setup_only = setup_text.lower().startswith("iniciando configurações iniciais")
+    setup_marker_suffix = ""
+    if setup_requested:
+        setup_ok, setup_summary = await _run_mcp_initial_setup(req, eid, on_event)
+        setup_marker = (
+            "[[CONFIGURACOES_INICIAIS_OK]]" if setup_ok
+            else "[[CONFIGURACOES_INICIAIS_FALHA: "
+                 + setup_summary.replace("]", ")")[:300] + "]]"
+        )
+        if setup_only:
+            _session_append_user(sid, req.input)
+            final_setup = f"{setup_summary}\n\n{setup_marker}"
+            _session_append(sid, {"role": "assistant", "content": final_setup})
+            if on_event:
+                await on_event("delta", final_setup)
+            step = StepResult(
+                step=0, executor="initial_setup",
+                action="configurações iniciais dos MCPs",
+                success=setup_ok, result=setup_summary,
+                error=None if setup_ok else setup_summary,
+            )
+            return [step], final_setup, []
+        setup_marker_suffix = setup_marker
 
     # ── A: Recall de memória em background ──────────────────────────────────
     # Dispara JÁ, em paralelo com a descoberta de tools — o custo do recall
@@ -7778,6 +8024,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             sid, _append_prompt_block(system_prompt, dynamic_prompt), tools_schema,
             eid=eid, extra_text=req.input,
             model=(req.model or "").strip() or None,
+            provider_id=(req.provider_id or "").strip() or None,
             on_event=on_event,
         ):
             st_turns = _session_history(sid, mode=context_mode) or []
@@ -7788,6 +8035,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             sid, _append_prompt_block(system_prompt, dynamic_prompt), tools_schema,
             eid=eid, extra_text=req.input,
             model=(req.model or "").strip() or None,
+            provider_id=(req.provider_id or "").strip() or None,
         )
 
     # Hora exata vive aqui (mensagem user), não no system prompt — o prefixo
@@ -7861,11 +8109,11 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
     # reanexados na posição cronológica em que nasceram (_assemble_history).
     turn_blocks: list[dict] = []
     if resume is not None:
-        # ── Retomada do MESMO turno (self_update) ──────────────────────────
-        # O histórico já termina no resultado da tool que pediu o restart;
-        # NÃO re-adiciona a pergunta do usuário (dois user consecutivos
-        # quebrariam o chat template). A leitura precisa manter os tools
-        # finais — o recorte normal os descarta.
+        # ── Retomada do MESMO turno ────────────────────────────────────────
+        # O histórico já termina no resultado da tool; NÃO re-adiciona a
+        # pergunta do usuário (dois user consecutivos quebrariam o chat
+        # template). A leitura precisa manter os tools finais — o recorte
+        # normal os descarta.
         recovered = _session_history(sid, keep_trailing_tools=True, mode=context_mode) or []
         if recovered:
             _last = recovered[-1]
@@ -7890,16 +8138,15 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             _session_append_user(sid, user_content)
         else:
             # Aviso transitório no tail dinâmico (não persistido): orienta a
-            # continuação com o código novo e evita um segundo self_update.
-            # Não vira mensagem user — o tool result precisa poder ser seguido
-            # pelo assistant no chat template.
+            # continuação do turno retomado. Não vira mensagem user — o tool
+            # result precisa poder ser seguido pelo assistant no chat template.
             dynamic_prompt = _append_prompt_block(
                 dynamic_prompt,
-                "## Self-update resume\n" + SELF_RESUME_PROMPT,
+                "## Resume\n" + RESUME_PROMPT,
             )
             history = [{"role": "system", "content": system_prompt}, *recovered]
             log.info(
-                f"[{eid[:8]}] turno retomado após self_update "
+                f"[{eid[:8]}] turno retomado "
                 f"(resume_of={(resume or {}).get('resume_of')})"
             )
     else:
@@ -8040,9 +8287,15 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             _reason_sep["flush"] = False
             reasoning_buf.append(prefix + piece)
             await on_event("reasoning", prefix + piece)
+
+        # Progresso dos tool_calls que o modelo ainda está escrevendo: a UI
+        # mostra "Preparando edição/escrita/…" antes de a tool executar.
+        async def on_tool_progress(prog: dict[str, Any]) -> None:
+            await on_event("tool_call_progress", {"step": turn, **prog})
     else:
         on_delta = None
         on_thinking = None
+        on_tool_progress = None
         reasoning_buf = []
 
     # ── Eficiência de uso de tokens (custo/tempo) ──────────────────────────
@@ -8056,6 +8309,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                         or (_SETTINGS.get("reasoning_effort") or "")
                         or os.getenv("AVA_REASONING_EFFORT", "")).strip().lower() or None
     turn_model = (req.model or "").strip() or None
+    turn_provider = (req.provider_id or "").strip() or None
 
     overflow_compacted = False   # compactação forçada de overflow já tentada
     overflow_rejections = 0      # degraus de shrink consumidos
@@ -8075,6 +8329,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             final_response = await _force_finish(
                 _assemble_history(system_prompt, history[1:], turn_blocks),
                 eid, lang_hint=req.lang, session_id=sid, model=turn_model,
+                provider_id=turn_provider,
             )
             _session_append(sid, {"role": "assistant", "content": final_response})
             # Chamada de fechamento é síncrona (_llm_chat) — delta único.
@@ -8091,6 +8346,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
         await _maybe_precompute(
             sid, _append_prompt_block(system_prompt, _turn_blocks_text(turn_blocks)),
             tools_schema, eid=eid, extra_text=req.input, model=turn_model,
+            provider_id=turn_provider,
         )
 
         # ── Passo 1: LLM responde, podendo incluir tool_calls estruturadas ──
@@ -8103,16 +8359,19 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                 message = await _llm_chat_stream(request_history, tools=tools_schema,
                                                  temperature=0.3, on_delta=on_delta,
                                                  on_thinking=on_thinking,
+                                                 on_tool_progress=on_tool_progress,
                                                  reasoning_effort=reasoning_effort,
                                                  session_id=sid,
                                                  affinity=_session_affinity(sid),
-                                                 model=turn_model)
+                                                 model=turn_model,
+                                                 provider_id=turn_provider)
             else:
                 message = await _llm_chat(request_history, tools=tools_schema, temperature=0.3,
                                           reasoning_effort=reasoning_effort,
                                           session_id=sid,
                                           affinity=_session_affinity(sid),
-                                          model=turn_model)
+                                          model=turn_model,
+                                          provider_id=turn_provider)
         except asyncio.CancelledError:
             log.warning(f"[{eid[:8]}] Turn {turn}: execução interrompida — cancelando step")
             raise
@@ -8141,7 +8400,8 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                 if await _maybe_compact(
                     sid, _append_prompt_block(system_prompt, _turn_blocks_text(turn_blocks)),
                     tools_schema, reason="overflow", eid=eid, force=True,
-                    model=turn_model, on_event=on_event,
+                    model=turn_model, provider_id=turn_provider,
+                    on_event=on_event,
                 ):
                     system_prompt = _with_compaction_summary(system_prompt, sid)
                     recovered = _session_history(sid, keep_trailing_tools=True, mode=context_mode) or []
@@ -8335,7 +8595,6 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             used_mcp = False
             used_skill: Optional[str] = None
             used_mcp_names: list[str] = []
-            restart_spec: Optional[dict[str, Any]] = None
             mcp_is_error = False
             t0 = time.perf_counter()
             _metric_inc("tool_calls_total")
@@ -8374,13 +8633,18 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                                 resolved = name if name in mcp_dispatch else name.replace(".", "__", 1)
                                 if resolved in mcp_dispatch:
                                     used_mcp_names.append(resolved)
-                                if _is_self_update_tool(resolved):
-                                    # Code Mode não expõe os args aqui; o
-                                    # script usa os defaults (reload, ~/.local/opt).
-                                    restart_spec = {}
-                                _job = _shell_job_from_tool(name, call.get("result"))
+                                _job = _shell_job_from_tool(resolved, call.get("result"))
                                 if _job is not None:
-                                    _record_shell_job(_job, {}, sid, eid)
+                                    _args = call.get("input") if isinstance(call.get("input"), dict) else {}
+                                    if _record_shell_job(_job, _args, sid, eid) and on_event:
+                                        await on_event("shell_job", {
+                                            "action": "started",
+                                            "session_id": sid,
+                                            "job_id": _job.get("job_id"),
+                                            "command": str(_args.get("command") or ""),
+                                            "pid": _job.get("pid"),
+                                            "log_path": _job.get("log_path"),
+                                        })
                         err = None
                     else:
                         result = None
@@ -8405,7 +8669,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                         # e no corpo do request (teto do call_tool no manager —
                         # com folga de 10s pra overhead de rede/spawn).
                         server, mcp_tool_name = mcp_dispatch[tool_name]
-                        mcp_timeout = EXECUTOR_TIMEOUTS.get(tool_name, MCP_CALL_TIMEOUT)
+                        mcp_timeout = _mcp_timeout_for_tool(tool_name, args)
                         # Tools de browser (CDP_BROWSERS) precisam do Chrome do
                         # host aberto — o tray garante (best-effort, FORA do
                         # teto de timeout da tool, para não comer o orçamento
@@ -8415,6 +8679,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                         call_data = await _mcp_call_with_retry(
                             server, mcp_tool_name, args, mcp_timeout, req.cwd,
                             safe=_is_parallel_safe(tool_name, "mcp"),
+                            chat_id=sid,
                         )
                         # Conteúdo MCP chega como texto joinado dos blocos
                         # textuais (TextContent etc.) — formato que
@@ -8441,8 +8706,6 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                 result, success = None, False
                 _metric_inc("tool_failures_by_category", category)
             lat = round((time.perf_counter() - t0) * 1000, 2)
-            if success and restart_spec is None and _is_self_update_tool(tool_name):
-                restart_spec = dict(args) if isinstance(args, dict) else {}
 
             # Preview de artefato: evento próprio para a WebUI. No Code Mode
             # as chamadas MCP acontecem dentro de `execute` e são repassadas
@@ -8450,7 +8713,16 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
             if success and tool_name != "execute":
                 _job = _shell_job_from_tool(tool_name, result)
                 if _job is not None:
-                    _record_shell_job(_job, args if isinstance(args, dict) else {}, sid, eid)
+                    _args = args if isinstance(args, dict) else {}
+                    if _record_shell_job(_job, _args, sid, eid) and on_event:
+                        await on_event("shell_job", {
+                            "action": "started",
+                            "session_id": sid,
+                            "job_id": _job.get("job_id"),
+                            "command": str(_args.get("command") or ""),
+                            "pid": _job.get("pid"),
+                            "log_path": _job.get("log_path"),
+                        })
                 preview = _preview_from_tool(tool_name, result)
                 if preview and on_event:
                     await on_event("preview", preview)
@@ -8500,7 +8772,6 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                 "tool_content": _tool_message_content(result, success=success, err=err),
                 "used_mcp": used_mcp, "used_skill": used_skill,
                 "used_mcp_names": used_mcp_names,
-                "restart_spec": restart_spec,
                 "nested_timeline": nested_bucket,
             }
 
@@ -8579,6 +8850,10 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                 for rec in prepared:
                     await on_event("tool_call", await _tool_call_event(rec))
                 _reason_sep["flush"] = True
+                # Garante que a UI receba/renderize a linha da tool antes de
+                # a execução começar (o evento entra na fila SSE; sem ceder o
+                # loop uma tool instantânea podia concluir no mesmo frame).
+                await asyncio.sleep(0.06)
 
             outcomes: list[Optional[dict[str, Any]]] = [None] * len(prepared)
             lanes: dict[str, list[dict[str, Any]]] = {}
@@ -8642,24 +8917,6 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                     }
                 _apply_outcome(out)
 
-        # ── self_update: o turno é interrompido aqui e retomado no boot ──
-        # Roda DEPOIS que todos os resultados do passo foram persistidos
-        # (role=tool). A pendência em `session_resume` garante a continuação
-        # do MESMO turno com o código novo; nada de resposta final aqui.
-        _restart = _capture_self_update(applied_outcomes, req, sid, eid, resume=resume)
-        if _restart is not None:
-            _RESTART_REQUESTS[eid] = _restart
-            log.warning(
-                f"[{eid[:8]}] self_update solicitado — interrompendo o turno "
-                f"para aplicar o código (mode={(_restart.get('spec') or {}).get('mode') or 'reload'})"
-            )
-            step_results.append(StepResult(
-                step=turn, executor="orchestrator",
-                action="self_update — reiniciando para aplicar o código",
-                success=True, result=None,
-            ))
-            return step_results, "", recall_hits
-
         # ── Anti-loop: assinatura EXATA do passo (tools + args + resultados) ──
         # Incluir o resultado distingue repetição travada de polling legítimo:
         # se a saída mudou, há progresso e a sequência zera. O hash evita
@@ -8694,6 +8951,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                     _assemble_history(system_prompt, history[1:], turn_blocks),
                     eid, lang_hint=req.lang, reason="anti_loop",
                     session_id=sid, model=turn_model,
+                    provider_id=turn_provider,
                 )
                 _session_append(sid, {"role": "assistant", "content": final_response})
                 if on_event:
@@ -8864,7 +9122,10 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
     await _maybe_precompute(
         sid, _append_prompt_block(system_prompt, _turn_blocks_text(turn_blocks)),
         tools_schema, eid=eid, extra_text=req.input, model=turn_model,
+        provider_id=turn_provider,
     )
+    if setup_marker_suffix:
+        final_response = (str(final_response or "").rstrip() + "\n\n" + setup_marker_suffix).strip()
     return step_results, final_response, recall_hits
 
 
@@ -9039,11 +9300,21 @@ async def _execute_stream_generator(req: ExecuteRequest, *,
         elif name == "nested_tool":
             # Tool chamada DENTRO do `execute` (Code Mode). Vai com o nome real
             # e, para as tools de escrita/edição, com o diff calculado antes da
-            # execução. Sem espelho no conversation hub: o consumidor Rust não
-            # conhece o evento e falharia na desserialização.
+            # execução. Também espelha no Conversation Hub (o consumidor Rust
+            # ignora eventos desconhecidos) para turnos retomados mostrarem
+            # as tools reais ao vivo, não só depois do `done`.
+            await _mirror_conversation(CONVERSATION_HUB, "nested_tool", data)
             yield _sse("nested_tool", data)
         elif name == "nested_tool_done":
+            await _mirror_conversation(CONVERSATION_HUB, "nested_tool_done", data)
             yield _sse("nested_tool_done", data)
+        elif name == "shell_job":
+            # Job de shell em background iniciado (host_shell background=true),
+            # para a UI mostrar o spinner/aba Shell imediatamente.
+            yield _sse("shell_job", data)
+        elif name == "tool_call_progress":
+            await _mirror_conversation(CONVERSATION_HUB, "tool_call_progress", data)
+            yield _sse("tool_call_progress", data)
         elif name == "preview":
             # Tool artifact_preview publicou um arquivo (já gravado em disco).
             # A WebUI registra o caminho no Manager e abre a aba Artefatos.
@@ -9057,23 +9328,11 @@ async def _execute_stream_generator(req: ExecuteRequest, *,
         elif name in ("compaction_start", "compaction_delta", "compaction_done", "compaction_error"):
             # Compactação de contexto em tempo real: a UI desenha um cartão
             # centralizado (nem usuário nem agente) e preenche o resumo com os
-            # deltas. Espelhado no hub para o turno retomado após self_update.
+            # deltas. Espelhado no hub para acompanhar a retomada do turno.
             await _mirror_conversation(CONVERSATION_HUB, name, data)
             yield _sse(name, data)
 
     await task
-
-    # ── self_update: avisa que o processo vai reiniciar e o turno retoma ────
-    # O evento sai ANTES do `done`: o cliente marca esta bolha como
-    # "reiniciando" (não como erro) e espera a retomada no hub.
-    _restart = _RESTART_REQUESTS.pop(eid, None)
-    if _restart is not None:
-        _restart_payload = {
-            "execution_id": eid, "session_id": sid,
-            "mode": ((_restart.get("spec") or {}).get("mode") or "reload"),
-        }
-        await _mirror_conversation(CONVERSATION_HUB, "restarting", _restart_payload)
-        yield _sse("restarting", _restart_payload)
 
     # NOTA: não há mais yield de "delta" único aqui com a resposta inteira —
     # os deltas agora chegam incrementalmente DURANTE o loop (via on_event),
@@ -9166,12 +9425,6 @@ async def _execute_stream_generator(req: ExecuteRequest, *,
         "total_latency_ms": lat, "errors": errors,
         "dropped_events": dropped_events, "usage": turn_usage,
     })
-
-    if _restart is not None:
-        # Depois do `done` (o cliente já recebeu o aviso): inicia o script do
-        # host, que recria o container e mata este processo. O turno continua
-        # no boot via `_resume_pending_turns`.
-        _spawn(_fire_self_update_restart(_restart))
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -9560,8 +9813,62 @@ async def search(req: SearchRequest):
     except Exception as e:
         raise HTTPException(502, f"Search falhou: {e}")
 
+# ── MCP Manager proxy (para alpha-mcp: configuração/servidores/exemplos) ──
+# O alpha-mcp roda no container e fala com o orchestrator; aqui repassamos
+# autenticado para o mcp_manager embutido no tray (:9001). Mantém o token
+# interno fora do container alpha-mcp e funciona em Linux host-network e
+# bridge (PROCESS/MCP_MANAGER_URL já resolvidos pelo orchestrator).
+async def _mcp_manager_proxy(method: str, path: str, payload: Optional[dict] = None,
+                             timeout: float = 30.0):
+    try:
+        r = await state.mcp_client.request(method, path, json=payload, timeout=timeout)
+    except Exception as e:
+        raise HTTPException(502, f"mcp_manager '{method} {path}' falhou: {type(e).__name__}: {e}")
+    try:
+        content = r.json()
+    except Exception:
+        content = {"error": r.text}
+    return JSONResponse(content=content, status_code=r.status_code)
+
+
+@app.get("/mcp/servers")
+async def mcp_proxy_list_servers():
+    return await _mcp_manager_proxy("GET", "/servers", timeout=15.0)
+
+
+@app.get("/mcp/servers/{name}")
+async def mcp_proxy_get_server(name: str):
+    return await _mcp_manager_proxy("GET", f"/servers/{name}", timeout=15.0)
+
+
+@app.get("/mcp/servers/{name}/tools")
+async def mcp_proxy_server_tools(name: str):
+    return await _mcp_manager_proxy("GET", f"/servers/{name}/tools", timeout=15.0)
+
+
+@app.post("/mcp/servers")
+async def mcp_proxy_register_server(payload: dict):
+    return await _mcp_manager_proxy("POST", "/servers", payload=payload, timeout=30.0)
+
+
+@app.post("/mcp/servers/{name}/sync")
+async def mcp_proxy_sync_server(name: str):
+    return await _mcp_manager_proxy("POST", f"/servers/{name}/sync", payload={}, timeout=180.0)
+
+
+@app.post("/mcp/servers/{name}/examples")
+async def mcp_proxy_server_examples(name: str, payload: dict):
+    return await _mcp_manager_proxy(
+        "POST", f"/servers/{name}/examples", payload=payload, timeout=180.0)
+
+
+@app.delete("/mcp/servers/{name}")
+async def mcp_proxy_delete_server(name: str):
+    return await _mcp_manager_proxy("DELETE", f"/servers/{name}", timeout=30.0)
+
+
 @app.post("/host/{action}")
-async def host_tool_proxy(action: str, payload: dict):
+async def host_tool_proxy(action: str, payload: dict, request: Request):
     """Proxy interno das ferramentas de host do Manager (leitura/busca/shell).
 
     O alpha-mcp roda em container e chama estas rotas via orchestrator; o
@@ -9572,12 +9879,20 @@ async def host_tool_proxy(action: str, payload: dict):
                "shell/background", "shell/status", "shell/kill"}
     if action not in allowed:
         raise HTTPException(404, f"ação de host desconhecida: {action}")
+    # O header X-Ava-Chat-Id vem do alpha-mcp (repassado da sessão MCP do
+    # chat) e identifica o dono do shell síncrono/job background no Manager.
+    chat_id = (request.headers.get("x-ava-chat-id") or "").strip()
+    if chat_id and isinstance(payload, dict) and not payload.get("chat_id"):
+        payload = {**payload, "chat_id": chat_id}
     timeout = 30.0
     if action == "shell":
         try:
-            timeout = min(610.0, float(payload.get("timeout_s") or 60) + 10.0)
+            requested = float(payload.get("timeout_s"))
         except (TypeError, ValueError):
-            timeout = 70.0
+            raise HTTPException(422, "timeout_s obrigatório e deve ser > 0 (segundos)")
+        if requested <= 0:
+            raise HTTPException(422, "timeout_s obrigatório e deve ser > 0 (segundos)")
+        timeout = requested + 10.0
     try:
         r = await state.process_manager_client.post(
             f"/host/{action}", json=payload, timeout=timeout
@@ -9857,8 +10172,11 @@ async def cancel_session_turn(session_id: str):
         if not t.done():
             t.cancel()
             cancelled += 1
-    # Cancelar também descarta uma retomada pendente de self_update: o
-    # usuário pediu para parar, não para continuar depois do boot.
+    # Propaga o cancelamento para o Manager: derruba chamadas sequenciais e
+    # shells síncronos do chat (jobs background continuam).
+    await _cancel_chat_mcp_calls(session_id)
+    # Cancelar também descarta uma retomada pendente: o usuário pediu para
+    # parar, não para continuar depois do boot.
     store = _session_store()
     if store is not None:
         try:
@@ -9866,6 +10184,114 @@ async def cancel_session_turn(session_id: str):
         except Exception:
             pass
     return {"cancelled": cancelled}
+
+
+@app.get("/session/{session_id}/shell-jobs")
+async def session_shell_jobs(session_id: str, active: bool = True, limit: int = 50):
+    """Jobs de shell em background do chat (para a aba Shell da WebUI).
+
+    Cruza o registro no session store com o status vivo do Manager (/proc:
+    líder + filhos/netos, PIDs, exit_code, tail do log). `active=1` (default)
+    filtra apenas os que ainda têm processo rodando.
+    """
+    store = _session_store()
+    if store is None:
+        return {"enabled": False, "jobs": []}
+    lim = max(1, min(int(limit or 50), 200))
+    try:
+        rows = store.list_shell_jobs(
+            session_id=session_id,
+            status="running" if active else None,
+            limit=lim,
+        )
+    except Exception as e:
+        log.warning(f"[shell_job] falha ao listar jobs da sessão: {type(e).__name__}: {e}")
+        return {"enabled": True, "jobs": []}
+
+    async def _enrich(job: dict[str, Any]) -> dict[str, Any]:
+        job_id = str(job.get("job_id") or "")
+        live: dict[str, Any] = {}
+        if job_id:
+            try:
+                r = await state.process_manager_client.post(
+                    "/host/shell/status",
+                    json={"job_id": job_id, "tail_chars": 2000},
+                    timeout=8.0,
+                )
+                if r.status_code < 400:
+                    data = r.json()
+                    if isinstance(data, dict):
+                        live = data
+            except Exception:
+                live = {}
+        out = dict(job)
+        status = str(live.get("status") or job.get("status") or "running")
+        out["status"] = status
+        if live:
+            out["pid"] = live.get("pid")
+            out["main_pid"] = live.get("main_pid")
+            out["pids"] = live.get("pids") or []
+            out["main_exited"] = bool(live.get("main_exited"))
+            out["exit_code"] = live.get("exit_code")
+            out["log_path"] = live.get("log_path") or job.get("log_path")
+            out["stdout_tail"] = str(live.get("stdout_tail") or "")
+        else:
+            out.setdefault("pids", [])
+        try:
+            created = float(job.get("time_created") or time.time())
+            out["elapsed_s"] = max(0.0, time.time() - created)
+        except Exception:
+            out["elapsed_s"] = 0.0
+        out["notified"] = bool(job.get("notified"))
+        return out
+
+    jobs = await asyncio.gather(*(_enrich(j) for j in rows))
+    if active:
+        jobs = [j for j in jobs if str(j.get("status") or "") == "running"]
+    return {"enabled": True, "jobs": list(jobs)}
+
+
+@app.delete("/session/{session_id}/shell-jobs/{job_id}")
+async def kill_session_shell_job(session_id: str, job_id: str):
+    """Encerra manualmente um job background do chat (botão parar da UI).
+
+    Mata o grupo/árvore via Manager, marca o job como killed e notified=1
+    para o watcher não retomar o modelo automaticamente."""
+    store = _session_store()
+    if store is None:
+        raise HTTPException(503, "Session store desabilitado")
+    job = store.get_shell_job(job_id)
+    if job is None or str(job.get("session_id") or "") != session_id:
+        raise HTTPException(404, "job de shell não encontrado neste chat")
+    if str(job.get("status") or "") != "running":
+        return {
+            "ok": True, "killed": False, "job_id": job_id,
+            "status": str(job.get("status") or "unknown"),
+        }
+    try:
+        r = await state.process_manager_client.post(
+            "/host/shell/kill",
+            json={"job_id": job_id, "tail_chars": 1000},
+            timeout=15.0,
+        )
+        if r.status_code >= 400:
+            raise HTTPException(502, f"Manager recusou o kill: HTTP {r.status_code}")
+        live = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, f"falha ao encerrar shell: {type(e).__name__}: {e}")
+    st = str((live or {}).get("status") or "")
+    if st == "running":
+        raise HTTPException(502, "o shell continuou rodando após o kill")
+    try:
+        store.mark_shell_job_killed(job_id, (live or {}).get("exit_code"))
+    except Exception as e:
+        log.warning(f"[shell_job] falha ao marcar job {job_id} como killed: {e}")
+    return {
+        "ok": True, "killed": True, "job_id": job_id,
+        "status": "killed", "exit_code": (live or {}).get("exit_code"),
+    }
 
 
 @app.get("/jobs")
@@ -9904,7 +10330,8 @@ async def cancel_job(job_id: str):
 
 
 @app.post("/session/{session_id}/compact")
-async def compact_session(session_id: str):
+async def compact_session(session_id: str, model: str = "",
+                          provider_id: str = ""):
     store = _session_store()
     compactor = _compactor()
     if store is None or compactor is None:
@@ -9913,8 +10340,13 @@ async def compact_session(session_id: str):
         raise HTTPException(404, f"Session não encontrada: {session_id}")
     entries = store.entries(session_id)
     before = compactor.estimate_entries(entries)
+    use_model = (model or "").strip() or None
+    use_provider = (provider_id or "").strip() or None
     result = await compactor.compact(
-        session_id, entries, _summarize_for_compaction, reason="manual",
+        session_id, entries,
+        lambda prompt: _summarize_for_compaction(
+            prompt, model=use_model, provider_id=use_provider),
+        reason="manual", model=use_model,
     )
     if not result:
         return {"compacted": False, "before_tokens": before, "reason": "nothing_to_compact"}

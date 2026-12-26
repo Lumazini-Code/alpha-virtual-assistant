@@ -148,7 +148,7 @@ class SessionDatabase:
                     time_updated  REAL NOT NULL
                 );
 
-                -- Turno interrompido por um self_update: o orchestrator
+                -- Turno adiado (ex.: shell job em background): o orchestrator
                 -- reagenda a continuação DESTE turno no próximo boot, a
                 -- partir do histórico já persistido (termina em role=tool).
                 CREATE TABLE IF NOT EXISTS session_resume (
@@ -180,8 +180,8 @@ class SessionDatabase:
                     ON shell_job(session_id, status);
 
                 -- Persona efetivamente usada em cada turno. Rede de
-                -- segurança: uma reinstalação (self_update/release) extrai o
-                -- zip por cima e sobrescreve resource/persona.json com o texto
+                -- segurança: uma reinstalação extrai o zip por cima e
+                -- sobrescreve resource/persona.json com o texto
                 -- do pacote; o boot recupera a última persona usada daqui.
                 CREATE TABLE IF NOT EXISTS persona_history (
                     id            INTEGER PRIMARY KEY AUTOINCREMENT,

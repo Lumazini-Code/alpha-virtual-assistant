@@ -17,6 +17,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
+# memory_db importa memory_config como top-level (o processo da API roda com
+# cwd=Modules/memory); sem isso o script falha com ModuleNotFoundError.
+sys.path.insert(0, str(REPO_ROOT / "Modules" / "memory"))
 
 from Modules.segment_memory.importance import train_importance_model
 from Modules.memory.memory_db import MemoryDB

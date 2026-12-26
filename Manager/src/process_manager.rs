@@ -73,9 +73,12 @@ async fn discover_docker(state: &SharedState) {
         return;
     }
 
-    // Roda `docker compose ps` para verificar se há containers rodando.
-    // `docker_cli` resolve rota A (docker no PATH) x rota B (WSL) e aplica
-    // o cwd correto, então os caminhos abaixo ficam relativos.
+    // Roda `docker compose ps` para verificar se o PRINCIPAL container (`ava`)
+    // está rodando. Não basta contar qualquer container do compose: o
+    // `ava-docker-socket-proxy` tem `restart: unless-stopped` e sobe sozinho
+    // no boot do Docker, então `count > 0` dava falso positivo — o Manager
+    // marcava o stack como Ativo e pulava o auto-start, deixando `ava`/`alpha-mcp`
+    // parados até um restart manual.
     let mut compose = docker_cli::command(Some(state.project_root.as_path()));
     compose.arg("compose");
     for arg in compose_env_args(state) {
@@ -89,6 +92,7 @@ async fn discover_docker(state: &SharedState) {
         "running",
         "--format",
         "{{.Name}}",
+        "ava",
     ]);
     let output = compose
         .stdout(Stdio::piped())
@@ -106,7 +110,7 @@ async fn discover_docker(state: &SharedState) {
                 .count();
 
             if count > 0 {
-                tracing::info!("Docker detectado! {} container(s) rodando.", count);
+                tracing::info!("Docker detectado! container principal 'ava' rodando.");
                 containers_up = true;
 
                 let mut docker = state.docker.lock().await;
@@ -114,7 +118,13 @@ async fn discover_docker(state: &SharedState) {
                 docker.pid = None; // Não temos um PID único para o compose
                 docker.last_activity = Some(Instant::now());
             } else {
-                tracing::info!("Docker compose presente, mas nenhum container rodando.");
+                tracing::info!(
+                    "Docker compose presente, mas o container principal 'ava' não está rodando — marcando como parado para o auto-start subir o stack."
+                );
+                let mut docker = state.docker.lock().await;
+                docker.status = ProcStatus::Stopped;
+                docker.pid = None;
+                docker.last_activity = None;
             }
         }
         Ok(out) => {
@@ -487,16 +497,16 @@ fn spawn_auto_stop_host_services(state: &SharedState) {
 /// Verifica se os containers Docker ainda estão rodando.
 /// Retorna true se ainda estão vivos, false se morreram.
 pub async fn health_check_docker(state: &SharedState) -> bool {
-    let is_running = {
+    let was_running = {
         let docker = state.docker.lock().await;
         docker.status == ProcStatus::Running
     };
 
-    if !is_running {
-        return false;
-    }
-
-    // Reusa a lógica de descoberta
+    // Não retorna cedo quando o estado local é Stopped: o container pode
+    // ter sido iniciado FORA do Manager (docker compose up, outro cliente,
+    // boot do daemon). Sem reconsultar o compose aqui, o /status ficava
+    // "Parado" para sempre até reiniciar o app, e a WebUI só reconhecia o
+    // ambiente ativo depois de fechar/reabrir.
     let compose_ok = state
         .docker_start_script
         .parent()
@@ -504,7 +514,7 @@ pub async fn health_check_docker(state: &SharedState) -> bool {
         .unwrap_or(false);
 
     if !compose_ok {
-        return true; // Não conseguimos verificar, assume que está ok
+        return was_running; // Não conseguimos verificar, mantém o estado atual
     }
 
     // Retry com backoff: falha de COMANDO (env de interpolação ausente, WSL
@@ -531,6 +541,7 @@ pub async fn health_check_docker(state: &SharedState) -> bool {
             "--status",
             "running",
             "--quiet",
+            "ava",
         ]);
         // O cwd (ou wsl --cd) já foi aplicado por docker_cli::command; o
         // project_root absoluto continua sendo a âncora contra cwd órfão.
@@ -582,20 +593,42 @@ pub async fn health_check_docker(state: &SharedState) -> bool {
             "docker compose ps indisponível após {PS_RETRIES} tentativas — \
              mantendo o estado atual do Docker (último erro: {last_error})"
         );
-        return true;
+        return was_running;
     };
 
     let has_running = !String::from_utf8_lossy(&out.stdout).trim().is_empty();
     if !has_running {
-        tracing::warn!("Containers Docker pararam!");
-        let mut docker = state.docker.lock().await;
-        docker.status = ProcStatus::Stopped;
-        docker.pid = None;
-        docker.last_activity = None;
-        // Só aqui há evidência REAL de container caído: o `ps` respondeu com
-        // sucesso e não listou nenhum container em execução.
-        spawn_auto_stop_host_services(state);
+        if was_running {
+            tracing::warn!("Containers Docker pararam!");
+            let mut docker = state.docker.lock().await;
+            docker.status = ProcStatus::Stopped;
+            docker.pid = None;
+            docker.last_activity = None;
+            // Só aqui há evidência REAL de container caído: o `ps` respondeu
+            // com sucesso e não listou nenhum container em execução.
+            spawn_auto_stop_host_services(state);
+        }
         return false;
+    }
+
+    // Container 'ava' ativo. Se o estado local não era Running, ele subiu
+    // fora do Manager (ou o start saiu do lock antes de confirmar): promove
+    // para Running e sobe os serviços do host que dependem dele.
+    let became_running = {
+        let mut docker = state.docker.lock().await;
+        let was = docker.status == ProcStatus::Running;
+        if !was {
+            tracing::info!(
+                "Container Docker 'ava' detectado ativo no health check — promovendo estado para Running."
+            );
+            docker.status = ProcStatus::Running;
+            docker.pid = None;
+            docker.last_activity = Some(Instant::now());
+        }
+        !was
+    };
+    if became_running {
+        spawn_auto_start_host_services(state);
     }
     true
 }

@@ -78,7 +78,6 @@
 | `AVA_GRAPH_PREWARM` | tray | `1` | Pré-aquece o worker do grafo no boot (snapshot em cache ao abrir a aba Grafo); `0` desliga |
 | `AVA_MCP_STARTUP_SYNC` | tray | `1` | Re-sincroniza as tools dos servidores MCP no boot quando a memory_api já está online (necessário após reset/recriação do ToolsDB); `0` desliga |
 | `AVA_CODEMODE` | orchestrator | `1` | Expõe a tool `execute` e move tools MCP para o catálogo JS |
-| `AVA_CODEMODE_TIMEOUT_MS` | orchestrator | `180000` | Timeout de uma execução Code Mode (3 min) |
 | `AVA_CODEMODE_MAX_TOOL_CALLS` | orchestrator | `0` | Máximo de chamadas de tool dentro de um `execute`; `0` = sem limite |
 | `AVA_CODEMODE_MAX_OUTPUT_CHARS` | orchestrator | `200000` | Teto de saída de uma execução Code Mode |
 | `AVA_EXECUTE_MAX_STEPS` | orchestrator | `0` | Teto opcional de passos do loop ReAct; `0` = sem limite (o turno termina quando o modelo responde sem tools) |
@@ -97,7 +96,11 @@
 | `AVA_SUBAGENTS` | orchestrator | `1` | Liga a tool `subagent` e jobs em background |
 | `AVA_SUBAGENT_MAX` | orchestrator | `3` | Máximo de subagentes simultâneos por sessão pai |
 | `AVA_SHELL_BACKGROUND` | orchestrator | `1` | Liga o shell em background (`host_shell(background=true)`) e a notificação de término |
-| `AVA_SELF_RESUME_MAX_ATTEMPTS` | orchestrator | `2` | Tentativas de retomar um turno interrompido por `self_update` |
+| `EDGE_INITIAL_WEIGHT` | memory | `0.35` | Peso inicial de aresta nova de co-ativação (visível no grafo) |
+| `MAX_NEIGHBOR_DEGREE` | memory | `48` | Teto de grau de co-ativação para auto-link/backfill e ligações do `/read` |
+| `HEBBIAN_LINK_PER_NODE` | memory | `2` | Vizinhos ligados por id por leitura (kNN leve, anti-hub) |
+| `AUTO_LINK_TOP_K` / `AUTO_LINK_MAX_EDGES` / `AUTO_LINK_MIN_CROSS` | memory | `8` / `3` / `0.25` | Candidatos, arestas por escrita e gate cross-encoder do auto-link |
+| `AVA_RESUME_MAX_ATTEMPTS` | orchestrator | `2` | Tentativas de retomar um turno adiado (ex.: shell job em background) |
 | `AVA_MAX_CONCURRENT_TURNS` | orchestrator | `8` | Teto de turnos concorrentes no processo (`0` desliga o limite) |
 | `AVA_MCP_MAX_SESSIONS` | tray/mcp_manager | `16` | Teto de sessões MCP vivas (chave servidor + cwd); a mais antiga é derrubada |
 | `AVA_MCP_EXCLUSIVE_SERVERS` | tray/mcp_manager | `playwright,playwright-mcp` | Servidores cujas chamadas são serializadas (automação de browser) |

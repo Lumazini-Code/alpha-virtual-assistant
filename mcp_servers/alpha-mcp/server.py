@@ -99,7 +99,7 @@ import trafilatura
 from rank_bm25 import BM25Plus
 import redis.asyncio as aioredis
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import MCPServer, Context
 
 from math_eval import safe_eval
 
@@ -1372,10 +1372,26 @@ async def html_preview(path: str, title: str = "", description: str = "") -> str
 # que faz proxy para o Manager (processo do HOST, mesmo usuário do desktop).
 # Segurança: todas exigem o Bearer interno; o Manager recusa sem ele.
 
-async def _host_tool(action: str, payload: dict, timeout: float = 60.0) -> str:
+def _chat_headers_from_ctx(ctx: Context | None) -> dict[str, str]:
+    """Repassa o X-Ava-Chat-Id da sessão MCP (injetado pelo Manager por
+    chat) para o orchestrator/Manager nas tools de host."""
+    if ctx is None:
+        return {}
+    try:
+        headers = ctx.headers or {}
+    except Exception:
+        return {}
+    cid = headers.get("x-ava-chat-id") or headers.get("X-Ava-Chat-Id") or ""
+    cid = str(cid).strip()
+    return {"X-Ava-Chat-Id": cid} if cid else {}
+
+
+async def _host_tool(action: str, payload: dict, timeout: float = 60.0,
+                     ctx: Context | None = None) -> str:
     try:
         data = await _orchestrator_request(
-            "POST", f"/host/{action}", payload, timeout=timeout
+            "POST", f"/host/{action}", payload, timeout=timeout,
+            headers=_chat_headers_from_ctx(ctx) or None,
         )
     except MemoryToolError as e:
         return f"Erro: {e.detail}"
@@ -1387,7 +1403,7 @@ async def _host_tool(action: str, payload: dict, timeout: float = 60.0) -> str:
 
 @mcp.tool()
 async def host_read_file(path: str, cwd: str = "", offset: int = 1,
-                         limit: int = 2000) -> str:
+                         limit: int = 2000, ctx: Context | None = None) -> str:
     """Lê um arquivo de texto NO HOST (computador do usuário), não no
     container. Use para inspecionar código, configs, logs, JSON etc.
     `path` aceita caminho relativo ao `cwd` (padrão: pasta home) ou absoluto.
@@ -1396,31 +1412,34 @@ async def host_read_file(path: str, cwd: str = "", offset: int = 1,
     return await _host_tool("read", {
         "path": path, "cwd": cwd or None,
         "offset": int(offset or 1), "limit": int(limit or 2000),
-    })
+    }, ctx=ctx)
 
 
 @mcp.tool()
-async def host_list_dir(path: str = ".", cwd: str = "") -> str:
+async def host_list_dir(path: str = ".", cwd: str = "",
+                        ctx: Context | None = None) -> str:
     """Lista um diretório NO HOST. Retorna nome, caminho, se é diretório e
     tamanho de cada entrada. Use antes de ler arquivos para descobrir a
     estrutura; `path` é relativo ao `cwd` (padrão: home) ou absoluto."""
-    return await _host_tool("list", {"path": path, "cwd": cwd or None})
+    return await _host_tool("list", {"path": path, "cwd": cwd or None}, ctx=ctx)
 
 
 @mcp.tool()
-async def host_glob(pattern: str, cwd: str = "", max_results: int = 500) -> str:
+async def host_glob(pattern: str, cwd: str = "", max_results: int = 500,
+                    ctx: Context | None = None) -> str:
     """Busca arquivos/diretórios NO HOST por padrão glob (ex.:
     `src/**/*.ts`, `**/package.json`). `cwd` é a base (padrão: home) e
     `pattern` pode ser absoluto. Retorna caminhos, `is_dir` e `size`."""
     return await _host_tool("glob", {
         "pattern": pattern, "cwd": cwd or None,
         "max_results": int(max_results or 500),
-    })
+    }, ctx=ctx)
 
 
 @mcp.tool()
 async def host_grep(pattern: str, path: str = ".", cwd: str = "",
-                    max_results: int = 200, fixed_strings: bool = False) -> str:
+                    max_results: int = 200, fixed_strings: bool = False,
+                    ctx: Context | None = None) -> str:
     """Busca o CONTEÚDO de arquivos NO HOST (equivalente a `rg`/`grep`).
     `pattern` é regex por padrão; use `fixed_strings=true` para texto literal.
     `path` é o arquivo/diretório alvo (relativo ao `cwd` ou absoluto).
@@ -1429,12 +1448,13 @@ async def host_grep(pattern: str, path: str = ".", cwd: str = "",
         "pattern": pattern, "path": path, "cwd": cwd or None,
         "max_results": int(max_results or 200),
         "fixed_strings": bool(fixed_strings),
-    })
+    }, ctx=ctx)
 
 
 @mcp.tool()
 async def host_write_file(path: str, content: str, cwd: str = "",
-                         create_dirs: bool = True) -> str:
+                         create_dirs: bool = True,
+                         ctx: Context | None = None) -> str:
     """Grava (cria ou sobrescreve) um arquivo NO HOST. Use para gerar HTML,
     código, configs e documentos. `path` é relativo ao `cwd` (padrão: home)
     ou absoluto; `create_dirs=true` cria os diretórios-pai. Retorna `path`,
@@ -1442,12 +1462,13 @@ async def host_write_file(path: str, content: str, cwd: str = "",
     return await _host_tool("write", {
         "path": path, "content": content, "cwd": cwd or None,
         "create_dirs": bool(create_dirs),
-    })
+    }, ctx=ctx)
 
 
 @mcp.tool()
 async def host_edit(path: str, old_string: str, new_string: str,
-                    cwd: str = "", replace_all: bool = False) -> str:
+                    cwd: str = "", replace_all: bool = False,
+                    ctx: Context | None = None) -> str:
     """Edita um arquivo NO HOST substituindo um trecho EXATO. `old_string`
     precisa existir; se aparecer mais de uma vez, informe
     `replace_all=true` ou um trecho mais específico. Use para correções
@@ -1455,35 +1476,58 @@ async def host_edit(path: str, old_string: str, new_string: str,
     return await _host_tool("edit", {
         "path": path, "old_string": old_string, "new_string": new_string,
         "cwd": cwd or None, "replace_all": bool(replace_all),
-    })
+    }, ctx=ctx)
 
 
 @mcp.tool()
-async def host_shell(command: str, cwd: str = "", timeout_s: int = 60,
-                     background: bool = False) -> str:
+async def host_shell(command: str, timeout_s: int, cwd: str = "",
+                     background: bool = False,
+                     ctx: Context | None = None) -> str:
     """Executa um comando de shell NO HOST (bash -lc; cmd no Windows), com o
     mesmo usuário do desktop — sem isolamento do container. Use para build,
     testes, git, scripts e inspeção do sistema. `cwd` é o diretório de
-    trabalho (padrão: home) e `timeout_s` vai de 1 a 600.
+    trabalho (padrão: home). `timeout_s` é OBRIGATÓRIO e escolhido por você
+    conforme o comando (segundos > 0; não há default nem teto fixo). Escolha
+    um valor que cubra a execução real: comando curto use algo como 60;
+    build/treino/download longo use o tempo estimado com folga.
     Retorna `ok`, `exit_code`, `stdout`, `stderr`, `timed_out` e `duration_ms`.
     Prefira comandos não interativos e limites de saída.
 
-    Com `background=true`, o comando roda desacoplado, sem timeout, e a tool
-    retorna na hora com `job_id`, `pid` e `log_path`. Consulte o progresso
-    com `host_shell_status` e encerre com `host_shell_kill`. O processo
-    sobrevive ao fim do turno e a restarts dos serviços."""
+    IMPORTANTE: para qualquer comando que possa demorar mais que alguns
+    segundos (build, instalação/download, testes, servidor, script de dados,
+    treino) use SEMPRE `background=true`. O modo background retorna `job_id`
+    na hora e NÃO ocupa a fila de tools do MCP Manager; o processo continua
+    rodando depois do fim do turno até terminar sozinho ou ser encerrado com
+    `host_shell_kill`, e aparece na aba Shell / faixa de progresso do chat.
+    Não use sleep/poll em loop: consulte com `host_shell_status` só quando
+    precisar. Use o modo síncrono apenas para comandos rápidos (~20s ou menos);
+    o shell síncrono pode ser encerrado automaticamente quando o turno termina.
+
+    Com `background=true`, o comando roda desacoplado e a tool retorna na
+    hora com `job_id`, `pid` e `log_path`; nesse modo `timeout_s` não limita
+    o job — o processo continua até terminar/ser encerrado e sobrevive ao fim
+    do turno e a restarts dos serviços. Consulte o progresso com
+    `host_shell_status` e encerre com `host_shell_kill`."""
+    try:
+        timeout_s_val = int(timeout_s)
+    except (TypeError, ValueError):
+        return "Erro: timeout_s deve ser um inteiro positivo (segundos)."
+    if timeout_s_val <= 0:
+        return "Erro: timeout_s deve ser > 0 (segundos)."
     if background:
         return await _host_tool("shell/background", {
             "command": command, "cwd": cwd or None,
-        }, timeout=30.0)
+            "timeout_s": timeout_s_val,
+        }, timeout=30.0, ctx=ctx)
     return await _host_tool("shell", {
         "command": command, "cwd": cwd or None,
-        "timeout_s": int(timeout_s or 60),
-    }, timeout=float(max(1, min(600, int(timeout_s or 60))) + 15))
+        "timeout_s": timeout_s_val,
+    }, timeout=float(timeout_s_val) + 15.0, ctx=ctx)
 
 
 @mcp.tool()
-async def host_shell_status(job_id: str, tail_chars: int = 8000) -> str:
+async def host_shell_status(job_id: str, tail_chars: int = 8000,
+                            ctx: Context | None = None) -> str:
     """Consulta um job de shell em background iniciado com
     `host_shell(background=true)`. Retorna `job_id`, `status`
     (`running`/`done`/`unknown`), `pid`, `exit_code`, `log_path` e o tail
@@ -1491,14 +1535,14 @@ async def host_shell_status(job_id: str, tail_chars: int = 8000) -> str:
     return await _host_tool("shell/status", {
         "job_id": job_id,
         "tail_chars": int(tail_chars or 8000),
-    }, timeout=30.0)
+    }, timeout=30.0, ctx=ctx)
 
 
 @mcp.tool()
-async def host_shell_kill(job_id: str) -> str:
+async def host_shell_kill(job_id: str, ctx: Context | None = None) -> str:
     """Encerra um job de shell em background (SIGTERM no grupo do processo,
     com SIGKILL de reserva). Retorna o mesmo formato de `host_shell_status`."""
-    return await _host_tool("shell/kill", {"job_id": job_id}, timeout=30.0)
+    return await _host_tool("shell/kill", {"job_id": job_id}, timeout=30.0, ctx=ctx)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1599,13 +1643,16 @@ def _get_orchestrator_client() -> httpx.AsyncClient:
 
 
 async def _orchestrator_request(method: str, path: str, payload: dict | None = None,
-                               timeout: float | None = None) -> dict:
+                               timeout: float | None = None,
+                               headers: dict[str, str] | None = None) -> dict:
     """Request autenticada ao orchestrator. Levanta MemoryToolError com o
     `detail` do servidor em erro HTTP (mesmo contrato da _memory_api_request).
     `timeout` sobrescreve o timeout do client (usado pelo shell do host)."""
     kwargs = {"json": payload}
     if timeout is not None:
         kwargs["timeout"] = timeout
+    if headers:
+        kwargs["headers"] = headers
     r = await _get_orchestrator_client().request(method, path, **kwargs)
     try:
         r.raise_for_status()
@@ -1717,6 +1764,220 @@ def _fmt_book_chunk(c: dict) -> str:
     elif c.get("score") is not None:
         head += f" [score {c.get('score')}]"
     return f"{head}\n{c.get('text') or ''}"
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# MCP Manager — configuração de servidores MCP e exemplos de acionamento
+# ══════════════════════════════════════════════════════════════════════════════
+# Falam com o orchestrator (que faz proxy autenticado para o mcp_manager do
+# tray). O alpha-mcp nunca guarda token do manager; o objetivo é o agente
+# configurar/atualizar MCPs e gerar exemplos em pt-BR para a seleção semântica.
+
+def _mcp_public_server(s: dict) -> dict:
+    return {
+        "name": s.get("name"),
+        "transport": s.get("transport"),
+        "enabled": s.get("enabled"),
+        "always_on": s.get("always_on"),
+        "url": s.get("url") or "",
+        "command": s.get("command") or "",
+        "args": s.get("args") or [],
+        "skill_summary": s.get("skill_summary") or "",
+        "tools_count": s.get("tools"),
+        "examples_tools": len(s.get("examples") or {}),
+        "unhealthy": bool(s.get("unhealthy")),
+    }
+
+
+@mcp.tool()
+async def mcp_servers_list() -> str:
+    """Lista os servidores MCP cadastrados no Alpha (nome, transporte, resumo,
+    quantidade de tools e se já têm exemplos de acionamento). Use antes de
+    adicionar um MCP (para não duplicar) e no início das configurações
+    iniciais para saber quais servidores/tools precisam de exemplos em
+    português."""
+    try:
+        data = await _orchestrator_request("GET", "/mcp/servers")
+    except MemoryToolError as e:
+        return f"Erro ao listar servidores MCP: {e.detail}"
+    except Exception as e:
+        log.exception("mcp_servers_list falhou")
+        return f"Erro ao listar servidores MCP: {e}"
+    servers = [_mcp_public_server(s) for s in (data.get("servers") or [])]
+    return json.dumps({"servers": servers}, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+async def mcp_server_tools(server: str) -> str:
+    """Lista as tools de um servidor MCP cadastrado com descrição real,
+    input_schema e exemplos atuais em português. Use para descobrir o nome
+    exato de cada tool e gerar exemplos de acionamento corretos (baseados na
+    descrição/schema, sem inventar funcionalidades)."""
+    if not str(server or "").strip():
+        return "Erro: informe o nome do servidor MCP."
+    try:
+        data = await _orchestrator_request(
+            "GET", f"/mcp/servers/{server.strip()}/tools")
+    except MemoryToolError as e:
+        return f"Erro ao listar tools de '{server}': {e.detail}"
+    except Exception as e:
+        log.exception("mcp_server_tools falhou")
+        return f"Erro ao listar tools de '{server}': {e}"
+    return json.dumps({
+        "server": data.get("server") or server,
+        "tools": data.get("tools") or [],
+    }, ensure_ascii=False)
+
+
+@mcp.tool()
+async def mcp_server_add(
+    name: str,
+    transport: str = "http",
+    url: str = "",
+    command: str = "",
+    args: list[str] | None = None,
+    env: dict[str, str] | None = None,
+    headers: dict[str, str] | None = None,
+    package: str = "",
+    skill_summary: str = "",
+    always_on: bool = False,
+    enabled: bool = True,
+    autostart: dict | None = None,
+) -> str:
+    """Registra (ou atualiza) um servidor MCP no Alpha e sincroniza as tools
+    dele no grafo. Use quando o usuário pedir para adicionar/configurar um MCP.
+    Tipos:
+    - transport="http": informe `url` (http/https) e, se precisar, `headers`
+      (ex.: {"Authorization": "Bearer ..."}).
+    - transport="npm" (ou informe `package`): pacote npm executado com
+      `npx -y <package>`; `args` extras opcionais.
+    - transport="stdio": informe `command` (allowlist: npx, uvx, python3,
+      node, python, uv), `args` opcionais e `env` opcional.
+    `skill_summary` é a descrição curta do servidor para a seleção; após
+    registrar, chame mcp_server_tools(name) e gere os exemplos em português
+    com mcp_server_set_examples. Retorna o resumo do servidor e as tools
+    (nome/descrição) para você criar os exemplos."""
+    name = str(name or "").strip()
+    if not name:
+        return "Erro: informe `name` do servidor MCP."
+    t = str(transport or "").strip().lower()
+    args_list = [str(a) for a in (args or [])]
+    env_map = {str(k): str(v) for k, v in (env or {}).items()}
+    headers_map = {str(k): str(v) for k, v in (headers or {}).items()}
+    payload: dict = {
+        "name": name,
+        "skill_summary": str(skill_summary or "").strip(),
+        "enabled": bool(enabled),
+        "always_on": bool(always_on),
+    }
+    if package.strip():
+        pkg = package.strip()
+        payload.update({
+            "transport": "stdio",
+            "command": "npx",
+            "args": ["-y", pkg, *args_list],
+            "env": env_map,
+        })
+    elif t in ("http", "streamable-http", "streamable_http"):
+        if not str(url or "").strip():
+            return "Erro: servidor HTTP exige `url` (http:// ou https://)."
+        payload.update({
+            "transport": "http",
+            "url": str(url).strip(),
+            "headers": headers_map,
+        })
+    elif t in ("npm", "npx"):
+        return "Erro: para instalar pacote npm informe `package` (ex.: '@playwright/mcp')."
+    elif t == "stdio":
+        if not str(command or "").strip():
+            return "Erro: servidor stdio exige `command`."
+        payload.update({
+            "transport": "stdio",
+            "command": str(command).strip(),
+            "args": args_list,
+            "env": env_map,
+        })
+    else:
+        return f"Erro: transport inválido '{transport}'. Use 'http', 'npm' ou 'stdio'."
+    if autostart:
+        payload["autostart"] = autostart
+    try:
+        reg = await _orchestrator_request("POST", "/mcp/servers", payload)
+    except MemoryToolError as e:
+        return f"Erro ao registrar MCP '{name}': {e.detail}"
+    except Exception as e:
+        log.exception("mcp_server_add register falhou")
+        return f"Erro ao registrar MCP '{name}': {e}"
+    try:
+        sync = await _orchestrator_request(
+            "POST", f"/mcp/servers/{name}/sync", {}, timeout=180.0)
+    except MemoryToolError as e:
+        return (f"MCP '{name}' registrado, mas o sync falhou: {e.detail}. "
+                f"Corrija a conexão/configuração e chame mcp_server_add de novo ou "
+                f"mcp_server_set_examples depois do sync.")
+    except Exception as e:
+        log.exception("mcp_server_add sync falhou")
+        return f"MCP '{name}' registrado, mas o sync falhou: {e}"
+    return json.dumps({
+        "registered": True,
+        "updated": bool(reg.get("updated")),
+        "name": name,
+        "skill_summary": sync.get("skill_summary") or payload.get("skill_summary") or "",
+        "synced": sync.get("synced", 0),
+        "tools": sync.get("tools") or [],
+        "next_step": "Gere 3-5 exemplos em português para cada tool e chame mcp_server_set_examples.",
+    }, ensure_ascii=False)
+
+
+@mcp.tool()
+async def mcp_server_set_examples(
+    server: str,
+    examples: dict[str, list[str]],
+    replace: bool = False,
+) -> str:
+    """Salva exemplos (frases-gatilho em português que o usuário digitaria)
+    por tool de um servidor MCP e re-sincroniza o grafo de seleção. `examples`
+    é um mapa {nome_da_tool: ["frase 1", "frase 2", ...]} — 3 a 5 frases curtas
+    e naturais por tool, baseadas na descrição e no input_schema reais da tool.
+    Com replace=false (padrão) faz merge por tool (só sobrescreve as tools
+    enviadas); replace=true limpa os exemplos anteriores do servidor."""
+    name = str(server or "").strip()
+    if not name:
+        return "Erro: informe `server`."
+    if not isinstance(examples, dict) or not examples:
+        return "Erro: `examples` deve ser um mapa {tool: [frases]}."
+    clean: dict[str, list[str]] = {}
+    for tool, phrases in examples.items():
+        key = str(tool or "").strip()
+        if not key:
+            continue
+        if isinstance(phrases, str):
+            val = [phrases]
+        elif isinstance(phrases, list):
+            val = [str(p).strip() for p in phrases if str(p or "").strip()]
+        else:
+            continue
+        if val:
+            clean[key] = val[:10]
+    if not clean:
+        return "Erro: nenhum exemplo válido enviado."
+    try:
+        data = await _orchestrator_request(
+            "POST", f"/mcp/servers/{name}/examples",
+            {"examples": clean, "replace": bool(replace)}, timeout=180.0,
+        )
+    except MemoryToolError as e:
+        return f"Erro ao salvar exemplos de '{name}': {e.detail}"
+    except Exception as e:
+        log.exception("mcp_server_set_examples falhou")
+        return f"Erro ao salvar exemplos de '{name}': {e}"
+    return json.dumps({
+        "updated": True,
+        "server": name,
+        "tools_updated": sorted(clean.keys()),
+        "synced": data.get("synced", 0),
+        "examples_tools": len(data.get("examples") or {}),
+    }, ensure_ascii=False)
 
 
 @mcp.tool()

@@ -334,7 +334,7 @@ class SessionStore:
             "cost": 0,
         }
 
-    # ── resume de turno (self_update) ─────────────────────────────────────
+    # ── resume de turno ───────────────────────────────────────────────────
     def set_resume(
         self,
         session_id: str,
@@ -346,8 +346,8 @@ class SessionStore:
         """Registra que o turno ``execution_id`` deve continuar no próximo boot.
 
         ``data`` guarda o suficiente para reconstruir o request (input, cwd,
-        modelo, modo de contexto, projeto e a spec do self_update). O
-        histórico em si já está em ``session_message`` — o resume continua a
+        modelo, modo de contexto, projeto e o evento adiado, ex.: shell_job).
+        O histórico em si já está em ``session_message`` — o resume continua a
         partir do último ``role=tool`` persistido.
         """
         ts = now()
@@ -427,6 +427,47 @@ class SessionStore:
             (max(1, int(limit)),),
         )
         return [dict(r) for r in rows]
+
+    def list_shell_jobs(
+        self,
+        *,
+        session_id: Optional[str] = None,
+        status: Optional[str] = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Lista jobs de shell (mais recentes primeiro), filtráveis por
+        sessão e status."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if session_id is not None:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self.db.fetchall(
+            f"SELECT * FROM shell_job {where} ORDER BY time_created DESC LIMIT ?",
+            (*params, max(1, int(limit))),
+        )
+        return [dict(r) for r in rows]
+
+    def get_shell_job(self, job_id: str) -> Optional[dict[str, Any]]:
+        row = self.db.fetchone(
+            "SELECT * FROM shell_job WHERE job_id = ?", (job_id,)
+        )
+        return dict(row) if row is not None else None
+
+    def mark_shell_job_killed(
+        self, job_id: str, exit_code: Optional[int] = None
+    ) -> None:
+        """Encerramento manual (UI): status killed e notified=1 para não
+        disparar retomada automática do modelo."""
+        self.db.execute(
+            "UPDATE shell_job SET status = 'killed', exit_code = ?, "
+            "notified = 1, time_updated = ? WHERE job_id = ?",
+            (exit_code, now(), job_id),
+        )
 
     def finish_shell_job(
         self, job_id: str, status: str, exit_code: Optional[int]

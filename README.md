@@ -134,7 +134,6 @@ O único jeito de encerrar o turno é **responder em texto puro** — não exist
 - **Code Mode** (`AVA_CODEMODE=1`, default): uma única tool nativa `execute` roda JavaScript num `vm` do Node (sem `require`, `process`, fs, rede ou timers) e chama as tools MCP pelo catálogo (`tools["servidor__tool"]({...})` ou `tools.servidor.tool({...})`); `search("...")` encontra tools fora do catálogo. As tools MCP saem do schema nativo, o que mantém o prompt pequeno e determinístico. O teto de tools MCP sobe para 80 no Code Mode para não truncar tools descobertas só via `search()`.
 - **Subagentes em background**: a tool `subagent` cria uma sessão filha (`parent_id`), roda o loop em background e devolve `{sessionID, status, jobID}` na hora; `subagent_status` lê o job e o transcript sem polling. Cada filho que pode escrever código roda num `git worktree` próprio (`ava/sub/<slug>-<token>`, criado no host via `/host/shell`), com branch própria e `diffstat` no resumo — nada é mesclado automaticamente. `AVA_SUBAGENTS=1`, `AVA_SUBAGENT_MAX=3`.
 - **Shell em background**: `host_shell(background=true)` devolve `job_id` na hora; `host_shell_status` e `host_shell_kill` consultam e encerram. O processo sobrevive ao fim do turno e a restarts; quando o job termina, a notificação entra no histórico ou retoma o turno (`AVA_SHELL_BACKGROUND=1`).
-- **Retomada durável de turno**: quando um `self_update` reinicia o processo, o turno é interrompido, a pendência fica em `session_resume` e, no boot, o mesmo loop continua a partir do histórico durável — já com o código novo, sem nova mensagem do usuário (`AVA_SELF_RESUME_MAX_ATTEMPTS=2`). O script do host é `scripts/self-update.sh`.
 - **Imagens direto no modelo principal** (default): imagens anexadas pela WebUI (um ou vários arquivos) vão como blocos multi-parte `image_url` (MIME detectado por magic bytes) verbatim ao provider — sem tool, sem vision.py. O orçamento de imagens (`AVA_IMAGE_BUDGET_TRIGGER_BYTES`/`_TARGET_BYTES`) remove as mais antigas quando o total passa do gatilho, cobrindo todos os anexos do turno.
 
 ### Leitura de livros (a Alpha lê, não o usuário)
@@ -149,7 +148,7 @@ O único jeito de encerrar o turno é **responder em texto puro** — não exist
   - **Global**: `npx skills add -g` instala em `~/.agents/skills/` + lock `~/.agents/.skill-lock.json` (ou `$XDG_STATE_HOME/skills/` — variante do próprio CLI), montado em `/root/.agents/skills` no container;
   - **Criadas em runtime**: `skill_create` (alpha-mcp) grava em `.agents/skills-created/` e re-sincroniza o índice na hora.
 - O catálogo completo (`<available_skills>`) entra no system prompt como uma fonte de instrução versionada (`core/skills`); o modelo carrega um playbook sob demanda com a tool `skill` (aceita `id` + `file` opcional; `skill://<id>/<file>` funciona em `skill`, `skill_file` e no argumento de arquivo). `AVA_SKILL_CATALOG=1` (default) também desliga a pré-seleção semântica antiga; `AVA_SKILL_ALLOW`/`AVA_SKILL_DENY` filtram por glob.
-- Skills próprias da Alpha: a fonte versionada é `skills/<nome>/SKILL.md` (boardview, math-calculator, book-reading, self-modification, cadquery-mcp…); os instaladores copiam cada pasta para `.agents/skills/<nome>/`.
+- Skills próprias da Alpha: a fonte versionada é `skills/<nome>/SKILL.md` (boardview, math-calculator, book-reading, cadquery-mcp…); os instaladores copiam cada pasta para `.agents/skills/<nome>/`.
 
 ### Visão (vision.py) — desligada por padrão
 O pipeline completo (**Depth Anything V2** → clusterização por camadas → **EdgeSAM** → crops → **DINOv3** → consulta ao dicionário visual, mais **YuNet** + **EdgeFace** para rostos, tudo ONNX/CPU) existe e funciona, mas **não sobe por default**: a forma como foi projetado para ser usado (agente totalmente autônomo com visão constante) ainda não é suportada. Com `VISION_OBJECTS_ENABLED=0` (default), `start.sh` não inicia vision.py, a tool `vision_objects` não é oferecida e as imagens vão embutidas direto no contexto do modelo principal. Com a flag em `1`, o fluxo antigo volta (face recognition + segmentação → crops → resposta do modelo multimodal).
@@ -293,7 +292,7 @@ Em resumo: a AVA **decide o que merece ser lembrado** (segmentação semântica 
 ├── docker-compose.yml       # stack base (+ overrides .linux/.windows)
 ├── start.sh                 # supervisor do container (restart-on-fail por serviço)
 ├── install.sh / install.bat # instaladores (baixam o release, geram tokens, models)
-├── scripts/                 # self-update, bench_cache, run_segmentation_bakeoff, train_segment_importance, patch/empacotamento da extensão Playwright
+├── scripts/                 # bench_cache, run_segmentation_bakeoff, train_segment_importance, patch/empacotamento da extensão Playwright
 └── docs/                    # MEMORY, CONFIGURATION
 
 ---

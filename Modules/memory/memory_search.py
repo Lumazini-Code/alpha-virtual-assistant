@@ -34,6 +34,7 @@ from typing import Optional
 import numpy as np
 
 from memory_config import (
+    BOOK_HEBBIAN_MAX_IDS,
     BOOK_RECALL_WEIGHT,
     CROSS_SCOPE_RECALL,
     BLOCK_EXPAND_MAX_CHARS,
@@ -46,11 +47,14 @@ from memory_config import (
     CONTEXT_TURNS_FETCH,
     DICT_GRAPH_MAX_RELATED,
     DUAL_CONTEXT_WEIGHT,
+    EDGE_INITIAL_WEIGHT,
     EDGE_LEARNING_RATE,
     EDGE_MIN_SCORE_TO_LINK,
     EDGE_MMR_FACTORS,
     GENERAL_SCOPE,
     HEBBIAN_LINK_MAX_IDS,
+    HEBBIAN_LINK_PER_NODE,
+    MAX_NEIGHBOR_DEGREE,
     MMR_COSINE_FLOOR,
     MMR_LAMBDA,
     PPR_DAMPING,
@@ -668,7 +672,8 @@ def _upsert_edges_sync(pairs: list[tuple[int, int]], now: float, db=None) -> int
     if db is None:
         db = state.lt_db
     for id_a, id_b in pairs:
-        db.upsert_edge(id_a, id_b, EDGE_LEARNING_RATE, now)
+        db.upsert_edge(id_a, id_b, EDGE_LEARNING_RATE, now,
+                       initial_weight=EDGE_INITIAL_WEIGHT)
     return len(pairs)
 
 
@@ -705,29 +710,36 @@ async def _hebbian_link_task(results: list[MemoryEntry]) -> None:
             _book_ids = {mid for mid, _s in scored_v
                          if any(e.book_id is not None and _entry_real_id(e) == mid
                                 for e in group)}
-            if _book_ids and len(scored_v) > BOOK_HEBBIAN_MAX_IDS:
-                scored_v.sort(key=lambda x: x[1], reverse=True)
-                hub_id = scored_v[0][0]
-                pairs = [(hub_id, other) for other, _ in scored_v[1:BOOK_HEBBIAN_MAX_IDS]]
-            elif len(scored_v) > HEBBIAN_LINK_MAX_IDS:
-                # Safeguard: leitura multi-tópico não pode virar O(n²) de arestas
-                # — liga cada id apenas ao de maior score e avisa.
-                scored_v.sort(key=lambda x: x[1], reverse=True)
-                hub_id = scored_v[0][0]
-                pairs = [(hub_id, other) for other, _ in scored_v[1:]]
+            max_ids = BOOK_HEBBIAN_MAX_IDS if _book_ids else HEBBIAN_LINK_MAX_IDS
+            scored_v.sort(key=lambda x: x[1], reverse=True)
+            if len(scored_v) > max_ids:
                 log.warning(
                     f"Grafo Hebbiano [{scope_name or 'geral'}]: {len(scored_v)} ids acima de "
-                    f"{EDGE_MIN_SCORE_TO_LINK} no /read — ligando cada um apenas ao top-score "
+                    f"{EDGE_MIN_SCORE_TO_LINK} no /read — usando só os {max_ids} melhores "
                     f"(anti-O(n²))"
                 )
-            else:
-                ids = [mid for mid, _ in scored_v]
-                pairs = [
-                    (ids[i], ids[j])
-                    for i in range(len(ids))
-                    for j in range(i + 1, len(ids))
-                ]
-            await loop.run_in_executor(None, _upsert_edges_sync, pairs, now, lt_db)
+                scored_v = scored_v[:max_ids]
+            ids = [mid for mid, _ in scored_v]
+            deg = await loop.run_in_executor(None, lt_db.get_coactivation_degrees, ids)
+            pairs: list[tuple[int, int]] = []
+            seen_pairs: set[tuple[int, int]] = set()
+            # kNN leve (cada nó liga aos vizinhos seguintes no ranking) em vez
+            # de clique/estrela no top-score: distribui grau e evita hubs.
+            for i, id_a in enumerate(ids):
+                if deg.get(id_a, 0) >= MAX_NEIGHBOR_DEGREE:
+                    continue
+                for id_b in ids[i + 1:i + 1 + HEBBIAN_LINK_PER_NODE]:
+                    if id_a == id_b or deg.get(id_b, 0) >= MAX_NEIGHBOR_DEGREE:
+                        continue
+                    key = (min(id_a, id_b), max(id_a, id_b))
+                    if key in seen_pairs:
+                        continue
+                    seen_pairs.add(key)
+                    pairs.append(key)
+                    deg[id_a] = deg.get(id_a, 0) + 1
+                    deg[id_b] = deg.get(id_b, 0) + 1
+            if pairs:
+                await loop.run_in_executor(None, _upsert_edges_sync, pairs, now, lt_db)
     except Exception as e:
         log.error(f"Grafo Hebbiano: falha ao criar arestas pós-/read: {e}")
 

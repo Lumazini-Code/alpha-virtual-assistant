@@ -285,9 +285,11 @@ Arquivos: `orchestrator.py` (chamada HTTP ao serviço de segmentos),
   `insert_turn_id`+`segment_ordinal`) com `role="context"`, sem boost de
   confiança; o átomo-pai é excluído dos resultados e do contexto.
 - **Uso real (rótulo)**: após a resposta, o orchestrator verifica o uso dos
-  segmentos recuperados (sobreposição lexical → juiz LLM na faixa ambígua,
-  `AVA_SEGMENT_USAGE_JUDGE=1`) via `POST /segment/record_usage`, que grava
-  `atom_usage`, incrementa `surfaced_count`/`used_count` e alimenta
+  segmentos recuperados. Só overlap lexical alto vira `used` direto; baixo/zero
+  também vai ao juiz LLM em lote (`AVA_SEGMENT_USAGE_JUDGE=1`, teto por turno
+  `AVA_SEGMENT_USAGE_JUDGE_MAX=12`) porque paráfrase pode não repetir entidades;
+  sem juiz/falha vira `unknown` (nunca negativo). Via `POST /segment/record_usage`
+  grava `atom_usage`, incrementa `surfaced_count`/`used_count` e alimenta
   `importance_training_samples` (censurado se impressões < 3).
 - **Autoridade**: `veto` — pode pular inserção de segmentos de baixo valor;
   `update` só quando o gate determinístico pede `possible_update`; nada é

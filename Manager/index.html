@@ -8,15 +8,16 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
-:root{--bg:#f7f6f3;--sf:#fff;--sb:#efede8;--ink:#1f1e1d;--mu:#77736c;--ln:#e4e1da;--ac:#1243e4;--acs:#e8edfc;--am:#b97a00;--gr:#2f8f5f;--rd:#cf4a14;--sh:0 1px 2px rgba(20,18,14,.06),0 6px 24px rgba(20,18,14,.06);--icf:brightness(0);color-scheme:light}
+:root{--bg:#f7f6f3;--sf:#fff;--sb:#efede8;--ink:#1f1e1d;--mu:#77736c;--ln:#e4e1da;--ac:#1243e4;--acs:#e8edfc;--am:#b97a00;--gr:#2f8f5f;--rd:#cf4a14;--sh:0 1px 2px rgba(20,18,14,.06),0 6px 24px rgba(20,18,14,.06);--icf:brightness(0);--chat-max:860px;color-scheme:light}
 :root[data-t=dark]{--bg:#1c1c1b;--sf:#262625;--sb:#171716;--ink:#ecebe7;--mu:#9a968e;--ln:#363634;--ac:#7c9aff;--acs:#252d4a;--am:#e4a012;--gr:#4caf7d;--rd:#ef6a3a;--sh:0 1px 2px #0006,0 8px 28px #0005;--icf:none;color-scheme:dark}
 @media(prefers-color-scheme:dark){:root:not([data-t=light]){--bg:#1c1c1b;--sf:#262625;--sb:#171716;--ink:#ecebe7;--mu:#9a968e;--ln:#363634;--ac:#7c9aff;--acs:#252d4a;--am:#e4a012;--gr:#4caf7d;--rd:#ef6a3a;--sh:0 1px 2px #0006,0 8px 28px #0005;--icf:none;color-scheme:dark}}
 *{box-sizing:border-box}html,body{height:100%;margin:0}
 body{background:var(--bg);color:var(--ink);font:15px/1.55 Geist,system-ui,sans-serif;display:flex;overflow:hidden}
 button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0}
 :focus-visible{outline:2px solid var(--ac);outline-offset:2px}
-aside{width:264px;background:var(--sb);border-right:1px solid var(--ln);display:flex;flex-direction:column;padding:14px 10px;gap:6px;transition:margin .2s;flex:none}
+aside{width:264px;background:var(--sb);border-right:1px solid var(--ln);display:flex;flex-direction:column;padding:14px 10px;gap:6px;transition:margin-left .22s cubic-bezier(.2,.8,.2,1),background-color .2s ease,color .2s ease,border-color .2s ease;flex:none}
 body.nosb aside{margin-left:-264px}
+body.nosb{--chat-max:1080px}
 .brand{display:flex;align-items:center;gap:9px;padding:4px 8px 10px;font-weight:600;font-size:16px}
 .logo{width:22px;height:22px;display:grid;place-items:center;flex:none}
 /* O asset é o glifo branco; no tema claro ele é invertido para preto (o
@@ -46,11 +47,11 @@ header{display:flex;align-items:center;gap:8px;padding:10px 16px;min-height:52px
 .mode{display:flex;border:1px solid var(--ln);border-radius:99px;padding:2px;background:var(--sf);font-size:13px}
 .mode button{padding:3px 12px;border-radius:99px;color:var(--mu)}.mode button.on{background:var(--ink);color:var(--bg)}
 #chat{flex:1;overflow:auto}
-.col{max-width:760px;margin:0 auto;padding:8px 20px 24px}
+.col{max-width:min(var(--chat-max),100%);margin:0 auto;padding:8px 20px 24px;transition:max-width .22s cubic-bezier(.2,.8,.2,1)}
 .m{display:flex;gap:12px;margin:22px 0}.m.u{justify-content:flex-end;margin:18px 0}
 /* Compactação de contexto: cartão centralizado, nem usuário nem agente. */
 .m.sys{justify-content:center;margin:26px 0}
-.syscard{width:100%;max-width:640px;border:1px dashed var(--ln);border-radius:14px;padding:12px 16px;background:var(--sf)}
+.syscard{width:100%;max-width:min(780px,100%);border:1px dashed var(--ln);border-radius:14px;padding:12px 16px;background:var(--sf)}
 .syshd{display:flex;align-items:center;gap:6px;font:500 11.5px Geist,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:var(--mu);margin-bottom:8px}
 .syscard .txt{font:15px/1.6 Newsreader,Georgia,serif;color:var(--ink);opacity:.9}
 .syscard .txt h2,.syscard .txt h3,.syscard .txt h4{font:600 .95em Geist,sans-serif;margin:1em 0 .35em}
@@ -78,9 +79,10 @@ header{display:flex;align-items:center;gap:8px;padding:10px 16px;min-height:52px
 .think p{margin:0;padding:0 12px 10px;color:var(--mu);font-style:italic;white-space:pre-wrap;word-break:break-word}
 .sh{padding:8px 12px;color:var(--am);font-weight:500;border-bottom:1px solid var(--ln)}
 .sr{display:flex;gap:9px;padding:6px 12px;align-items:baseline}.sr+.sr{border-top:1px dashed var(--ln)}
-.sr .ic{width:14px;text-align:center;flex:none}.sr small{display:block;color:var(--mu);font:12px 'JetBrains Mono',monospace;word-break:break-all}
+.sr .ic{width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;flex:none;line-height:1}.sr small{display:block;color:var(--mu);font:12px 'JetBrains Mono',monospace;word-break:break-all}
 .sr small.res{color:var(--ink);opacity:.7;margin-top:2px}
-.sr.running .ic{color:var(--am);animation:p 1s infinite}.sr.done .ic{color:var(--gr)}.sr.error .ic,.err{color:var(--rd)}.sr.pending .ic{color:var(--mu)}
+.sr.running .ic{color:var(--am)}.sr.running .ic::before{content:"";width:11px;height:11px;border-radius:50%;border:1.8px solid var(--ln);border-top-color:var(--am);animation:bootspin .8s linear infinite;display:block}
+.sr.done .ic{color:var(--gr)}.sr.error .ic,.err{color:var(--rd)}.sr.pending .ic{color:var(--mu)}
 @keyframes p{50%{opacity:.3}}
 .err{font-size:14px;margin-top:6px}
 .skillbadge{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--mu);border:1px solid var(--ln);border-radius:999px;padding:4px 10px;margin:0 0 10px;background:var(--sf)}
@@ -93,7 +95,7 @@ header{display:flex;align-items:center;gap:8px;padding:10px 16px;min-height:52px
 .hint2{color:var(--mu);font-size:13px;margin-top:16px}
 kbd{font:12px 'JetBrains Mono',monospace;border:1px solid var(--ln);border-bottom-width:2px;border-radius:5px;padding:0 5px;background:var(--sf)}
 #cm{padding:0 20px 16px}
-.box{max-width:760px;margin:0 auto;background:var(--sf);border:1px solid var(--ln);border-radius:22px;box-shadow:var(--sh);padding:10px 12px 8px;transition:border-color .15s}
+.box{max-width:min(var(--chat-max),100%);margin:0 auto;background:var(--sf);border:1px solid var(--ln);border-radius:22px;box-shadow:var(--sh);padding:10px 12px 8px;transition:border-color .15s,max-width .22s cubic-bezier(.2,.8,.2,1),background-color .2s ease}
 .box:focus-within{border-color:var(--ac)}
 textarea{width:100%;border:0;outline:0;background:none;resize:none;max-height:220px;padding:4px 4px 6px;line-height:1.5}
 .bar{display:flex;align-items:center;gap:6px}
@@ -312,7 +314,7 @@ body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.boo
 #pv-empty[hidden]{display:none}
 #pv-empty b{color:var(--ink);font-size:15px}
 #pv-empty p{margin:0;font-size:13px;max-width:420px}
-@media(max-width:760px){aside{position:fixed;inset:0 auto 0 0;z-index:9;margin-left:-264px}body:not(.nosb) aside{margin-left:0;box-shadow:var(--sh)}body.nosb aside{margin-left:-264px}#hero h1{font-size:30px}}
+@media(max-width:760px){aside{position:fixed;inset:0 auto 0 0;z-index:9;margin-left:-264px}body:not(.nosb) aside{margin-left:0;box-shadow:var(--sh)}body.nosb aside{margin-left:-264px}#hero h1{font-size:30px}body,body.nosb{--chat-max:100%}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 /* ══ grafo embutido (estilos escopados por #graph-view) ══ */
 #graph-view {
@@ -483,6 +485,7 @@ body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.boo
   #subbar[hidden]{display:none}
   #subbar .srow{display:flex;align-items:center;gap:7px;min-width:0}
   #subbar .srow i{width:6px;height:6px;border-radius:50%;background:var(--am);animation:p 1s infinite;flex:none}
+  #subbar .srow.shell i{width:11px;height:11px;border-radius:50%;background:none;border:1.8px solid var(--ln);border-top-color:var(--am);animation:bootspin .8s linear infinite}
   #subbar .srow b{font-weight:500;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40%}
   #subbar .srow span{font:11.5px 'JetBrains Mono',monospace;color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   #subbar .srow button{font-size:11px;color:var(--mu);padding:0 6px;border-radius:6px;border:1px solid var(--ln);flex:none}
@@ -514,6 +517,19 @@ body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.boo
   #drawer .subitem small{color:var(--mu);font:11px 'JetBrains Mono',monospace}
   #drawer .empty{color:var(--mu);font-size:12.5px}
   #drawer .drhead{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  #drawer .drtabs{display:flex;gap:4px;margin-bottom:12px;border-bottom:1px solid var(--ln);padding-bottom:8px}
+  #drawer .drtab{border:1px solid transparent;border-radius:8px;padding:4px 9px;font-size:12px;color:var(--mu);display:inline-flex;align-items:center;gap:5px}
+  #drawer .drtab:hover{background:var(--ln);color:var(--ink)}
+  #drawer .drtab.on{background:var(--acs);border-color:var(--ac);color:var(--ink)}
+  #drawer .drtab .n{font:10.5px 'JetBrains Mono',monospace;opacity:.85}
+  #drawer .shitem{border:1px solid var(--ln);border-radius:8px;padding:7px 8px;background:var(--bg);display:flex;flex-direction:column;gap:4px}
+  #drawer .shitem .shmain{display:flex;align-items:center;gap:6px;min-width:0}
+  #drawer .shitem .shmain b{font-weight:500;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #drawer .shitem .spin{width:11px;height:11px;border-radius:50%;border:1.8px solid var(--ln);border-top-color:var(--am);animation:bootspin .8s linear infinite;flex:none}
+  #drawer .shitem small{color:var(--mu);font:11px 'JetBrains Mono',monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #drawer .shitem details{margin-top:2px}
+  #drawer .shitem summary{cursor:pointer;color:var(--mu);font-size:11px}
+  #drawer .shitem pre{margin:4px 0 0;max-height:140px;overflow:auto;font:11px 'JetBrains Mono',monospace;white-space:pre-wrap;color:var(--ink)}
   @media(max-width:760px){#drawer{width:100%;right:-100%}}
 
   /* ══ vozes (seção das configurações gerais) ══ */
@@ -549,6 +565,34 @@ body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.boo
   .vclone .acts button:hover{background:var(--ln);color:var(--ink)}
   .vclone .acts button.primary:hover{background:var(--ink);color:var(--bg)}
 
+/* ══ micro-interações e transições de tema ══ */
+@keyframes dlgIn{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:none}}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes fadeUp{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes livePulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--am) 55%,transparent)}70%{box-shadow:0 0 0 5px transparent}100%{box-shadow:0 0 0 0 transparent}}
+button,.nb,.pj,.ib,.sp-card,.sp-custom,.mdl-row,.mdl-fav,.subitem,.vrow,.scopeChip,input,select,textarea{
+  transition:background-color .16s ease,color .16s ease,border-color .16s ease,box-shadow .16s ease,opacity .16s ease}
+.ib,.go,.nb,.btn,.sp-card,.sp-custom,.mdl-fav,.subitem,.x,.sp-back{transition:background-color .16s ease,color .16s ease,border-color .16s ease,box-shadow .16s ease,transform .12s ease,opacity .16s ease}
+.ib:hover,.go:hover:not(:disabled),.nb:hover,.btn:hover{transform:translateY(-1px)}
+button:active:not(:disabled),.ib:active:not(:disabled),.go:active:not(:disabled),.nb:active:not(:disabled),.sp-card:active,.subitem:active,.mdl-fav:active{transform:scale(.96)}
+.pj:active{transform:scale(.99)}
+body,.bub,.steps,.think,.syscard,#drawer,dialog,.item,.jobitem,.logs pre,input,select,textarea,#sbar,.modelbar button{
+  transition:background-color .2s ease,color .2s ease,border-color .2s ease,box-shadow .2s ease}
+.box{transition:border-color .15s,background-color .2s ease,max-width .22s cubic-bezier(.2,.8,.2,1)}
+.sp-card,.item,.vrow{box-shadow:0 0 0 0 transparent}
+.sp-card:hover,.mdl-row:hover{box-shadow:0 4px 14px rgba(20,18,14,.08)}
+dialog[open]{animation:dlgIn .18s cubic-bezier(.2,.8,.2,1)}
+dialog::backdrop{animation:fadeIn .18s ease}
+body.graph #graph-view,body.preview #preview-view,body.books #book-view{animation:fadeUp .18s ease-out}
+#pv-list:not([hidden]),#controls.open{animation:dlgIn .16s ease-out}
+#hud,#legend,#scopeBar,#status{animation:fadeIn .28s ease-out}
+.pj .dot.run{animation:livePulse 1.4s ease-out infinite}
+#sbar .live.run i{animation:livePulse 1.4s ease-out infinite}
+#subbar .srow i{animation:livePulse 1.4s ease-out infinite}
+#att span{animation:fadeIn .16s ease-out}
+#drawer{transition:right .24s cubic-bezier(.2,.8,.2,1)}
+#panel{transition:right .26s cubic-bezier(.2,.8,.2,1),opacity .2s ease}
+
 </style>
 </head>
 <body>
@@ -563,8 +607,8 @@ body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.boo
       <div class="metric" id="m-ram"><span>RAM</span><div class="mbar"><i id="bram"></i></div><b id="tram">–</b></div>
       <div class="metric" id="m-gpu"><span>GPU</span><div class="mbar"><i id="bgpu"></i></div><b id="tgpu">–</b></div>
     </div>
-    <div class="st"><i id="sd"></i><span id="sdt">docker: verificando…</span></div>
-    <button class="nb" id="olog">▤ Logs do Docker</button>
+    <div class="st"><i id="sd"></i><span id="sdt">ambiente: verificando…</span></div>
+    <button class="nb" id="olog">▤ Logs do ambiente</button>
     <button class="nb" id="oset">⚙ Configurações</button>
   </div>
 </aside>
@@ -598,15 +642,15 @@ body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.boo
   <div id="graph-view">
     <div id="graph-help" hidden>
       <b>Grafo indisponível</b>
-      <p>O ambiente Docker não respondeu. O grafo usa o mesmo container do restante do AVA.</p>
+      <p>O ambiente não respondeu.</p>
     </div>
     <div id="graph-loading">
       <div class="gspin"></div>
       <b>Carregando grafo…</b>
-      <small id="graph-loading-msg">iniciando worker</small>
+      <small id="graph-loading-msg">carregando…</small>
     </div>
 <div id="hud">
-  <b>Grafo Hebbiano</b> — memórias LT + tools + planos em tempo real
+  <b>Grafo Hebbiano</b> — memórias, tools e planos
   <div id="counts">carregando…</div>
   <div id="memstats"></div>
   <div id="log"></div>
@@ -627,7 +671,7 @@ body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.boo
     <button id="replayBtn">▶ replay ativações</button>
   </div>
   <h4>Arestas</h4>
-  <div class="row"><label style="margin:0"><input type="checkbox" id="weakEdges" checked> ocultar fracas (&lt; 0.2)</label></div>
+  <div class="row"><label style="margin:0"><input type="checkbox" id="weakEdges"> ocultar fracas (&lt; 0.2)</label></div>
   <div class="row"><label style="margin:0"><input type="checkbox" id="partOfEdges" checked> ocultar part_of (inverso)</label></div>
   <h4>Rótulos</h4>
   <div class="row"><label style="margin:0"><input type="checkbox" id="memLabels"> rótulos de memória/bloco</label></div>
@@ -722,7 +766,7 @@ body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.boo
     <input type="file" id="bk-file" hidden accept=".pdf,.epub">
     <div id="bk-main">
       <nav id="bk-toc" aria-label="Sumário"></nav>
-      <div id="bk-body"><div id="bk-empty"><b>Nenhum livro carregado</b><p>Importe um livro (Markdown, PDF ou EPUB) pela API/tools e ele aparece aqui.</p></div></div>
+      <div id="bk-body"><div id="bk-empty"><b>Nenhum livro carregado</b><p>Importe um livro (Markdown, PDF ou EPUB) para começar.</p></div></div>
     </div>
   </div>
 
@@ -732,8 +776,8 @@ body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.boo
     <div class="bar">
       <button class="ib" id="clip" title="Anexar arquivos (vários)" aria-label="Anexar arquivos">📎</button>
       <button class="ib" id="folderclip" title="Anexar todas as fotos/arquivos de uma pasta" aria-label="Anexar fotos de uma pasta">📂</button>
-      <button class="ib" id="cwd" title="Escolher pasta de trabalho dos MCPs" aria-label="Escolher pasta de trabalho dos MCPs">📁</button>
-      <span class="cwdlbl" id="cwdlabel" role="button" tabindex="0" title="Pasta de trabalho dos MCPs">pasta base (~)</span>
+      <button class="ib" id="cwd" title="Escolher pasta de trabalho" aria-label="Escolher pasta de trabalho">📁</button>
+      <span class="cwdlbl" id="cwdlabel" role="button" tabindex="0" title="Pasta de trabalho">pasta base (~)</span>
       <span class="sp"></span>
       <button class="go" id="go" aria-label="Enviar" disabled>↑</button>
     </div>
@@ -750,48 +794,21 @@ body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.boo
     <h3>Provedor de IA</h3>
     <div id="provider-info" class="item"><div class="empty">Carregando…</div></div>
     <button class="btn" id="sp-open">Listar / trocar provedor</button>
-    <h3>Conexão</h3>
-    <label for="c-orch">Orchestrator (URL direta :9000 ou proxy /orch)</label><input type="text" id="c-orch">
-    <label for="c-api">Process manager (porta 9001)</label><input type="text" id="c-api">
-    <label for="c-tok">Token interno (opcional — o proxy /orch já injeta)</label><input type="password" id="c-tok" autocomplete="off">
-    <div class="row"><div>Modo demonstração<small>Simula respostas sem backend</small></div><input type="checkbox" id="c-demo"></div>
+    <div class="row"><div>Modo demonstração</div><input type="checkbox" id="c-demo"></div>
     <h3>Assistente</h3>
-    <label for="c-per">Persona (system prompt)</label><textarea id="c-per"></textarea>
+    <label for="c-per">Persona</label><textarea id="c-per"></textarea>
     <button class="btn" id="sp">Salvar persona</button>
     <label for="c-eff">Esforço de pensamento</label>
     <select id="c-eff"><option value="auto">Automático</option><option value="none">Nenhum</option><option value="low">Baixo</option><option value="medium">Médio</option><option value="high">Alto</option></select>
     <div class="row"><div>Memory Watch<small>Vigia de confiança do LLM</small></div><input type="checkbox" id="c-w"></div>
-    <div class="row"><div>Voz (microfone)<small>ASR + wake word no host (~600 MB de RAM)</small></div><input type="checkbox" id="c-voice"></div>
-    <div class="row"><div>Fala (TTS)<small>Síntese ZONOS3 (~500 MB de RAM)</small></div><input type="checkbox" id="c-tts"></div>
+    <div class="row"><div>Voz (microfone)</div><input type="checkbox" id="c-voice"></div>
+    <div class="row"><div>Fala (TTS)</div><input type="checkbox" id="c-tts"></div>
     <div class="note" id="sn"></div>
     <h3>Planos</h3>
     <div id="plans" class="list"><div class="empty">Abra as configurações para carregar.</div></div>
-    <div class="note">Para gravar um plano novo use o <code>scripts/plan_recorder.py</code> (CLI/TUI) — a gravação interage com o navegador e não roda dentro do WebUI.</div>
     <h3>Servidores MCP</h3>
     <div id="mcps" class="list"><div class="empty">Abra as configurações para carregar.</div></div>
-    <details class="add" id="mcp-add">
-      <summary>＋ Adicionar servidor MCP</summary>
-      <div class="addbody">
-        <label for="mcp-kind">Tipo</label>
-        <select id="mcp-kind">
-          <option value="npm">Pacote npm (npx -y)</option>
-          <option value="http">Servidor externo (URL http)</option>
-          <option value="stdio">Comando local (stdio)</option>
-        </select>
-        <label for="mcp-target" id="mcp-target-label">Pacote npm</label>
-        <input type="text" id="mcp-target" placeholder="@modelcontextprotocol/server-filesystem">
-        <div id="mcp-args-wrap" style="display:none">
-          <label for="mcp-args">Argumentos do comando</label>
-          <input type="text" id="mcp-args" placeholder="--flag valor">
-        </div>
-        <label for="mcp-name">Nome (opcional; vazio deriva do pacote/URL/comando)</label>
-        <input type="text" id="mcp-name" placeholder="meu-servidor">
-        <label for="mcp-sum">Descrição / skill summary (opcional)</label>
-        <input type="text" id="mcp-sum" placeholder="o que este servidor faz">
-        <button class="btn" id="mcp-add-btn">Adicionar servidor</button>
-        <div class="note" id="mcp-note"></div>
-      </div>
-    </details>
+    <div class="note">Para adicionar ou configurar um MCP, peça ao Alpha na conversa (ex.: “adicione o MCP X”).</div>
     <h3>Pessoas e vozes</h3>
     <div id="voices" class="list"><div class="empty">Abra as configurações para carregar.</div></div>
     <details class="add" id="v-add">
@@ -815,7 +832,7 @@ body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.boo
         <input type="text" id="vc-name" placeholder="Ex.: Minha voz">
         <label for="vc-file">Áudio de referência</label>
         <input type="file" id="vc-file" accept="audio/*">
-        <div class="hint">Use um áudio limpo, de preferência com o máximo de fala possível dentro de ~60 s (o servidor aceita até 60 s). Fala contínua, sem música nem ruído de fundo, dá o melhor resultado.</div>
+        <div class="hint">Use um áudio limpo, de preferência com o máximo de fala possível dentro de ~60 s. Fala contínua, sem música nem ruído de fundo, dá o melhor resultado.</div>
         <div class="acts">
           <button class="primary" id="vc-go">Clonar voz</button>
         </div>
@@ -829,10 +846,9 @@ body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.boo
 </dialog>
 
 <dialog id="dl">
-  <div class="dh">Logs do Docker <span class="meta" id="dlmeta"></span><button class="ib" id="cl" aria-label="Fechar">✕</button></div>
+  <div class="dh">Logs do ambiente <span class="meta" id="dlmeta"></span><button class="ib" id="cl" aria-label="Fechar">✕</button></div>
   <div class="db logs">
     <pre id="dll">carregando…</pre>
-    <div class="note">Polling a cada 2s · container <code>ava</code> (override: AVA_CONTAINER_NAME).</div>
   </div>
 </dialog>
 
@@ -840,7 +856,7 @@ body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.boo
   <div class="dh"><span id="setup-title">Conectar provedor de IA</span><button class="ib" id="setup-close" aria-label="Fechar">✕</button></div>
   <div class="db">
     <div id="sp-list">
-      <p class="sp-intro">Escolha o provedor de IA que o Alpha AI vai usar. O catálogo vem do models.dev e só lista APIs compatíveis com o protocolo OpenAI usado pelo runtime. O modelo é escolhido depois, na barra abaixo da caixa de escrita.</p>
+      <p class="sp-intro">Escolha o provedor de IA que o Alpha AI vai usar. O modelo é escolhido depois, na barra abaixo da caixa de escrita.</p>
       <input id="sp-search" type="text" placeholder="Buscar provedor…" aria-label="Buscar provedor">
       <div id="sp-grid" class="sp-grid"></div>
       <button class="sp-custom" id="sp-custom">＋ Outro provedor OpenAI-compatible (base URL manual)</button>
@@ -877,7 +893,7 @@ body.books #chat,body.books #cm,body.books #sbar,body.books #graph-view,body.boo
   <div class="bootcard">
     <span class="bootspin" aria-hidden="true"></span>
     <div>
-      <b id="boottitle">Iniciando o Docker…</b>
+      <b id="boottitle">Iniciando o ambiente…</b>
       <small id="bootmsg">Preparando o ambiente. Na primeira vez isso pode levar alguns instantes.</small>
     </div>
     <div class="bootacts">
@@ -905,12 +921,17 @@ const newSid=()=>'ses_'+Date.now().toString(36)+Math.random().toString(36).slice
 function newChat(project){
   S.atts=[];
   const prev=chat();
+  // Um "Nova conversa" vazio (rascunho) não é persistido nem fica na lista
+  // quando o usuário sai sem enviar nada.
+  S.chats=S.chats.filter(c=>!(c.draft&&!(c.ms||[]).length));
   const c={id:'c'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),
     sid:newSid(),title:'',project:'general',cwd:null,model:null,
     mode:'conversational',previews:[],preview:null,
-    ms:[],busy:false,ctl:null,usage:null,jobs:[],unread:false,hydrated:true,streaming:false,err:false};
+    ms:[],busy:false,ctl:null,usage:null,jobs:[],unread:false,hydrated:true,streaming:false,err:false,
+    draft:true,
+    _prevSid:(prev&&prev.sid&&!prev.draft)?prev.sid:null,
+    _prevProject:prev?prev.project:null};
   S.chats.unshift(c);S.active=c.id;ensureChatModel(c);saveChats();
-  markTopicBoundary(prev,c);
   return c;
 }
 /* Fronteira de tópico (Fase 4): abrir um chat novo é o único sinal HUMANO de
@@ -926,11 +947,46 @@ function markTopicBoundary(prev,next){
   fetch(BASE.mem()+'/triage/topic-boundary'+qs,{method:'POST',headers:H()})
     .catch(()=>{});
 }
+/* ── Configurações iniciais: primeira mensagem automática para o Alpha ──
+   A WebUI não tem mais formulário manual de MCP: a primeira mensagem pede ao
+   Alpha (com o modelo/provider selecionado no chat) para configurar os MCPs e
+   gerar os exemplos em português de cada tool. Se o turno falhar, avisa e a
+   próxima mensagem do usuário tenta de novo. */
+const INITIAL_SETUP_PROMPT='Iniciando configurações iniciais...';
+const SETUP_KEY='ava-initial-setup';
+const SETUP={state:'',running:false};
+try{SETUP.state=localStorage.getItem(SETUP_KEY)||''}catch{}
+function setSetupState(v){
+  SETUP.state=v||'';
+  try{v?localStorage.setItem(SETUP_KEY,v):localStorage.removeItem(SETUP_KEY)}catch{}
+}
+function stripSetupMarker(text){
+  let raw=String(text||''),ok=false,fail='';
+  const okRe=/\[\[CONFIGURACOES_INICIAIS_OK\]\]/i;
+  const failRe=/\[\[CONFIGURACOES_INICIAIS_FALHA(?::\s*([^\]]*))?\]\]/i;
+  if(okRe.test(raw)){ok=true;raw=raw.replace(okRe,'')}
+  const fm=raw.match(failRe);
+  if(fm){fail=String(fm[1]||'').trim()||'motivo não informado';raw=raw.replace(failRe,'')}
+  return {ok,fail,text:raw.replace(/\n{3,}/g,'\n\n').trim()};
+}
+async function maybeAutoInitialSetup(){
+  // Só dispara a primeira mensagem uma vez (estado vazio). Se falhou
+  // ('failed'), o retry acontece na próxima mensagem do usuário — sem criar
+  // chats de setup repetidos a cada reload.
+  if(cfg.demo||SETUP.running||SETUP.state)return;
+  if(!MODEL.config?.configured)return;
+  if(S.chats.some(c=>c.streaming))return;
+  SETUP.running=true;
+  try{
+    newChat();
+    await send(INITIAL_SETUP_PROMPT,{setup:true});
+  }finally{SETUP.running=false}
+}
 function saveChats(){
   try{
     localStorage.setItem(CHAT_KEY,JSON.stringify({
       active:S.active,
-      chats:S.chats.filter(c=>c.sid).map(c=>({id:c.id,sid:c.sid,title:c.title,project:c.project,model:c.model||null,mode:c.mode||'conversational',
+      chats:S.chats.filter(c=>c.sid && !(c.draft&&!(c.ms||[]).length)).map(c=>({id:c.id,sid:c.sid,title:c.title,project:c.project,model:c.model||null,mode:c.mode||'conversational',
         previews:Array.isArray(c.previews)?c.previews.map(p=>({id:p.id,title:p.title||'',description:p.description||'',artifact_kind:p.artifact_kind||'',path:p.path,cwd:p.cwd||null,url:p.url||'',created_ms:p.created_ms||0,mtime_ms:p.mtime_ms||null,size:p.size||null,missing:!!p.missing})):[],preview:c.preview||null})),
     }));
   }catch{}
@@ -940,7 +996,7 @@ function restoreChats(){
   if(!saved||!Array.isArray(saved.chats)||!saved.chats.length)return false;
   S.chats=saved.chats.map(c=>({id:c.id,sid:c.sid,title:c.title||'',project:'general',model:c.model||null,
     mode:c.mode||'conversational',previews:Array.isArray(c.previews)?c.previews:[],preview:c.preview||null,
-    cwd:null,ms:[],busy:false,ctl:null,usage:null,jobs:[],unread:false,hydrated:false,streaming:false,err:false}));
+    cwd:null,ms:[],busy:false,ctl:null,usage:null,jobs:[],unread:false,hydrated:false,streaming:false,err:false,draft:false}));
   S.active=saved.active&&S.chats.some(c=>c.id===saved.active)?saved.active:S.chats[0].id;
   return true;
 }
@@ -1032,7 +1088,7 @@ function msgToUi(m,toolResults){
     // O session store não guarda a ordem da timeline: na reidratação o texto
     // entra como último item, senão ele sumiria (html() não renderiza m.text
     // quando existe timeline).
-    const txt=flat(content);
+    const txt=stripSetupMarker(flat(content)).text;
     if(tl.length&&txt)tl.push({kind:'text',text:txt});
     return {role:'a',text:txt,timeline:tl.length?tl:undefined,usage:m.usage};
   }
@@ -1040,6 +1096,10 @@ function msgToUi(m,toolResults){
 }
 function openChat(id){
   const c=S.chats.find(x=>x.id===id);if(!c)return;
+  const cur=chat();
+  if(cur&&cur.id!==id&&cur.draft&&!(cur.ms||[]).length){
+    S.chats=S.chats.filter(x=>x!==cur);
+  }
   S.active=id;c.unread=false;saveChats();
   draw(true);ui();renderChats();
   if(S.view==='preview'){renderPreview(true);startPreviewPolling();}
@@ -1128,11 +1188,22 @@ function frame(m,{event:e,raw},ch){
     if(ch&&BOOKEX[ch.id]){delete BOOKEX[ch.id];if(ch.id===S.active)renderBookbar()}
   }
   else if(e==='plan'&&o)m.plan={dyn:false,steps:(o.steps||[]).map(s=>({n:+(s.step??s.id)||0,ex:String(s.executor??s.name??''),act:String(s.action??''),st:'pending'}))};
-  else if(e==='tool_call'&&o){const p=plan(true),n=+o.step||0;const a=toolArgs(o.tool,o.arguments);let s=p.steps.find(x=>x.n===n);if(!s)p.steps.push(s={n,ex:o.tool,args:a,st:'running'});else s.args=a;const t={kind:'tool',id:o.tool_call_id,n,ex:o.tool,args:a,st:'running',diff:o.diff||null};tl().push(t)}
+  else if(e==='tool_call'&&o){const list=tl();for(let i=list.length-1;i>=0;i--)if(list[i].prep)list.splice(i,1);const p=plan(true),n=+o.step||0;const a=toolArgs(o.tool,o.arguments);let s=p.steps.find(x=>x.n===n);if(!s)p.steps.push(s={n,ex:o.tool,args:a,st:'running'});else s.args=a;const t={kind:'tool',id:o.tool_call_id,n,ex:o.tool,args:a,st:'running',diff:o.diff||null,wrap:/execute$/.test(String(o.tool||''))};list.push(t)}
   else if(e==='step_start'&&o){const p=plan(true);let s=p.steps.find(x=>x.n===+o.step);if(!s)p.steps.push(s={n:+o.step,ex:o.executor});if(o.action)s.args=o.action;s.st='running';const t=lastTool();if(t&&t.n===+o.step&&o.action)t.args=o.action}
-  else if(e==='tool_result'&&o){const list=tl();const t=list.find(x=>x.kind==='tool'&&x.id&&o.tool_call_id&&x.id===o.tool_call_id)||lastTool();if(t){t.st=o.success?'done':'error';if(o.latency_ms!=null)t.ms=o.latency_ms;t.res=o.success?o.result:o.error;t.er=o.error||''}}
+  else if(e==='tool_call_progress'&&o){
+    // O modelo ainda está escrevendo o tool_call (antes de executar): mostra
+    // uma linha transitória "Preparando edição/escrita/…" com spinner. O
+    // tool_call final substitui essa linha pelo cartão normal (com diff).
+    const list=tl();
+    const idx=o.index!=null?o.index:0;
+    const label=prepLabel(o.name,o.arguments_head||'');
+    let t=list.find(x=>x.prep&&x.prepId===idx);
+    if(!t){t={kind:'tool',id:'prep-'+idx,prep:true,prepId:idx,ex:o.name||'',label:label,st:'running'};list.push(t)}
+    else{t.label=label;t.ex=o.name||t.ex}
+  }
+  else if(e==='tool_result'&&o){const list=tl();const t=list.find(x=>x.kind==='tool'&&x.id&&o.tool_call_id&&x.id===o.tool_call_id)||lastTool();if(t){t.st=o.success?'done':'error';if(o.latency_ms!=null)t.ms=o.latency_ms;t.res=o.success?o.result:o.error;t.er=o.error||'';if(t.wrap&&!list.some(x=>x.kind==='tool'&&x.nested))t.wrap=false}}
   else if(e==='book_excerpt'&&o){addBookExcerpts(o,ch)}
-  else if(e==='step_done'&&o){const p=m.plan;if(p){const s=p.steps.find(x=>x.n===+o.step);if(s){s.st=o.success?'done':'error';s.ms=o.latency_ms;s.er=o.error||''}}const t=lastTool();if(t&&t.n===+o.step){t.st=o.success?'done':'error';t.ms=o.latency_ms;t.er=o.error||''}const pv=previewFromResult(o.result);if(pv)void addPreview(pv,ch)}
+  else if(e==='step_done'&&o){const p=m.plan;if(p){const s=p.steps.find(x=>x.n===+o.step);if(s){s.st=o.success?'done':'error';s.ms=o.latency_ms;s.er=o.error||''}}const t=lastTool();if(t&&t.n===+o.step){t.st=o.success?'done':'error';t.ms=o.latency_ms;t.er=o.error||'';if(t.wrap&&!tl().some(x=>x.kind==='tool'&&x.nested))t.wrap=false}const pv=previewFromResult(o.result);if(pv)void addPreview(pv,ch)}
   else if(e==='nested_tool'&&o){
     // O Code Mode embrulha toda chamada MCP num unico 'execute'. A bolha do
     // execute nao acrescenta nada quando as tools reais aparecem logo abaixo,
@@ -1145,13 +1216,14 @@ function frame(m,{event:e,raw},ch){
     const t={kind:'tool',id:'n'+(++m.nestedSeq),n:+(o.step||0),ex:o.tool||'tool',args:toolArgs(o.tool,o.arguments),st:'running',diff:o.diff||null,nested:true};
     tl().push(t)}
   else if(e==='nested_tool_done'&&o){const list=tl();const t=[...list].reverse().find(x=>x.kind==='tool'&&x.nested&&x.ex===o.tool&&x.st==='running');if(t){t.st=o.success?'done':'error';if(o.summary)t.res=o.summary}}
+  else if(e==='shell_job'&&o){if(ch&&ch.id===S.active)void loadJobs(ch)}
   else if(e==='preview'&&o){void addPreview(o,ch)}
   else if(e==='reasoning'){m.reason=(m.reason||'')+raw;const list=tl(),last=list.at(-1);if(last&&last.kind==='reason')last.text+=raw;else list.push({kind:'reason',text:raw})}
   else if(e==='delta'){m.text+=raw;const list=tl(),last=list.at(-1);if(last&&last.kind==='text')last.text+=raw;else list.push({kind:'text',text:raw})}
   else if(e==='usage'&&o)m.usage=o;
   else if(e==='stream_warning'){const n=+(o?.dropped_events||0);if(n>0)m.warn=(m.warn?m.warn+'\n':'')+`⚠ parte da resposta foi truncada (${n} eventos descartados)`}
   else if(e==='restarting'){m.restarting=true;m.streaming=false}
-  else if(e==='error'){if(!m.restarting){m.err=o?o.error:raw}m.streaming=false}
+  else if(e==='error'){if(m.timeline)m.timeline=m.timeline.filter(x=>!x.prep);if(!m.restarting){m.err=o?o.error:raw}m.streaming=false}
   else if(e==='skill_loaded'&&o){const skills=(o.skills||[]).filter(s=>s&&s.name);if(skills.length)m.skills=skills}
   else if(e==='compaction_start'||e==='compaction_delta'||e==='compaction_done'||e==='compaction_error'){
     const b=compactionBubble(m,ch,o&&o.reason);
@@ -1161,15 +1233,15 @@ function frame(m,{event:e,raw},ch){
     else{b.streaming=false;b.err=(o&&o.error)||raw||'falha na compactação'}
     patchCompaction(ch,b);
   }
-  else if(e==='done'){m.streaming=false;if(o?.final_response)m.text=o.final_response;if(o?.usage)m.usage=o.usage;if(o?.total_latency_ms!=null)m.latency=o.total_latency_ms}
+  else if(e==='done'){if(m.timeline)m.timeline=m.timeline.filter(x=>!x.prep);m.streaming=false;if(o?.final_response)m.text=o.final_response;if(o?.usage)m.usage=o.usage;if(o?.total_latency_ms!=null)m.latency=o.total_latency_ms}
   /* audio_start / audio / audio_end / result: ignorados nesta versão */
 }
 
-/* ---------- Conversation Hub: retomada de turno após self_update ----------
-   O orchestrator espelha TODO turno no hub. Depois de um self_update o
-   processo reinicia e o MESMO turno continua no boot — sem POST /execute.
-   Assinamos /conversation/stream e só assumimos turnos com meta.resumed,
-   para não duplicar os turnos normais que já chegam pelo /execute. */
+/* ---------- Conversation Hub: retomada de turno ----------
+   O orchestrator espelha TODO turno no hub. Um turno retomado no boot
+   continua sem POST /execute. Assinamos /conversation/stream e só assumimos
+   turnos com meta.resumed, para não duplicar os turnos normais que já
+   chegam pelo /execute. */
 const HUB={active:null,started:false,last:0};
 /* Progresso ao vivo dos subagentes, por child_id: {label, at}. O drawer
    mostra o último passo em vez de só "rodando" — o filho publica
@@ -1196,15 +1268,24 @@ function subLiveFrame(o){
     if(c.id===S.active){renderDrawer();renderSubbar()}
   }
 }
-/* Faixa de progresso no chat pai: uma linha por subagente em execução,
-   com o passo ao vivo e um botão de parar. Some quando não há filho ativo. */
+function fmtElapsed(s){
+  s=Math.max(0,Math.floor(Number(s)||0));
+  const h=Math.floor(s/3600),m=Math.floor((s%3600)/60),r=s%60;
+  if(h)return h+'h'+String(m).padStart(2,'0')+'m';
+  if(m)return m+'m'+String(r).padStart(2,'0')+'s';
+  return s+'s';
+}
+/* Faixa de progresso no chat pai: uma linha por subagente em execução e
+   uma por shell background ativo (spinner girando, com botão parar). Some
+   quando não há filho/shell ativo. */
 function renderSubbar(){
   const box=$('#subbar');if(!box)return;
   const c=chat();
   const jobs=((c&&c.jobs)||[]).filter(j=>j.status==='running'||j._live);
-  if(!jobs.length){box.hidden=true;box.innerHTML='';return}
+  const shells=((c&&c.shellJobs)||[]).filter(j=>j.status==='running');
+  if(!jobs.length&&!shells.length){box.hidden=true;box.innerHTML='';return}
   box.hidden=false;
-  box.innerHTML=jobs.map(j=>{
+  const subRows=jobs.map(j=>{
     // O rótulo ao vivo vive em SUBLIVE (RAM do hub); j._live é só o cache
     // que o loadJobs repõe. Consultar os dois evita mostrar "iniciando…"
     // num job que já está no meio de um passo.
@@ -1212,6 +1293,13 @@ function renderSubbar(){
     const label=(live&&live.label)||j._live||'iniciando…';
     return `<div class="srow"><i></i><b>${esc(j.description||j.kind||'subagente')}</b><span>${esc(label)}</span><span class="sp"></span><button data-jobstop="${esc(j.id||'')}" title="Parar este subagente" aria-label="Parar este subagente">■ parar</button></div>`;
   }).join('');
+  const shellRows=shells.map(s=>{
+    const cmd=String(s.command||'').replace(/\s+/g,' ').trim()||'(comando)';
+    const pids=(s.pids||[]).length?('pids '+(s.pids||[]).join(',')):'';
+    const tip=[cmd,'tempo '+fmtElapsed(s.elapsed_s),pids,s.cwd||''].filter(Boolean).join('\n');
+    return `<div class="srow shell" title="${esc(tip)}"><i></i><b>Shell</b><span>[${esc(fmtElapsed(s.elapsed_s))}] ${esc(cmd)}</span><span class="sp"></span><button data-shellstop="${esc(s.job_id||'')}" title="Encerrar este shell em background" aria-label="Encerrar este shell em background">■ parar</button></div>`;
+  }).join('');
+  box.innerHTML=subRows+shellRows;
 }
 /* ── livros (Etapa 6): trechos recuperados pela Alpha neste turno ──
    Somente visualização: livro/seção/posição, via (modo) e texto expandível.
@@ -1264,7 +1352,7 @@ function hubFrame({event:e,raw,id}){
     return;
   }
   frame(ctx.a,{event:e,raw},ctx.c);
-  if(ctx.c.id===S.active)draw();
+  if(ctx.c.id===S.active){draw();animateFresh(ctx.c,e,raw)}
   saveChats();
 }
 async function hubCatchup(){
@@ -1295,7 +1383,7 @@ async function*demo(q){
   yield f('meta',{session_id:'demo'});
   for(const t of 'Vou checar a memória do projeto antes de responder.'.split(' ')){yield f('reasoning',t+' ');await w(40)}
   yield f('tool_call',{step:1,tool:'memory.read',arguments:{query:q}});await w(700);yield f('step_done',{step:1,success:true,latency_ms:683});
-  const txt=`Modo demonstração: nenhum backend foi chamado.\n\n## Você disse\n> ${q}\n\n- Respostas chegam por **SSE** em \`delta\`\n- O pensamento aparece no bloco acima\n\n\`\`\`python\nprint("olá, AVA")\n\`\`\``;
+  const txt=`Modo demonstração: nenhum serviço foi chamado.\n\n## Você disse\n> ${q}\n\n- O pensamento aparece no bloco acima\n\n\`\`\`python\nprint("olá, AVA")\n\`\`\``;
   for(const t of txt.split(/(?<=\s)/)){yield f('delta',t);await w(22)}
   yield f('done',{});
 }
@@ -1354,7 +1442,7 @@ function md(src){
 }
 
 /* ---------- Renderização ---------- */
-const ICON={running:'●',done:'✓',error:'✕',pending:'○'};
+const ICON={running:'',done:'✓',error:'✕',pending:'○'};
 const nf=n=>new Intl.NumberFormat('pt-BR').format(Number(n)||0);
 function thinkHtml(text){const R=160,c=!S.full&&text.length>R;
   return `<div class="think"><button data-think><b style="font-weight:500">Pensamento · ${text.length} caracteres</b><span>${c?'expandir':'recolher'}</span></button><p>${esc(c?'… '+text.slice(-R):text)}</p></div>`}
@@ -1382,12 +1470,26 @@ function toolLabel(ex){
   if(i<0)return {name:s,server:''};
   return {name:s.slice(i+2),server:s.slice(0,i)};
 }
+/* Rótulo da linha transitória enquanto o modelo escreve o tool_call. No
+   Code Mode (execute) o nome real da tool aparece dentro do código JS já
+   nos primeiros fragmentos — detecta host_edit/host_write_file nele. */
+function prepLabel(toolName,argText){
+  const t=String(toolName||'').replace('.','__');
+  const hay=t+'\n'+String(argText||'');
+  const le=Math.max(hay.lastIndexOf('host_edit'),hay.lastIndexOf('edit_file'));
+  const lw=Math.max(hay.lastIndexOf('host_write_file'),hay.lastIndexOf('write_file'));
+  if(le>=0||lw>=0)return le>lw?'Preparando edição…':'Preparando escrita…';
+  const short=t?t.split('__').pop():'';
+  if(short&&short!=='execute')return 'Preparando '+short+'…';
+  return 'Preparando execução…';
+}
 /* Argumentos legíveis por tool: um comando de shell precisa aparecer como
    comando, não como um blob JSON truncado em 90 chars. */
 function toolArgs(ex,args){
   if(!args||typeof args!=='object')return '';
   const n=String(ex||'').replace('.','__').split('__').pop();
   const s=v=>v==null?'':String(v);
+  if(n==='execute')return s(args.code)||s(args.action)||'';
   if(n==='host_shell')return s(args.command);
   if(n==='host_read_file'||n==='host_write_file'||n==='host_edit')return s(args.path);
   if(n==='host_grep')return [s(args.pattern),s(args.path)].filter(Boolean).join('  ');
@@ -1399,11 +1501,14 @@ function toolArgs(ex,args){
   if(!keys.length)return '';
   return keys.map(k=>{
     const v=args[k];
-    const t=typeof v==='string'?v:JSON.stringify(v);
-    return k+'='+(t&&t.length>60?t.slice(0,60)+'…':t);
-  }).join(' ');
+    const t=typeof v==='string'?v:(v&&typeof v==='object'?JSON.stringify(v,null,2):String(v));
+    return k+'='+t;
+  }).join('\n');
 }
 function toolHtml(s){
+  // Linha transitória do modelo ainda escrevendo o tool_call (antes de
+  // executar): spinner + "Preparando edição/escrita/…".
+  if(s.prep)return `<div class="steps"><div class="sr running prep"><span class="ic"></span><div><b style="font-weight:500">${esc(s.label||'Preparando…')}</b></div></div></div>`;
   // Container do Code Mode: as tools reais (nested) já aparecem na timeline.
   // Só mostra a bolha do execute quando ele mesmo falhou.
   if(s.wrap&&s.st!=='error')return '';
@@ -1415,7 +1520,7 @@ function toolHtml(s){
   const arg=s.args!=null?String(s.args):(s.act!=null?String(s.act):'');
   const isShell=/host_shell$/.test(String(s.ex||''));
   const argHtml=arg?`<small class="arg${isShell?' cmd':''}">${esc(arg)}</small>`:'';
-  return `<div class="steps"><div class="sr ${s.st}"><span class="ic">${ICON[s.st]||'○'}</span><div>`
+  return `<div class="steps"><div class="sr ${s.st}"><span class="ic">${ICON[s.st]??'○'}</span><div>`
     +`<b style="font-weight:500">${esc(lb.name||'passo '+s.n)}</b>${srv}`
     +(s.ms!=null?` <span style="color:var(--mu)">${Math.round(s.ms)} ms</span>`:'')
     +(s.er?` <span class="err">${esc(s.er)}</span>`:'')
@@ -1435,7 +1540,7 @@ function statsHtml(m){
   if(hasTok&&ctx>0){
     const win=Number(u.context_window)||0;
     const pct=win?` · <b>${(ctx/win*100).toFixed(1)}%</b> da janela`:'';
-    parts.push(`<span title="contexto efetivo do último step${win?` de ${nf(win)}`:''} · cache read: ${nf(u.cache_read)} · write: ${nf(u.cache_write)}">contexto ${approx}<b>${nf(ctx)}</b> tok${pct}</span>`);
+    parts.push(`<span title="contexto usado${win?` de ${nf(win)}`:''}">contexto ${approx}<b>${nf(ctx)}</b> tok${pct}</span>`);
   }
   if(hasTok&&u.cost!=null)parts.push(`<span><b>$${Number(u.cost).toFixed(4)}</b></span>`);
   if(m.latency!=null)parts.push(`<span><b>${Math.round(m.latency)}</b> ms</span>`);
@@ -1467,7 +1572,7 @@ function html(m){
   }else{
     if(m.reason)h+=thinkHtml(m.reason);
     if(m.plan)h+=`<div class="steps"><div class="sh">${m.plan.dyn?'Ferramentas':'Plano'} · ${m.plan.steps.length} passo(s)</div>`+m.plan.steps.map(s=>
-      `<div class="sr ${s.st}"><span class="ic">${ICON[s.st]}</span><div><b style="font-weight:500">${esc(s.ex||'passo '+s.n)}</b>${s.ms!=null?` <span style="color:var(--mu)">${Math.round(s.ms)} ms</span>`:''}${s.er?` <span class="err">${esc(s.er)}</span>`:''}${s.st!=='done'&&s.act?`<small>${esc(s.act.slice(0,90))}</small>`:''}</div></div>`).join('')+'</div>';
+      `<div class="sr ${s.st}"><span class="ic">${ICON[s.st]??'○'}</span><div><b style="font-weight:500">${esc(s.ex||'passo '+s.n)}</b>${s.ms!=null?` <span style="color:var(--mu)">${Math.round(s.ms)} ms</span>`:''}${s.er?` <span class="err">${esc(s.er)}</span>`:''}${s.st!=='done'&&s.act?`<small>${esc(s.act.slice(0,90))}</small>`:''}</div></div>`).join('')+'</div>';
   }
   if(m.skills&&m.skills.length)h+=`<div class="skillbadge">🛠 Skills carregadas: <b>${esc(m.skills.map(s=>s.name).join(', '))}</b></div>`;
   const inTl=!!(m.timeline&&m.timeline.length);
@@ -1489,10 +1594,51 @@ function draw(all){
   const c=chat();const ms=c?c.ms:[];
   $('#hero').style.display=ms.length?'none':'';
   const box=$('#ms');
+  // Preserva o "seguir o fim" através da troca de DOM: um diff grande no
+  // último item muda a altura e o scroll anchoring dispara um evento de
+  // scroll ANTES do rAF, que desligaria chatStick e deixaria as tools
+  // seguintes (ex.: um shell longo) fora da viewport. Rola já, em sincronia.
+  const stick=all||chatStick;
   if(all||box.children.length!==ms.length){box.innerHTML=ms.map(html).join('')}
   else if(ms.length){const l=box.lastElementChild;l.outerHTML=html(ms.at(-1))}
   if(all)chatStick=true;
-  if(!raf)raf=requestAnimationFrame(()=>{raf=0;const el=$('#chat');if(!el)return;if(chatStick||all)el.scrollTop=el.scrollHeight});
+  const el=$('#chat');
+  if(el&&stick){el.scrollTop=el.scrollHeight;chatStick=true}
+  if(!raf)raf=requestAnimationFrame(()=>{raf=0;const e=$('#chat');if(!e)return;if(stick||chatStick)e.scrollTop=e.scrollHeight});
+}
+/* Animações de entrada usam Web Animations API em nós recém-renderizados:
+   draw() troca o outerHTML da última bolha a cada delta, então uma classe CSS
+   no HTML reiniciaria a animação a cada token. Aqui ela só dispara no evento
+   que criou o item. */
+function animateIn(el,{y=6,dur=200}={}){
+  if(!el||typeof el.animate!=='function')return;
+  try{if(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches)return}catch{}
+  try{el.animate([{opacity:0,transform:`translateY(${y}px)`},{opacity:1,transform:'none'}],
+    {duration:dur,easing:'cubic-bezier(.2,.8,.2,1)'})}catch{}
+}
+function animateFresh(c,event,raw){
+  if(!c||c.id!==S.active)return;
+  const box=$('#ms');if(!box)return;
+  if(event==='user-send'){
+    const msgs=box.querySelectorAll('.m');
+    if(msgs.length>=2){animateIn(msgs[msgs.length-2],{y:8});animateIn(msgs[msgs.length-1],{y:8});}
+    return;
+  }
+  if(event==='tool_call'&&raw){
+    let tool='';
+    try{tool=String((JSON.parse(raw)||{}).tool||'')}catch{}
+    if(/execute$/.test(tool))return;
+  }
+  if(event==='tool_call'||event==='nested_tool'||event==='step_start'){
+    const items=box.querySelectorAll('.timeline .steps');
+    if(items.length)animateIn(items[items.length-1],{y:5,dur:170});
+  }else if(event==='compaction_start'){
+    const cards=box.querySelectorAll('.m.sys[data-compaction]');
+    if(cards.length)animateIn(cards[cards.length-1],{y:6,dur:200});
+  }else if(event==='usage'){
+    const stats=box.querySelectorAll('.stats');
+    if(stats.length)animateIn(stats[stats.length-1],{y:4,dur:180});
+  }
 }
 $('#chat').addEventListener('scroll',()=>{const el=$('#chat');chatStick=chatAtBottom(el)},{passive:true});
 function ui(){
@@ -1867,7 +2013,7 @@ $('#pv-list').onclick=e=>{
 };
 
 /* ---------- Envio ---------- */
-async function send(text){
+async function send(text,opts={}){
   text=text.trim();const c=chat();if(!text||!c||c.busy)return;
   const l=text.toLowerCase();
   if(l==='/attach')return $('#fi').click();
@@ -1886,18 +2032,36 @@ async function send(text){
   // Guarda de recurso: N chats streamando ao mesmo tempo; o resto espera o
   // término de um deles (o usuário pode parar qualquer chat pelo mismo botão).
   if(S.chats.filter(x=>x.streaming).length>=MAX_STREAMING)return toast(`Máximo de ${MAX_STREAMING} chats simultâneos — pare um para continuar.`);
+  // Retry automático das configurações iniciais na próxima mensagem do
+  // usuário quando a primeira tentativa falhou (não bloqueia o envio normal).
+  const retrySetup=!opts.setup&&!SETUP.running&&SETUP.state==='failed';
+  const setupTurn=!!opts.setup||retrySetup;
+  if(setupTurn)SETUP.running=true;
   const atts=(S.atts||[]).slice();S.atts=[];
   const imgs=atts.filter(a=>a.kind==='image'&&a.data).map(a=>({name:a.name,data:a.data}));
   const docs=atts.filter(a=>a.kind==='doc'&&a.data).map(a=>({name:a.name,data:a.data}));
   const attNames=atts.map(a=>a.name).filter(Boolean).join(', ');
   const u={role:'u',text,att:attNames},a={role:'a',text:'',streaming:true,timeline:[],usage:null};
+  if(setupTurn){
+    a.timeline.push({kind:'tool',id:'__setup__',ex:'Iniciando configurações iniciais',
+      args:'gerando exemplos das tools…',st:'running',nested:true,setup:true});
+  }
+  if(c.draft){
+    c.draft=false;
+    if(c._prevSid){
+      markTopicBoundary({sid:c._prevSid,project:c._prevProject||'general'},c);
+    }
+    delete c._prevSid;delete c._prevProject;
+  }
   c.ms.push(u,a);c.busy=true;c.streaming=true;c.err=false;
   if(!c.title)c.title=text.replace(/\s+/g,' ').slice(0,80);
   $('#in').value='';fit();ui();draw(true);saveChats();
+  animateFresh(c,'user-send');
   c.ctl=new AbortController();
   ensureDocker();
   const body={input:text,session_id:c.sid,project:c.project,voice:chatVoice()||'M1',lang:'pt',tts:false,tts_output:'client',
-    model:mInfo?mInfo.id:null,context_mode:c.mode||'conversational',
+    model:mInfo?mInfo.id:null,provider_id:mInfo?mInfo.providerId:null,context_mode:c.mode||'conversational',
+    ...(setupTurn?{initial_setup:true}:{}),
     images:imgs,documents:docs,
     // Campos legados: compatibilidade com orchestrators antigos (1º anexo).
     // O runtime atual prioriza `images`/`documents` quando presentes.
@@ -1911,9 +2075,36 @@ async function send(text){
       if(!r.ok||!r.body)throw new Error('HTTP '+r.status);
       it=sse(r.body);
     }
-    for await(const f of it){if(c.ctl?.signal.aborted)break;frame(a,f,c);if(c.id===S.active)draw()}
-  }catch(e){if(e.name!=='AbortError'&&!a.restarting){a.err=`Orchestrator offline — ${cfg.orch} (${e.message})`;c.err=true}}
+    for await(const f of it){
+      if(c.ctl?.signal.aborted)break;
+      frame(a,f,c);
+      if(c.id===S.active){draw();animateFresh(c,f.event,f.raw)}
+    }
+  }catch(e){if(e.name!=='AbortError'&&!a.restarting){a.err=`Ambiente offline — ${e.message}`;c.err=true}}
   c.streaming=false;c.busy=false;c.ctl=null;a.streaming=false;
+  if(setupTurn){
+    SETUP.running=false;
+    // Remove o marcador interno da resposta e decide sucesso/falha.
+    const parsed=stripSetupMarker(a.text||'');
+    if(parsed.ok||parsed.fail){
+      a.text=parsed.text;
+      for(const it of (a.timeline||[])){
+        if(it.kind==='text'&&it.text)it.text=stripSetupMarker(it.text).text;
+      }
+    }
+    const setupOk=parsed.ok&&!parsed.fail&&!a.err;
+    if(a.timeline)a.timeline=a.timeline.filter(x=>!x.setup);
+    if(setupOk){
+      setSetupState('done');
+      toast('Configurações iniciais concluídas.');
+    }else{
+      setSetupState('failed');
+      const reason=parsed.fail||(a.err?'falha de conexão/modelo':'não foi concluída');
+      a.err=`Configurações iniciais falharam: ${reason} — a próxima mensagem tentará novamente.`;
+      c.err=false;
+      toast('Configurações iniciais falharam — a próxima mensagem tentará novamente.');
+    }
+  }
   if(c.id!==S.active&&a.text&&!a.err)c.unread=true;
   if(c.id===S.active){draw();loadUsage(c);loadJobs(c)}
   ui();saveChats();
@@ -1982,7 +2173,7 @@ function showDockerBoot(title,msg,failed){
   const el=$('#dockerboot');if(!el)return;
   DB.failed=!!failed;
   el.hidden=false;el.classList.toggle('failed',!!failed);
-  $('#boottitle').textContent=title||'Iniciando o Docker…';
+  $('#boottitle').textContent=title||'Iniciando o ambiente…';
   $('#bootmsg').textContent=msg||'Preparando o ambiente. Na primeira vez isso pode levar alguns instantes.';
   $('#bootretry').hidden=!failed;
   $('#bootclose').hidden=!failed;
@@ -1990,7 +2181,7 @@ function showDockerBoot(title,msg,failed){
 function hideDockerBoot(){const el=$('#dockerboot');if(el)el.hidden=true}
 function dockerBootFailed(msg){
   DB.watching=false;DB.failed=true;
-  showDockerBoot('Não foi possível iniciar o Docker',msg||'Verifique o Docker e tente novamente.',true);
+  showDockerBoot('Não foi possível iniciar o ambiente',msg||'Verifique o ambiente e tente novamente.',true);
 }
 async function waitDockerReady(){
   // O POST /docker/start já aguarda o `compose up -d`; este laço cobre o
@@ -2001,7 +2192,7 @@ async function waitDockerReady(){
     try{s=await jf('api','/status')}catch{continue}
     if(dockerState(s)==='running'){DB.watching=false;DB.failed=false;hideDockerBoot();return true}
   }
-  dockerBootFailed('O ambiente não respondeu a tempo. Confira os logs do Docker.');
+  dockerBootFailed('O ambiente não respondeu a tempo. Confira os logs do ambiente.');
   return false;
 }
 async function autoStartDocker(){
@@ -2011,37 +2202,56 @@ async function autoStartDocker(){
     const s=await jf('api','/status');
     const st=dockerState(s);
     if(st==='running'){DB.watching=false;hideDockerBoot();return true}
-    showDockerBoot('Iniciando o Docker…',
+    showDockerBoot('Iniciando o ambiente…',
       st==='starting'?'O ambiente já está subindo. Aguarde…'
         :'Preparando o ambiente. Na primeira vez isso pode levar alguns instantes.');
     if(st!=='starting'){
       let r;
       try{r=await fetch(cfg.api+'/docker/start',{method:'POST',headers:H()})}
-      catch(e){dockerBootFailed('Process manager offline — '+e.message);return false}
+      catch(e){dockerBootFailed('Ambiente offline — '+e.message);return false}
       let j={};try{j=await r.json()}catch{}
       if(!r.ok||j.ok===false){dockerBootFailed(j.message||('HTTP '+r.status));return false}
     }
     return await waitDockerReady();
   }catch(e){
-    dockerBootFailed('Process manager offline — '+e.message);
+    dockerBootFailed('Ambiente offline — '+e.message);
     return false;
   }
 }
 $('#bootretry').onclick=()=>void autoStartDocker();
 $('#bootclose').onclick=()=>{DB.watching=false;DB.failed=false;hideDockerBoot()};
 
+/* Quando o container sobe DEPOIS da WebUI aberta (iniciado pelo tray,
+   outro cliente ou health check do Manager), a UI precisa reassumir o que
+   falhou enquanto o orchestrator estava fora: hidratação do chat, jobs,
+   uso e vozes. `null` no primeiro poll evita disparar no boot. */
+const DOCKER_WAS_RUNNING={v:null};
+function onDockerBecameActive(){
+  const c=chat();
+  if(c){
+    if(c.err||!c.hydrated){c.err=false;c.hydrated=false;void hydrate(c)}
+    void loadJobs(c);void loadUsage(c);void loadCwd(c);
+  }
+  void syncChats();
+  void loadVoiceItems();
+}
 async function poll(){
   const i=$('#sd'),t=$('#sdt');
   if(cfg.demo){i.className='wa';t.textContent='modo demonstração';return}
   try{const s=await jf('api','/status'),st=String(s.docker?.status||'?'),l=st.toLowerCase(),ds=dockerState(s);
-    i.className=/run|ativo|ok/.test(l)?'ok':/start|inici/.test(l)?'wa':/err/.test(l)?'er':'';t.textContent='docker '+st;
+    i.className=/run|ativo|ok/.test(l)?'ok':/start|inici/.test(l)?'wa':/err/.test(l)?'er':'';t.textContent='ambiente '+st;
     if(ds==='running'){
       if(DB.watching||DB.failed||!$('#dockerboot').hidden){DB.watching=false;DB.failed=false;hideDockerBoot()}
-    }else if(ds==='starting'&&DB.watching&&!DB.failed&&$('#dockerboot').hidden){
-      showDockerBoot('Iniciando o Docker…','O ambiente já está subindo. Aguarde…');
+      if(DOCKER_WAS_RUNNING.v===false)onDockerBecameActive();
+      DOCKER_WAS_RUNNING.v=true;
+    }else{
+      DOCKER_WAS_RUNNING.v=false;
+      if(ds==='starting'&&DB.watching&&!DB.failed&&$('#dockerboot').hidden){
+        showDockerBoot('Iniciando o ambiente…','O ambiente já está subindo. Aguarde…');
+      }
     }
   }
-  catch{i.className='er';t.textContent='process manager offline'}
+  catch{i.className='er';t.textContent='ambiente offline'}
   const c=chat();
   if(c){void loadJobs(c);void loadUsage(c);void refreshStreamingChats()}
 }
@@ -2057,7 +2267,7 @@ async function refreshStreamingChats(){
 }
 async function loadJobs(c){
   c=c||chat();if(!c)return;
-  if(cfg.demo||!c.sid){c.jobs=[];if(c.id===S.active){renderSbar();renderDrawer();renderSubbar();renderChats()}return}
+  if(cfg.demo||!c.sid){c.jobs=[];c.shellJobs=[];if(c.id===S.active){renderSbar();renderDrawer();renderSubbar();renderChats()}return}
   try{
     const d=await jf('orch','/jobs?parent_id='+encodeURIComponent(c.sid)+'&status=running');
     c.jobs=(d.jobs||[]).filter(j=>j.status==='running');
@@ -2065,6 +2275,10 @@ async function loadJobs(c){
     // ao vivo que só existe na RAM do hub.
     for(const j of c.jobs){const l=SUBLIVE[j.child_id];if(l)j._live=l.label}
   }catch(e){c.jobs=[]}
+  try{
+    const d=await jf('orch','/session/'+encodeURIComponent(c.sid)+'/shell-jobs?active=1');
+    c.shellJobs=(d.jobs||[]).filter(j=>j.status==='running');
+  }catch(e){c.shellJobs=[]}
   if(c.id===S.active){renderSbar();renderDrawer();renderSubbar();renderChats()}
 }
 async function loadUsage(c){
@@ -2080,7 +2294,7 @@ async function loadUsage(c){
 /* ---------- Lista de chats / faixa de sessão / drawer ---------- */
 function renderChats(){
   const box=$('#chats'),cnt=$('#chatcount');if(!box)return;
-  const sig=S.chats.map(c=>[c.id,c.sid||'',c.title,c.busy?1:0,(c.jobs||[]).length,c.unread?1:0,c.project,c.err?1:0].join('|')).join('~')+'#'+S.active;
+  const sig=S.chats.map(c=>[c.id,c.sid||'',c.title,c.busy?1:0,(c.jobs||[]).length,(c.shellJobs||[]).length,c.unread?1:0,c.project,c.err?1:0].join('|')).join('~')+'#'+S.active;
   if(sig===_chatSig)return;
   _chatSig=sig;
   if(cnt)cnt.textContent=S.chats.length>1?String(S.chats.length):'';
@@ -2092,8 +2306,7 @@ function renderChats(){
     return `<div class="pj${c.id===S.active?' on':''}${c.unread?' unread':''}" role="listitem" tabindex="0" data-cid="${c.id}">
       <span class="dot ${st}"></span><span class="nm">${esc(chatTitle(c))}</span>${proj}
       ${jobs?`<span class="cnt" title="${jobs} subagente(s) ativo(s)">⚡${jobs}</span>`:''}
-      ${c.streaming?`<button class="x" data-cstop title="Parar este chat" aria-label="Parar este chat" style="opacity:1">■</button>`:''}
-      <button class="x" data-cdel title="Fechar conversa" aria-label="Fechar conversa">✕</button></div>`;
+      ${c.streaming?`<button class="x" data-cstop title="Parar este chat" aria-label="Parar este chat" style="opacity:1">■</button>`:''}</div>`;
   }).join('');
 }
 function renderSbar(){
@@ -2117,8 +2330,11 @@ function renderSbar(){
     extra+=` · $${Number(u.cost||0).toFixed(4)}`;
   }
   if(jobs)extra+=` · ⚡${jobs} subagente${jobs>1?'s':''}`;
+  const shells=((c.shellJobs||[]).filter(j=>j.status==='running')).length;
+  if(shells)extra+=` · ⌛${shells} shell${shells>1?'s':''}`;
   $('#sbSid').textContent+=extra;
 }
+let DRAWER_TAB='chat';
 function renderDrawer(){
   const box=$('#drawerBody');if(!box)return;
   const c=chat();
@@ -2134,18 +2350,44 @@ function renderDrawer(){
     ['Custo',`$${Number(u.cost||0).toFixed(4)}`],
   ];
   const jobs=(c.jobs||[]);
-  box.innerHTML=`<h4>Chat</h4>${rows.map(([k,v])=>`<div class="kv"><span>${k}</span><b>${v}</b></div>`).join('')}
-    <h4>Subagentes ativos${jobs.length?` (${jobs.length})`:''}</h4>
-    ${jobs.length?`<div class="sub">${jobs.map(j=>`<div class="subitem" data-job="${esc(j.child_id||'')}">
-        <div class="drhead"><b>${esc(j.description||j.kind||'job')}</b>
-        <button class="x" data-jobstop="${esc(j.id||'')}" title="Parar este subagente" aria-label="Parar este subagente" style="opacity:1">■</button></div>
-        <small>${esc(j.child_id||'')}${j.kind?' · '+esc(j.kind):''}${j._live?' · '+esc(j._live):''}</small></div>`).join('')}</div>`
-      :'<div class="empty">nenhum subagente em execução neste chat</div>'}
-    <h4>Ações</h4>
-    <div class="sub">
-      <div class="subitem" data-act="compact">Compactar contexto agora</div>
-      <div class="subitem" data-act="close">Fechar conversa (mantém histórico)</div>
-    </div>`;
+  const shells=((c.shellJobs||[]).filter(s=>s.status==='running'));
+  const tab=DRAWER_TAB;
+  const tabs=`<div class="drtabs" role="tablist">
+    <button class="drtab${tab==='chat'?' on':''}" data-drtab="chat" role="tab">Chat</button>
+    <button class="drtab${tab==='subagents'?' on':''}" data-drtab="subagents" role="tab">Subagentes${jobs.length?` <span class="n">${jobs.length}</span>`:''}</button>
+    <button class="drtab${tab==='shell'?' on':''}" data-drtab="shell" role="tab">Shell${shells.length?` <span class="n">${shells.length}</span>`:''}</button>
+  </div>`;
+  let body='';
+  if(tab==='chat'){
+    body=`<h4>Chat</h4>${rows.map(([k,v])=>`<div class="kv"><span>${k}</span><b>${v}</b></div>`).join('')}
+      <h4>Ações</h4>
+      <div class="sub">
+        <div class="subitem" data-act="compact">Compactar contexto agora</div>
+      </div>`;
+  }else if(tab==='subagents'){
+    body=`<h4>Subagentes ativos${jobs.length?` (${jobs.length})`:''}</h4>
+      ${jobs.length?`<div class="sub">${jobs.map(j=>`<div class="subitem" data-job="${esc(j.child_id||'')}">
+          <div class="drhead"><b>${esc(j.description||j.kind||'job')}</b>
+          <button class="x" data-jobstop="${esc(j.id||'')}" title="Parar este subagente" aria-label="Parar este subagente" style="opacity:1">■</button></div>
+          <small>${esc(j.child_id||'')}${j.kind?' · '+esc(j.kind):''}${j._live?' · '+esc(j._live):''}</small></div>`).join('')}</div>`
+        :'<div class="empty">nenhum subagente em execução neste chat</div>'}`;
+  }else{
+    body=`<h4>Shell em background${shells.length?` (${shells.length})`:''}</h4>
+      ${shells.length?`<div class="sub">${shells.map(s=>{
+        const cmd=String(s.command||'').replace(/\s+/g,' ').trim()||'(comando)';
+        const pids=(s.pids||[]).length?('pids '+s.pids.join(', ')):(s.pid?('pid '+s.pid):'');
+        const meta=[cmd.length>80?cmd.slice(0,77)+'…':cmd,fmtElapsed(s.elapsed_s),pids,s.cwd||''].filter(Boolean).join(' · ');
+        const tail=String(s.stdout_tail||'');
+        return `<div class="shitem">
+          <div class="drhead"><span class="shmain"><span class="spin"></span><b title="${esc(cmd)}">${esc(cmd)}</b></span>
+          <button class="x" data-shellstop="${esc(s.job_id||'')}" title="Encerrar este shell em background" aria-label="Encerrar este shell em background" style="opacity:1;flex:none">■</button></div>
+          <small title="${esc(meta)}">${esc(meta)}</small>
+          ${tail?`<details><summary>saída (tail)</summary><pre>${esc(tail)}</pre></details>`:''}
+        </div>`;
+      }).join('')}</div>`
+      :'<div class="empty">nenhum comando em background rodando neste chat</div>'}`;
+  }
+  box.innerHTML=tabs+body;
 }
 function toggleDrawer(force){
   const d=$('#drawer');if(!d)return;
@@ -2204,7 +2446,7 @@ async function refreshLogs(){
     const lines=Array.isArray(r.lines)?r.lines:[];
     pre.textContent=lines.length?lines.join('\n'):'(sem linhas)';
     if(r.error)pre.textContent+=`\n\n[${r.error}]`;
-    meta.textContent=`${r.container||'ava'} · ${lines.length} linha(s)`;
+    meta.textContent=`${lines.length} linha(s)`;
     const near=pre.scrollHeight-pre.scrollTop-pre.clientHeight<90;
     if(near)pre.scrollTop=pre.scrollHeight;
   }catch(e){pre.textContent='Falha ao ler os logs: '+e.message;meta.textContent=''}
@@ -2219,7 +2461,7 @@ function closeLogs(){if(logTimer){clearInterval(logTimer);logTimer=null}$('#dl')
 /* ---------- Planos (memory :3000) ---------- */
 function renderPlans(){
   const box=$('#plans');
-  if(!S.plans.length){box.innerHTML='<div class="empty">Nenhum plano ainda — grave pelo plan_recorder.py.</div>';return}
+  if(!S.plans.length){box.innerHTML='<div class="empty">Nenhum plano ainda.</div>';return}
   box.innerHTML=S.plans.map(p=>`<details class="item" data-id="${p.plan_id}">
     <summary><span class="nm"><b>${esc(p.name)}</b><span class="sub">v${p.version} · ${(p.steps||[]).length} passo(s)${p.scope?' · '+esc(p.scope):''}</span></span></summary>
     <input type="text" class="p-name" value="${esc(p.name)}" aria-label="Nome do plano">
@@ -2235,26 +2477,12 @@ async function loadPlans(){
 
 /* ---------- Servidores MCP (MCP manager embutido) ---------- */
 const NATIVE_MCP=new Set(['playwright','playwright-mcp','alpha-mcp']);
-const validMcpName=n=>/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(n)&&!n.includes('__');
-function mcpNameFromUrl(url){
-  const rest=url.replace(/^https?:\/\//i,'');
-  const authority=(rest.split(/[/?#]/,1)[0]||'').trim().toLowerCase();
-  return authority.replace(/[^a-z0-9-]/g,'-').replace(/-+/g,'-').replace(/^-+|-+$/g,'');
-}
-function mcpNameFromCommand(command){
-  const base=(command.trim().split(/[\\/]/).pop()||'').toLowerCase();
-  return base.replace(/[^a-z0-9-]/g,'-').replace(/-+/g,'-').replace(/^-+|-+$/g,'');
-}
-function splitArgsText(text){
-  const out=[];const re=/"([^"]*)"|'([^']*)'|(\S+)/g;let m;
-  while((m=re.exec(text))!==null)out.push(m[1]??m[2]??m[3]??'');
-  return out;
-}
 function renderMcps(){
   const box=$('#mcps');
   if(!S.mcps.length){box.innerHTML='<div class="empty">Nenhum servidor MCP adicionado.</div>';return}
   box.innerHTML=S.mcps.map(s=>`<div class="item" data-name="${esc(s.name)}">
-    <div class="nm"><b>${esc(s.name)}</b><span class="sub">${esc(s.transport||'?')} · ${Number(s.tools)||0} tool(s)${s.enabled===false?' · desabilitado':''}</span></div>
+    <div class="nm"><b>${esc(s.name)}</b><span class="sub">${Number(s.tools)||0} tool(s)${s.enabled===false?' · desabilitado':''}</span></div>
+    ${s.skill_summary?`<div class="sub">${esc(s.skill_summary)}</div>`:''}
     <div class="acts"><button class="danger" data-mdel>Remover</button></div>
   </div>`).join('');
 }
@@ -2264,7 +2492,7 @@ async function loadMcps(){
     const d=await jf('mcp','/servers');
     S.mcps=(d.servers||[]).filter(s=>!NATIVE_MCP.has(s.name));
     renderMcps();
-  }catch(e){S.mcps=[];box.innerHTML=`<div class="empty">MCP manager indisponível: ${esc(e.message)}</div>`}
+  }catch(e){S.mcps=[];box.innerHTML=`<div class="empty">Servidores MCP indisponíveis: ${esc(e.message)}</div>`}
 }
 
 /* ---------- Pessoas / vozes (memory :3000 + orchestrator) ---------- */
@@ -2326,7 +2554,7 @@ async function recordPcm(seconds){
 /* ---------- Configurações ---------- */
 const note=t=>$('#sn').textContent=t;
 async function openSet(){
-  $('#c-orch').value=cfg.orch;$('#c-api').value=cfg.api;$('#c-tok').value=cfg.token;$('#c-demo').checked=cfg.demo;$('#c-th').value=cfg.theme;
+  $('#c-demo').checked=cfg.demo;$('#c-th').value=cfg.theme;
   $('#ds').showModal();note('');
   void loadProviderInfo();
   if(cfg.demo){
@@ -2341,11 +2569,11 @@ async function openSet(){
   if(r[1].value){$('#c-eff').value=r[1].value.effort||'auto';cfg.effort=(r[1].value.effort||'').toLowerCase();keep();renderModelBar()}
   if(r[2].value)$('#c-w').checked=!!r[2].value.enabled;
   if(r[3].value){$('#c-voice').checked=!!r[3].value.voice_enabled;$('#c-tts').checked=!!r[3].value.tts_enabled}
-  if(r.every(x=>x.status==='rejected'))note('Não foi possível ler as preferências: orchestrator offline.');
+  if(r.every(x=>x.status==='rejected'))note('Não foi possível ler as preferências: ambiente offline.');
   void loadPlans();void loadMcps();void loadVoices();void loadVoicesSection();
 }
 function theme(){const t=cfg.theme;t==='auto'?document.documentElement.removeAttribute('data-t'):document.documentElement.dataset.t=t}
-for(const [id,k] of [['c-orch','orch'],['c-api','api'],['c-tok','token']])$('#'+id).oninput=e=>{cfg[k]=e.target.value.trim().replace(/\/$/,'');keep()};
+
 $('#c-demo').onchange=e=>{cfg.demo=e.target.checked;keep();poll();void loadCwd(chat())};
 $('#c-th').onchange=e=>{cfg.theme=e.target.value;keep();theme()};
 $('#sp').onclick=async()=>{try{await jf('orch','/persona','PUT',{persona:$('#c-per').value});note('Persona salva. Vale a partir do próximo turno.')}catch(e){note('Falha: '+e.message)}};
@@ -2543,7 +2771,7 @@ function renderVoiceList(){
     return `<div class="vrow${on?' on':''}" data-vid="${esc(it.id)}">
       <div class="vmain" data-vpick="${esc(it.id)}">
         <b>${esc(it.label||it.id)}${clone?'<span class="vbadge">clonada</span>':''}</b>
-        <small>${clone?(ctlCount?ctlCount+' ajuste(s) de geração':'parâmetros padrão'):'voz padrão do servidor'}</small>
+        <small>${clone?(ctlCount?ctlCount+' ajuste(s) de geração':'parâmetros padrão'):'voz padrão'}</small>
       </div>
       <div class="vacts">
         <button data-vplay="${esc(it.id)}" title="Ouvir amostra">▶</button>
@@ -2795,7 +3023,10 @@ $('#sp-save').onclick=async()=>{
     const prevPid=activeProviderId();
     const c=await jf('api','/providers/config','PUT',body);
     MODEL.config=c;renderProviderInfo(c);
-    if(prevPid!==activeProviderId())S.chats.forEach(x=>{x.model=null});
+    if(prevPid!==activeProviderId()){
+      MODEL.default='';
+      try{localStorage.removeItem(DEFAULT_MODEL_KEY)}catch{}
+    }
     saveChats();
     try{const e=await jf('orch','/settings/reasoning-effort');if(e&&e.effort){cfg.effort=String(e.effort).toLowerCase();keep()}}catch{}
     ensureChatModel(chat());renderModelBar();
@@ -2811,6 +3042,7 @@ $('#sp-save').onclick=async()=>{
     }
     void loadCwd(chat());poll();
     if(!SP.defaultModel)setTimeout(openModels,350);
+    setTimeout(()=>void maybeAutoInitialSetup(),400);
   }catch(e){$('#sp-note').textContent='✗ '+e.message}
   finally{btn.disabled=false}
 };
@@ -2823,38 +3055,102 @@ function modelRowsHtml(list,current){
     return `<div class="mdl-row${cur?' on':''}"><button class="mdl-pick" data-pick="${esc(x.key)}"><span class="mdl-name">${esc(x.name)}</span><span class="mdl-prov">- ${esc(x.providerName)}</span></button><button class="mdl-fav${fav?' on':''}" data-fav="${esc(x.key)}" title="${fav?'Desafixar':'Fixar no topo'}" aria-label="${fav?'Desafixar':'Fixar no topo'}">${fav?'★':'☆'}</button>${cur?'<span class="mdl-check">✓</span>':''}</div>`;
   }).join('');
 }
+function pickerProviderIds(){
+  const ids=[];
+  const add=id=>{
+    const pid=String(id||'').trim();
+    if(pid&&!ids.includes(pid))ids.push(pid);
+  };
+  add(activeProviderId()||'custom');
+  for(const prof of (MODEL.profiles||[]))add(prof.provider_id||'custom');
+  for(const key of MODEL.favorites){
+    const i=String(key).indexOf(':');
+    if(i>0)add(String(key).slice(0,i));
+  }
+  const cur=ensureChatModel(chat());
+  if(cur&&String(cur).includes(':'))add(String(cur).split(':',1)[0]);
+  return ids;
+}
+function providerModelsFor(pid){
+  const out=[];
+  const catP=(MODEL.catalog?.providers||{})[pid];
+  if(catP&&Array.isArray(catP.models)){
+    for(const m of catP.models){
+      const info=modelInfo(`${pid}:${m.id}`);
+      if(info&&!out.some(x=>x.key===info.key))out.push(info);
+    }
+  }
+  if(pid==='custom'){
+    const profs=(MODEL.profiles||[]).filter(p=>!(p.provider_id||'').trim()||p.provider_id==='custom');
+    for(const prof of profs){
+      if(prof.model){
+        const info=modelInfo(`custom:${prof.model}`);
+        if(info&&!out.some(x=>x.key===info.key))out.unshift(info);
+      }
+    }
+  } else if(!out.length){
+    const prof=(MODEL.profiles||[]).find(p=>p.provider_id===pid);
+    if(prof&&prof.model){
+      const info=modelInfo(`${pid}:${prof.model}`);
+      if(info)out.push(info);
+    }
+  }
+  return out;
+}
 function renderModels(){
   const box=$('#mdl-list');if(!box)return;
   if(!MODEL.config?.configured){
     box.innerHTML='<div class="mdl-empty">Nenhum provedor cadastrado. Use “Cadastrar / trocar provedor”.</div>';
     return;
   }
-  const p=activeProvider();
   const cur=ensureChatModel(chat());
-  if(!p){
-    box.innerHTML='<div class="mdl-empty">Provedor personalizado — digite o ID do modelo abaixo.</div>';
-    return;
-  }
   const q=$('#mdl-search').value.trim().toLowerCase();
-  const all=(p.models||[]).map(m=>modelInfo(`${p.id}:${m.id}`)).filter(Boolean);
-  // Favoritos/modelo atual podem ter saído do catálogo; mantém ambos
-  // visíveis para não "sumirem" do seletor.
+  const ids=pickerProviderIds();
+  const groups=[];
+  const favorites=[];
+  const seen=new Set();
+  for(const pid of ids){
+    const models=providerModelsFor(pid);
+    if(!models.length)continue;
+    const p=(MODEL.catalog?.providers||{})[pid];
+    const pname=p?.name||(pid==='custom'?'Personalizado':pid);
+    const rest=[];
+    for(const x of models){
+      if(seen.has(x.key))continue;
+      seen.add(x.key);
+      const info={...x,providerName:pname};
+      if(MODEL.favorites.has(x.key))favorites.push(info);
+      else rest.push(info);
+    }
+    if(rest.length)groups.push({name:pname,models:rest});
+  }
+  // Modelo atual/favoritos que saíram do catálogo continuam visíveis.
   for(const key of MODEL.favorites){
     const info=modelInfo(key);
-    if(info&&info.providerId===p.id&&!all.some(x=>x.key===key))all.unshift(info);
+    if(info&&!seen.has(key)&&info.providerId&&ids.includes(info.providerId)){
+      seen.add(key);favorites.push(info);
+    }
   }
-  if(cur&&!all.some(x=>x.key===cur)){const info=modelInfo(cur);if(info)all.unshift(info)}
+  if(cur&&!seen.has(cur)){const info=modelInfo(cur);if(info){seen.add(cur);favorites.unshift(info)}}
   const match=x=>!q||x.name.toLowerCase().includes(q)||x.id.toLowerCase().includes(q)||x.providerName.toLowerCase().includes(q);
-  const fav=all.filter(x=>MODEL.favorites.has(x.key)&&match(x));
-  const rest=all.filter(x=>!MODEL.favorites.has(x.key)&&match(x));
   let html='';
+  const fav=favorites.filter(match);
   if(fav.length)html+=`<div class="mdl-group"><div class="mdl-gh">Favoritos</div>${modelRowsHtml(fav,cur)}</div>`;
-  html+=`<div class="mdl-group"><div class="mdl-gh">${esc(p.name)}</div>${rest.length?modelRowsHtml(rest,cur):'<div class="mdl-empty">Nenhum modelo encontrado.</div>'}</div>`;
+  for(const g of groups){
+    const list=g.models.filter(match);
+    if(!list.length)continue;
+    html+=`<div class="mdl-group"><div class="mdl-gh">${esc(g.name)}</div>${modelRowsHtml(list,cur)}</div>`;
+  }
+  if(!html){
+    const onlyCustom=ids.length===1&&ids[0]==='custom';
+    html=`<div class="mdl-empty">${onlyCustom?'Provedor personalizado — digite o ID do modelo abaixo.':'Nenhum modelo encontrado.'}</div>`;
+  }
   box.innerHTML=html;
 }
 async function openModels(){
   try{await loadProviderCatalog()}catch{}
-  if(!MODEL.config)await loadProviderInfo();
+  await loadProviderInfo();
+  await loadProfiles();
   if(!MODEL.config?.configured){openSetup();return}
   $('#mdl-search').value='';$('#mdl-custom').value='';$('#mdl-note').textContent='';
   renderModels();
@@ -2919,44 +3215,12 @@ $('#plans').onclick=async e=>{
   }
 };
 
-function syncMcpForm(){
-  const kind=$('#mcp-kind').value;
-  $('#mcp-args-wrap').style.display=kind==='stdio'?'block':'none';
-  $('#mcp-target-label').textContent=kind==='npm'?'Pacote npm':kind==='http'?'URL do servidor (http/https)':'Comando do executável';
-  $('#mcp-target').placeholder=kind==='npm'?'@modelcontextprotocol/server-filesystem':kind==='http'?'http://localhost:4010/mcp':'python';
-}
-$('#mcp-kind').onchange=syncMcpForm;syncMcpForm();
-
 $('#mcps').onclick=async e=>{
   const row=e.target.closest('[data-name]');if(!row||!e.target.closest('[data-mdel]'))return;
   const name=row.dataset.name;
   if(!confirm(`Remover o servidor MCP "${name}" e as tools dele do grafo?`))return;
   try{await jf('mcp','/servers/'+encodeURIComponent(name),'DELETE');toast(`${name} removido.`);loadMcps()}
   catch(err){toast('Falha ao remover MCP: '+err.message)}
-};
-
-$('#mcp-add-btn').onclick=async()=>{
-  const kind=$('#mcp-kind').value,target=$('#mcp-target').value.trim();
-  const summary=$('#mcp-sum').value.trim(),nameInput=$('#mcp-name').value.trim();
-  const out=$('#mcp-note');out.textContent='';
-  if(!target){out.textContent='Informe o pacote/URL/comando.';return}
-  const btn=$('#mcp-add-btn');btn.disabled=true;
-  try{
-    if(kind==='npm'){
-      const res=await jf('mcp','/servers/install','POST',{package:target,...(nameInput?{name:nameInput}:{}),...(summary?{skill_summary:summary}:{})});
-      out.textContent=`✓ ${res.name||target} instalado/sincronizado.`;
-    }else{
-      const name=nameInput||(kind==='http'?mcpNameFromUrl(target):mcpNameFromCommand(target));
-      if(!validMcpName(name))throw new Error("nome inválido — use letras, números, '-' ou '_' (sem '__')");
-      const body={name,transport:kind,...(kind==='http'?{url:target}:{command:target,args:splitArgsText($('#mcp-args').value)}),...(summary?{skill_summary:summary}:{})};
-      await jf('mcp','/servers','POST',body);
-      try{await jf('mcp','/servers/'+encodeURIComponent(name)+'/sync','POST');out.textContent=`✓ ${name} registrado e sincronizado.`}
-      catch(err){out.textContent=`✓ ${name} registrado — sync falhou: ${err.message}`}
-    }
-    $('#mcp-target').value='';$('#mcp-args').value='';$('#mcp-name').value='';$('#mcp-sum').value='';
-    loadMcps();
-  }catch(err){out.textContent='✗ '+err.message}
-  finally{btn.disabled=false}
 };
 
 $('#voices').onclick=async e=>{
@@ -2967,7 +3231,7 @@ $('#voices').onclick=async e=>{
     catch(err){toast('Falha ao salvar pessoa: '+err.message)}
   }else if(e.target.closest('[data-vdel]')){
     const name=row.querySelector('b')?.textContent||`#${id}`;
-    if(!confirm(`Remover "${name}" e todos os embeddings de voz (DB + FAISS)?`))return;
+    if(!confirm(`Remover "${name}" e todos os exemplos de voz?`))return;
     try{await jf('mem','/voice-dict/'+id,'DELETE');toast(`${name} removida.`);loadVoices()}
     catch(err){toast('Falha ao remover pessoa: '+err.message)}
   }
@@ -2983,9 +3247,9 @@ $('#v-rec').onclick=async()=>{
   const timer=setInterval(()=>{left--;btn.textContent=`● Gravando… ${Math.max(0,left)}s`},1000);
   try{
     const audio=await recordPcm(5);
-    noteEl.textContent='Enviando embedding…';
+    noteEl.textContent='Salvando…';
     const r=await jf('orch','/voice/register','POST',{person_name:name,description,audio_b64:audio,sample_rate:16000});
-    noteEl.textContent=`✓ embedding gravado (id ${r.embedding_id??'?'}) — ${r.new_person?'pessoa nova':'exemplo adicional'}${r.memory_id?` · memória #${r.memory_id}`:''}`;
+    noteEl.textContent=r.new_person?'✓ pessoa cadastrada':'✓ exemplo adicional gravado';
     $('#v-name').value='';$('#v-desc').value='';
     loadVoices();
   }catch(err){noteEl.textContent='✗ '+(err.name==='NotAllowedError'?'permissão de microfone negada':err.message)}
@@ -3020,17 +3284,9 @@ $('#chats').onclick=e=>{
   const row=e.target.closest('.pj');if(!row)return;
   const c=S.chats.find(x=>x.id===row.dataset.cid);if(!c)return;
   if(e.target.closest('[data-cstop]')){stopChat(c);return}
-  if(e.target.closest('[data-cdel]')){
-    if(c.streaming&&!confirm('Este chat ainda está respondendo. Fechar mesmo assim?'))return;
-    if(c.streaming)stopChat(c);
-    S.chats=S.chats.filter(x=>x.id!==c.id);
-    if(!S.chats.length)newChat();
-    else if(S.active===c.id)S.active=S.chats[0].id;
-    saveChats();draw(true);ui();return;
-  }
   openChat(c.id);
 };
-$('#chats').onkeydown=e=>{const row=e.target.closest('.pj');if(row&&e.key==='Enter'&&!e.target.closest('[data-cdel]'))openChat(row.dataset.cid)};
+$('#chats').onkeydown=e=>{const row=e.target.closest('.pj');if(row&&e.key==='Enter')openChat(row.dataset.cid)};
 $('#bookbar').onclick=e=>{const r=e.target.closest('[data-bookrow]');if(r)r.classList.toggle('open')};
 $('#sbBtn').onclick=()=>toggleDrawer();
 $('#drClose').onclick=()=>toggleDrawer(false);
@@ -3045,11 +3301,31 @@ async function stopJob(btn){
   }catch(err){toast('Falha ao parar: '+err.message);btn.disabled=false;btn.textContent=old}
   const c=chat();if(c){await loadJobs(c)}
 }
+async function stopShellJob(btn){
+  const jid=btn.dataset.shellstop;const c=chat();
+  if(!jid||!c||!c.sid)return;
+  btn.disabled=true;const old=btn.textContent;btn.textContent='…';
+  try{
+    const r=await jf('orch','/session/'+encodeURIComponent(c.sid)+'/shell-jobs/'+encodeURIComponent(jid),'DELETE');
+    toast(r.killed?'Shell encerrado.':'Esse shell já não estava rodando.');
+  }catch(err){toast('Falha ao encerrar shell: '+err.message);btn.disabled=false;btn.textContent=old}
+  await loadJobs(c);
+}
 $('#subbar').onclick=async e=>{
+  const sstop=e.target.closest('[data-shellstop]');
+  if(sstop){e.stopPropagation();await stopShellJob(sstop);return}
   const stop=e.target.closest('[data-jobstop]');
   if(stop){e.stopPropagation();await stopJob(stop)}
 };
 $('#drawerBody').onclick=async e=>{
+  const drt=e.target.closest('[data-drtab]');
+  if(drt){DRAWER_TAB=drt.dataset.drtab||'chat';renderDrawer();return}
+  const sstop=e.target.closest('[data-shellstop]');
+  if(sstop&&sstop.dataset.shellstop){
+    e.stopPropagation();
+    await stopShellJob(sstop);
+    return;
+  }
   const stop=e.target.closest('[data-jobstop]');
   if(stop&&stop.dataset.jobstop){
     e.stopPropagation();
@@ -3074,13 +3350,21 @@ $('#drawerBody').onclick=async e=>{
   const c=chat();if(!c)return;
   if(act.dataset.act==='compact'){
     if(!c.ms.length)return toast('Envie uma mensagem primeiro.');
-    try{await jf('orch','/session/'+encodeURIComponent(c.sid)+'/compact','POST',{});toast('Contexto compactado.');void hydrate(c)}
-    catch(err){toast('Falha ao compactar: '+err.message)}
-  }else if(act.dataset.act==='close'){
-    stopChat(c);
-    S.chats=S.chats.filter(x=>x.id!==c.id);
-    if(!S.chats.length)newChat();else if(S.active===c.id)S.active=S.chats[0].id;
-    saveChats();toggleDrawer(false);draw(true);ui();
+    const q=new URLSearchParams();
+    const mkey=ensureChatModel(c), mi=mkey?modelInfo(mkey):null;
+    if(mi&&mi.id)q.set('model',mi.id);
+    if(mi&&mi.providerId)q.set('provider_id',mi.providerId);
+    const qs=q.toString()?'?'+q.toString():'';
+    try{
+      const r=await jf('orch','/session/'+encodeURIComponent(c.sid)+'/compact'+qs,'POST',{});
+      if(r&&r.compacted===false){toast('Nada para compactar ainda.');return}
+      toast('Contexto compactado.');
+      // Força reidratação do ledger para o cartão de compactação aparecer e
+      // o contexto exibido refletir o novo checkpoint.
+      c.hydrated=false;
+      await hydrate(c);
+      draw(true);ui();void loadUsage(c);
+    }catch(err){toast('Falha ao compactar: '+err.message)}
   }
 };
 $('#m0').onclick=()=>setView('chat');$('#m1').onclick=()=>setView('graph');$('#m3').onclick=()=>setView('books');$('#bk-close').onclick=()=>setView('chat');
@@ -3103,7 +3387,7 @@ async function loadBooksView(){
     const sel=$('#bk-book');const books=(d&&d.books)||[];
     sel.innerHTML=books.length?books.map(b=>'<option value="'+b.book_id+'">'+esc(b.title||('Livro #'+b.book_id))+'</option>').join(''):'<option value="">— nenhum livro —</option>';
     if(books.length){BK.bookId=books[0].book_id;sel.value=String(BK.bookId);await bkLoadToc();await bkReadSeq(0);}
-    else{$('#bk-toc').innerHTML='';$('#bk-body').innerHTML='<div id="bk-empty"><b>Nenhum livro importado</b><p>Importe um Markdown/PDF/EPUB pela API ou pelas tools book_*.</p></div>';}
+    else{$('#bk-toc').innerHTML='';$('#bk-body').innerHTML='<div id="bk-empty"><b>Nenhum livro importado</b><p>Importe um livro (Markdown, PDF ou EPUB) para começar.</p></div>';}
   }catch(e){$('#bk-body').innerHTML='<div id="bk-empty"><b>Livros indisponíveis</b><p>'+esc(e.message)+'</p></div>';}
 }
 async function bkLoadToc(){
@@ -3185,6 +3469,7 @@ hubStart();
   try{const e=await jf('orch','/settings/reasoning-effort');if(e&&e.effort){cfg.effort=String(e.effort).toLowerCase();keep();renderModelBar()}}catch{}
   S.chats.forEach(x=>ensureChatModel(x));saveChats();renderModelBar();
   void loadVoiceItems();
+  void maybeAutoInitialSetup();
 })();
 void syncChats();
 setInterval(()=>{if(!document.hidden)poll()},5000);
@@ -3212,7 +3497,7 @@ function initGraphView(){
   if(!window.vis){
     window.__graphLoading=true;
     const _m=document.getElementById('graph-loading-msg');
-    if(_m)_m.textContent='carregando biblioteca do grafo…';
+    if(_m)_m.textContent='carregando grafo…';
     ensureVis().then(()=>{window.__graphLoading=false;initGraphView();}).catch(err=>{
       window.__graphLoading=false;
       const el=document.getElementById('graph-loading');
@@ -3338,7 +3623,7 @@ const enabledTypes = new Set(Object.keys(TYPE_STYLE));
 let decayFactor = 0.93;
 let autoFollow = true;
 let showMemoryLabels = false;   // labels de memória/bloco só sob demanda
-let hideWeakEdges = true;       // co_activation/temporal abaixo de 0.2
+let hideWeakEdges = false;      // mostrador completo por padrão; toggle mostra só >= 0.2
 let hidePartOf = true;          // part_of duplica contains — oculto por padrão
 let kindFilter = '';            // '' = todos os kinds
 
@@ -3469,10 +3754,10 @@ function nodeTitle(meta) {
   if (meta.kind === 'tool') {
     const lu = meta.last_used ? new Date(meta.last_used * 1000).toLocaleString('pt-BR') : 'nunca usada';
     const mcpInfo = meta.server
-      ? `MCP${meta.transport ? ` · ${escapeHtml(meta.transport)}` : ''}${meta.enabled === false ? ' — <span style="color:#e0503c">desabilitado</span>' : ''}`
+      ? `MCP${meta.enabled === false ? ' — <span style="color:#e0503c">desabilitado</span>' : ''}`
       : 'nativa';
     return `<b>${escapeHtml(meta.name || meta.label)}</b> ${meta.core ? '⭐ core' : ''}<br>` +
-           `<i>${meta.title || '(sem descrição — rode /sync no mcp_manager para puxar as descrições do servidor MCP)'}</i><br>` +
+           `<i>${meta.title || '(sem descrição)'}</i><br>` +
            `${mcpInfo} · usos: ${meta.use_count ?? 0} · última: ${lu}`;
   }
   const d = new Date((meta.created_at || 0) * 1000);
@@ -3919,19 +4204,17 @@ function showPanel(id) {
       <div class="meta">plano de execução (⬥ ${escapeHtml(String(meta.id))}) · versão: <b>${meta.version ?? '?'}</b> · grau: ${degreeOf(id)}</div>
       <div class="meta">escopo: <span class="pill" style="background:${scopeColor(meta.scope)}22;color:${scopeColor(meta.scope)}">⬤ ${escapeHtml(meta.scope || 'global')}</span></div>
       <div class="meta">passos: ${meta.steps_count ?? '?'} · criado: ${fmt(cu)} · atualizado: ${fmt(uu)}</div>`;
-    body = `<div class="text">${escapeHtml(meta.description || '(sem descrição — edite na TUI via Ctrl+S → planos)')}</div>`;
+    body = `<div class="text">${escapeHtml(meta.description || '(sem descrição)')}</div>`;
   } else if (isTool) {
     const lu = meta.last_used ? new Date(meta.last_used * 1000).toLocaleString('pt-BR') : 'nunca usada';
     const pills =
       (meta.core ? '<span class="pill" style="background:#38d9a922;color:#38d9a9">core ⭐</span>' : '') +
-      (meta.always_on ? '<span class="pill" style="background:#ffd16622;color:#ffd166">always_on</span>' : '') +
-      (meta.transport ? `<span class="pill" style="background:#54607a22;color:#9aa0b4">${escapeHtml(meta.transport)}</span>` : '') +
       (meta.enabled === false ? '<span class="pill" style="background:#e0503c22;color:#e0503c">desabilitado</span>' : '');
     head = `<h3 style="color:${TOOL_FONT_COLOR}">${escapeHtml(meta.name || meta.label)}</h3>
       <div class="meta">tool ${meta.server ? `MCP — servidor: <b>${escapeHtml(meta.server)}</b>` : 'nativa'} · grau: ${degreeOf(id)}</div>
       <div class="meta">usos: ${meta.use_count ?? 0} · última: ${lu}${pills ? ' · ' + pills : ''}</div>
       <div class="meta">registrada: ${isNaN(d) ? '?' : d.toLocaleString('pt-BR')}</div>
-      <div class="text">${escapeHtml(meta.description || '(sem descrição — rode /sync; a descrição vem do próprio servidor MCP)')}</div>`;
+      <div class="text">${escapeHtml(meta.description || '(sem descrição)')}</div>`;
   } else {
     const conf = Math.round((meta.confidence || 0) * 100);
     const confColor = conf >= 80 ? '#51cf66' : conf >= 55 ? '#ffd166' : '#ff6b6b';
@@ -4153,9 +4436,7 @@ async function loadMemoryStats(){
     const s = await jf('mem','/status');
     const b = s.memory_blocks || {}, e = s.memory_episodes || {};
     el.innerHTML =
-      `blocos: <b>${b.blocks_total ?? 0}</b> · guides: ${b.guide_blocks_total ?? 0}` +
-      ` (stale: ${b.stale_guides_total ?? 0}, manual: ${b.manual_guides_total ?? 0})` +
-      ` · episódios: <b>${e.episodes_total ?? 0}</b>`;
+      `blocos: <b>${b.blocks_total ?? 0}</b> · episódios: <b>${e.episodes_total ?? 0}</b>`;
   }catch(e){ el.textContent = ''; }
 }
 let lastSnapshotKey = '';
@@ -4188,7 +4469,7 @@ function applySnapshot(g){
   const key = `${nodeMeta.size}/${edgeMeta.size}/${scopeOrder.length}`;
   if (key !== lastSnapshotKey) {
     lastSnapshotKey = key;
-    pushLog(`snapshot: ${nodeMeta.size} nós, ${edgeMeta.size} arestas · ${scopeOrder.length} escopo(s)`);
+    pushLog(`grafo carregado: ${nodeMeta.size} nós, ${edgeMeta.size} conexões`);
   }
   if (!graphTickRunning) tick();
   setLoading(false);
@@ -4232,7 +4513,7 @@ function startEvents(){
     if (!evt || typeof evt !== 'object') return;
     if (evt.type === 'snapshot') { applySnapshot(evt); return; }
     if (evt.type === 'worker_down') {
-      statusEl.textContent = 'worker parado — reconectando…'; statusEl.style.color = '#ffb703';
+      statusEl.textContent = 'conexão perdida — reconectando…'; statusEl.style.color = '#ffb703';
       return;
     }
     if (evt.type === 'graph_delta') applyDelta(evt);
@@ -4246,7 +4527,7 @@ function startEvents(){
   };
 }
 async function loadSnapshot(){
-  setLoading(true, 'buscando snapshot do worker');
+  setLoading(true, 'carregando grafo…');
   try{
     const response = await fetch('/graph/snapshot');
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -4257,7 +4538,7 @@ async function loadSnapshot(){
   }catch(err){
     setLoading(false);
     setHelp(true);
-    pushLog(`falha ao carregar snapshot: ${escapeHtml(String(err))}`);
+    pushLog(`falha ao carregar o grafo: ${escapeHtml(String(err))}`);
     return false;
   }
 }

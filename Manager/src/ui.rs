@@ -632,7 +632,7 @@ impl TrayApp {
             ui.horizontal(|ui| {
                 status_dot(ui, &self.docker_status);
                 ui.vertical(|ui| {
-                    ui.strong("Docker (perfil vulkan)");
+                    ui.strong("Ambiente");
                     ui.label(self.docker_status.label());
                 });
             });
@@ -663,7 +663,7 @@ impl TrayApp {
             ui.horizontal(|ui| {
                 mcp_status_dot(ui, &self.mcp_status);
                 ui.vertical(|ui| {
-                    ui.strong("MCP Manager (host)");
+                    ui.strong("MCP Manager");
                     ui.label(self.mcp_status.label());
                 });
             });
@@ -690,8 +690,7 @@ impl TrayApp {
             if self.mcp_status == McpStatus::Crashed {
                 ui.label(
                     egui::RichText::new(
-                        "MCP manager embutido não subiu no boot — reinicie o tray \
-                         para tentar de novo",
+                        "MCP Manager não iniciou — reinicie o aplicativo.",
                     )
                     .weak()
                     .small(),
@@ -737,29 +736,13 @@ impl TrayApp {
 
             if !self.transcript_installed {
                 ui.label(
-                    egui::RichText::new(
-                        "executável não encontrado — compile o pipeline de voz \
-                         (Modules/transcribe) ou defina AVA_TRANSCRIPT_BIN",
-                    )
+                    egui::RichText::new("Voz não instalada.")
                     .weak()
                     .small(),
                 );
             }
         });
 
-        ui.add_space(16.0);
-        ui.separator();
-        ui.add_space(8.0);
-        ui.label(
-            egui::RichText::new("API REST ativa em http://localhost:9001")
-                .weak()
-                .small(),
-        );
-        ui.label(
-            egui::RichText::new("o docker só desliga quando você pedir")
-                .weak()
-                .small(),
-        );
     }
 
     // ── Disparo de ações assíncronas a partir da UI síncrona ──────────────

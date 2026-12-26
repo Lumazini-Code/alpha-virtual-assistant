@@ -127,6 +127,26 @@ class EdgeGraphMixin:
             list(ids) + list(ids),
         ).fetchall()
 
+    def get_coactivation_degrees(self, ids: list[int]) -> dict[int, int]:
+        """Grau de co-ativação de cada id (nº de arestas co_activation
+        incidentes). Usado pelo auto-link/backfill para evitar hubs."""
+        if not ids:
+            return {}
+        uniq = sorted({int(i) for i in ids})
+        ph = ",".join("?" * len(uniq))
+        T = self.EDGE_TABLE
+        rows = self._conn.execute(
+            f"SELECT id, COUNT(*) AS degree FROM ("
+            f"  SELECT memory_id_a AS id FROM {T} "
+            f"   WHERE edge_type = 'co_activation' AND memory_id_a IN ({ph})"
+            f"  UNION ALL "
+            f"  SELECT memory_id_b AS id FROM {T} "
+            f"   WHERE edge_type = 'co_activation' AND memory_id_b IN ({ph})"
+            f") GROUP BY id",
+            list(uniq) + list(uniq),
+        ).fetchall()
+        return {int(r["id"]): int(r["degree"]) for r in rows}
+
     def get_edges_above_weight(self, min_weight: float) -> list[sqlite3.Row]:
         """NEW (Plano 3 / T2): todas as arestas com peso >= min_weight, em 1
         query — materializa o candidato à expansão do PPR de uma vez (ver

@@ -61,7 +61,7 @@ function callTool(name, input) {
   }
   callCount += 1;
   const id = ++callSeq;
-  const entry = { id, name, status: "running" };
+  const entry = { id, name, input, status: "running" };
   callLog.push(entry);
   callMeta.set(id, entry);
   return new Promise((resolve, reject) => {
@@ -75,7 +75,11 @@ function resolveToolResult(message) {
   const meta = callMeta.get(message.id);
   if (!waiter) return;
   pending.delete(message.id);
-  if (meta) meta.status = message.error ? "error" : "completed";
+  if (meta) {
+    meta.status = message.error ? "error" : "completed";
+    if (message.error) meta.error = String(message.error);
+    else meta.result = message.result;
+  }
   if (message.error) waiter.reject(new Error(String(message.error)));
   else waiter.resolve(message.result);
 }

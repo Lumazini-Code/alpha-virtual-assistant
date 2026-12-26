@@ -185,6 +185,7 @@ pub async fn serve(
         .route("/host/shell/background", post(crate::host_tools::shell_background))
         .route("/host/shell/status", post(crate::host_tools::shell_status))
         .route("/host/shell/kill", post(crate::host_tools::shell_kill))
+        .route("/host/shell/jobs", get(crate::host_tools::shell_jobs))
         // Preview de HTML gerado pelo modelo. O Manager lê o arquivo do host
         // (mesma validação de cwd dos MCPs) e serve HTML + assets irmãos.
         .route("/preview/register", post(crate::preview::register))
@@ -511,6 +512,7 @@ async fn reload_llm(state: &SharedState, config: &crate::providers::Config) -> b
         "api_key": key,
         "model": config.model,
         "local": config.local,
+        "provider_id": config.provider_id,
     });
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(10))

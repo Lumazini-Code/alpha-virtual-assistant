@@ -74,7 +74,7 @@ use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use tokio::sync::{watch, Mutex as AsyncMutex};
+use tokio::sync::{oneshot, watch, Mutex as AsyncMutex};
 use tokio::task::{AbortHandle, JoinHandle};
 use tracing::{debug, info, warn};
 
@@ -111,6 +111,9 @@ struct Config {
     /// browser: dois turnos no mesmo browser se atropelam). Serializamos as
     /// chamadas por nome de servidor.
     exclusive_servers: Vec<String>,
+    /// TTL (segundos) das sessões/filas MCP criadas por chat. Chats sem
+    /// chamadas por esse tempo são removidos para não acumular sessões.
+    chat_queue_idle_s: f64,
 }
 
 /// Pasta base do usuário para o host atual (Linux/macOS: HOME,
@@ -336,6 +339,7 @@ impl Config {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect(),
+            chat_queue_idle_s: env_parse("AVA_MCP_CHAT_QUEUE_IDLE_S", 600.0f64).max(10.0),
         }
     }
 }
@@ -597,12 +601,16 @@ struct ServerCallRequest {
     tool: String,
     #[serde(default)]
     arguments: Map<String, Value>,
-    /// Teto de execução da tool (segundos); 0 < timeout <= 3600.
+    /// Teto de execução da tool (segundos), escolhido pelo chamador; > 0.
     #[serde(default = "d_call_timeout")]
     timeout: f64,
     /// CWD por turno (WebUI). Só vale para stdio; ausente = default_cwd.
     #[serde(default)]
     cwd: Option<String>,
+    /// Chat/sessão dono da chamada. Isola a fila/sessão MCP por chat e é
+    /// usado no cancelamento quando o turno termina.
+    #[serde(default)]
+    chat_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -616,6 +624,16 @@ struct SkillsSelectRequest {
 
 /// Instalação assistida de servidor MCP npm: resolve o pacote no registry,
 /// deriva o binário, registra como stdio `npx -y` e sincroniza.
+#[derive(Deserialize)]
+struct UpdateExamplesRequest {
+    /// Mapa tool_name → exemplos de gatilho em português.
+    #[serde(default)]
+    examples: IndexMap<String, Vec<String>>,
+    /// true limpa os exemplos existentes antes de aplicar os novos.
+    #[serde(default)]
+    replace: bool,
+}
+
 #[derive(Deserialize)]
 struct ServerInstallRequest {
     package: String,
@@ -667,6 +685,7 @@ struct KeeperHandle {
     #[allow(dead_code)]
     abort: AbortHandle,
     done: Event,
+    generation: u64,
 }
 
 #[derive(Default)]
@@ -694,8 +713,17 @@ struct Runtime {
     unhealthy: HashMap<String, f64>,
     // Serializa chamadas de servidores não paralelo-safe (browser) por nome.
     call_locks: HashMap<String, Arc<AsyncMutex<()>>>,
+    // Último uso por chave (sessão/fila) — base do TTL de limpeza dos chats.
+    last_used: HashMap<String, Instant>,
+    // Chamadas por chave em andamento (o cleanup não derruba sessão ativa).
+    active_calls: HashMap<String, usize>,
+    // Canceladores das chamadas ativas por chat: call_id → (chat_id, sender).
+    call_cancel: HashMap<u64, (String, oneshot::Sender<()>)>,
+    next_call_id: u64,
     // Watchdog da memory_api (nasce quando o startup não a encontrou).
     memory_watchdog_task: Option<JoinHandle<()>>,
+    // Limpeza periódica das filas/sessões MCP ociosas por chat.
+    chat_cleanup_task: Option<JoinHandle<()>>,
 }
 
 pub struct AppState {
@@ -1084,6 +1112,18 @@ impl AppState {
         self.db()
             .execute("UPDATE mcp_servers SET skill_summary = ? WHERE name = ?", params![summary, name])?;
         Ok(())
+    }
+
+    fn db_set_examples(
+        &self,
+        name: &str,
+        examples: &IndexMap<String, Vec<String>>,
+    ) -> rusqlite::Result<bool> {
+        let changed = self.db().execute(
+            "UPDATE mcp_servers SET examples_json = ? WHERE name = ?",
+            params![serde_json::to_string(examples).unwrap_or_else(|_| "{}".into()), name],
+        )?;
+        Ok(changed > 0)
     }
 
     fn db_upsert_tool(
@@ -1609,18 +1649,42 @@ fn skey(name: &str, cwd: &FsPath) -> String {
     format!("{}\u{1}{}", name, cwd.display())
 }
 
+/// Chave da sessão/fila MCP. Com chat_id vira uma sessão própria do chat
+/// (fila sequencial isolada); sem chat mantém a chave legada servidor+cwd.
+fn skey_chat(name: &str, cwd: &FsPath, chat_id: Option<&str>) -> String {
+    match chat_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(cid) => format!("{}\u{1}{}\u{1}{cid}", name, cwd.display()),
+        None => skey(name, cwd),
+    }
+}
+
 /// Nome do servidor a partir da chave composta.
 fn skey_name(key: &str) -> &str {
     key.split('\u{1}').next().unwrap_or(key)
 }
 
-/// Derruba a sessão/subprocesso de UMA chave (servidor + cwd).
-/// Usado quando a chamada falhou ou o shutdown precisa parar tudo.
+/// Chat dono da chave (None para chaves legadas/servidor+cwd).
+fn skey_chat_id(key: &str) -> Option<&str> {
+    let mut parts = key.split('\u{1}');
+    let _name = parts.next()?;
+    let _cwd = parts.next()?;
+    parts.next().filter(|s| !s.is_empty())
+}
+
+fn clean_chat_id(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(200).collect())
+}
+
+/// Derruba a sessão/subprocesso de UMA chave (servidor + cwd/chat).
+/// Usado quando a chamada falhou, o turno foi cancelado ou o shutdown.
 fn drop_session_key(st: &AppState, key: &str) {
     let mut rt = st.rt();
     *rt.gens.entry(key.to_string()).or_insert(0) += 1;
     rt.sessions.shift_remove(key);
     rt.connect_locks.remove(key);
+    rt.last_used.remove(key);
     if let Some(ev) = rt.stop_events.remove(key) {
         ev.set();
     }
@@ -1671,7 +1735,17 @@ impl KeeperGuard {
         let mut rt = self.st.rt();
         let current_gen = rt.gens.get(&self.name).copied().unwrap_or(0);
         if current_gen != self.generation {
-            // Outro keeper (geração mais nova) já é o dono do nome.
+            // Outro keeper (geração mais nova) já é o dono do nome. Só limpa
+            // a entrada antiga se ninguém a substituiu.
+            if rt
+                .keeper_tasks
+                .get(&self.name)
+                .map(|h| h.generation == self.generation)
+                .unwrap_or(false)
+            {
+                rt.keeper_tasks.remove(&self.name);
+                rt.stop_events.remove(&self.name);
+            }
             return;
         }
         rt.sessions.shift_remove(&self.name);
@@ -1698,6 +1772,7 @@ async fn session_keeper(
     name: String,
     row: ServerRow,
     cwd: PathBuf,
+    chat_id: Option<String>,
     ready: Event,
     err: Arc<Mutex<Vec<String>>>,
     stop: Event,
@@ -1721,7 +1796,13 @@ async fn session_keeper(
             // Headers são enviados em POST, GET-SSE e DELETE. reqwest::Client
             // implementa StreamableHttpClient (feature do Cargo.toml), então
             // o default_headers cobre o handshake e as chamadas seguintes.
-            let headers = parse_headers(&row.headers_json);
+            let mut headers = parse_headers(&row.headers_json);
+            // Cada chat tem a própria sessão/transporte HTTP; o header leva o
+            // chat_id até o alpha-mcp, que o repassa ao orchestrator/Manager
+            // nas tools de host (ex.: shell síncrono cancelável por turno).
+            if let Some(cid) = chat_id.as_deref() {
+                headers.insert("x-ava-chat-id".to_string(), cid.to_string());
+            }
             let transport = if headers.is_empty() {
                 StreamableHttpClientTransport::from_uri(url)
             } else {
@@ -2030,12 +2111,26 @@ async fn get_session(
     st: &Arc<AppState>,
     name: &str,
     cwd: &FsPath,
+    chat_id: Option<&str>,
     allow_disabled: bool,
 ) -> Result<Peer<RoleClient>, ApiError> {
-    // Chave composta (servidor + cwd): sessões de pastas diferentes coexistem.
-    let key = skey(name, cwd);
-    if let Some(s) = st.rt().sessions.get(&key).cloned() {
-        return Ok(s);
+    // Chave composta (servidor + cwd + chat quando não exclusivo). Servidor
+    // exclusivo (browser) compartilha uma sessão/lock global.
+    let chat_key = if st.cfg.exclusive_servers.iter().any(|s| s == name) {
+        None
+    } else {
+        chat_id.map(str::trim).filter(|s| !s.is_empty())
+    };
+    let key = skey_chat(name, cwd, chat_key);
+    // Um único lock: o temporary MutexGuard de um `if let st.rt()...` fica
+    // vivo durante o corpo inteiro do if; um segundo st.rt() lá dentro é
+    // self-deadlock (travava o Manager na 2ª chamada da mesma sessão).
+    {
+        let mut rt = st.rt();
+        if let Some(s) = rt.sessions.get(&key).cloned() {
+            rt.last_used.insert(key.clone(), Instant::now());
+            return Ok(s);
+        }
     }
     let row = st
         .db_get_server(name)?
@@ -2051,9 +2146,12 @@ async fn get_session(
         .or_insert_with(|| Arc::new(AsyncMutex::new(())))
         .clone();
     let _held = lock.lock().await;
-    if let Some(s) = st.rt().sessions.get(&key).cloned() {
-        // Outro request venceu a corrida para esta chave.
-        return Ok(s);
+    {
+        let rt = st.rt();
+        if let Some(s) = rt.sessions.get(&key).cloned() {
+            // Outro request venceu a corrida para esta chave.
+            return Ok(s);
+        }
     }
     // Teto de sessões vivas: sem ele, N projetos × M servidores stdio viram
     // N×M subprocessos. Derruba a chave mais antiga (LRU aproximada pela
@@ -2078,6 +2176,7 @@ async fn get_session(
             key.clone(),
             row,
             cwd.to_path_buf(),
+            chat_key.map(str::to_string),
             ready.clone(),
             err.clone(),
             stop.clone(),
@@ -2086,7 +2185,11 @@ async fn get_session(
         let abort = handle.abort_handle();
         rt.keeper_tasks.insert(
             key.clone(),
-            KeeperHandle { abort: abort.clone(), done: done.clone() },
+            KeeperHandle {
+                abort: abort.clone(),
+                done: done.clone(),
+                generation,
+            },
         );
         abort
     };
@@ -2130,6 +2233,7 @@ async fn get_session(
     }
     clear_unhealthy(st, name);
     info!("MCP[{name}]: conectado em {:.0}ms (cwd={})", t0.elapsed().as_secs_f64() * 1000.0, cwd.display());
+    st.rt().last_used.insert(key.clone(), Instant::now());
     let session = st.rt().sessions.get(&key).cloned();
     session.ok_or_else(|| ApiError::Internal(format!("KeyError: '{name}'")))
 }
@@ -2144,15 +2248,93 @@ fn enforce_session_cap(st: &AppState, keep: &str) {
         if rt.sessions.len() < cap {
             None
         } else {
-            rt.sessions
+            let now = Instant::now();
+            let idle_age = |k: &String| -> f64 {
+                rt.last_used
+                    .get(k)
+                    .map(|t| now.duration_since(*t).as_secs_f64())
+                    .unwrap_or(f64::MAX)
+            };
+            let mut candidates: Vec<&String> = rt
+                .sessions
                 .keys()
-                .find(|k| k.as_str() != keep)
-                .cloned()
+                .filter(|k| k.as_str() != keep)
+                .collect();
+            // Prefere derrubar sessão ociosa (sem chamada ativa); entre elas,
+            // a usada há mais tempo.
+            candidates.sort_by(|a, b| {
+                let a_active = rt.active_calls.get(*a).copied().unwrap_or(0) > 0;
+                let b_active = rt.active_calls.get(*b).copied().unwrap_or(0) > 0;
+                a_active
+                    .cmp(&b_active)
+                    .then_with(|| idle_age(b).partial_cmp(&idle_age(a)).unwrap_or(std::cmp::Ordering::Equal))
+            });
+            candidates.first().map(|k| (*k).clone())
         }
     };
     if let Some(victim) = victim {
         info!("MCP: teto de {cap} sessões atingido — derrubando '{victim}'");
         drop_session_key(st, &victim);
+    }
+}
+
+/// Limpeza periódica das sessões/filas MCP criadas por chat. Cada chat ganha
+/// sua própria sessão sob demanda; chats parados há mais de `idle_s` são
+/// derrubados e seus metadados removidos (nada de mapas infinitos).
+async fn chat_queue_cleanup(st: Arc<AppState>, idle_s: f64) {
+    let interval = (idle_s / 2.0).clamp(5.0, 60.0);
+    loop {
+        tokio::time::sleep(Duration::from_secs_f64(interval)).await;
+        let now = Instant::now();
+        let stale: Vec<String> = {
+            let rt = st.rt();
+            rt.sessions
+                .keys()
+                .filter(|k| skey_chat_id(k).is_some())
+                .filter(|k| rt.active_calls.get(*k).copied().unwrap_or(0) == 0)
+                .filter(|k| {
+                    rt.last_used
+                        .get(*k)
+                        .map(|t| now.duration_since(*t).as_secs_f64() >= idle_s)
+                        .unwrap_or(true)
+                })
+                .cloned()
+                .collect()
+        };
+        for key in stale {
+            info!("MCP: sessão/fila de chat ociosa há {idle_s:.0}s — derrubando '{key}'");
+            drop_session_key(&st, &key);
+        }
+        // Remove metadados de chaves já sem sessão/keeper/connect há mais de
+        // 2× o TTL (inclui a geração antiga de um chat que nunca mais voltou).
+        let dead: Vec<String> = {
+            let rt = st.rt();
+            let mut keys: std::collections::HashSet<&String> = std::collections::HashSet::new();
+            keys.extend(rt.last_used.keys());
+            keys.extend(rt.gens.keys());
+            keys.extend(rt.active_calls.keys());
+            keys.into_iter()
+                .filter(|k| {
+                    !rt.sessions.contains_key(*k)
+                        && !rt.keeper_tasks.contains_key(*k)
+                        && !rt.connect_locks.contains_key(*k)
+                        && rt
+                            .last_used
+                            .get(*k)
+                            .map(|t| now.duration_since(*t).as_secs_f64() >= idle_s * 2.0)
+                            .unwrap_or(true)
+                })
+                .cloned()
+                .collect()
+        };
+        if !dead.is_empty() {
+            let mut rt = st.rt();
+            for key in dead {
+                rt.last_used.remove(&key);
+                rt.gens.remove(&key);
+                rt.active_calls.remove(&key);
+            }
+        }
     }
 }
 
@@ -2328,6 +2510,53 @@ async fn get_server(State(st): State<Arc<AppState>>, Path(name): Path<String>) -
 /// via memory DELETE /tools/{graph_name}). Sessão viva é derrubada (subprocesso
 /// stdio morto junto). Tools cujo DELETE no grafo falhou (memory offline) ficam
 /// ÓRFÃS no ToolsDB — reportadas em `orphaned_in_graph`.
+/// Atualiza apenas os exemplos de gatilho por tool e re-sincroniza o grafo
+/// (ToolsDB) sem exigir reenviar config/credenciais do servidor — os headers
+/// retornados por GET /servers são mascarados, então um upsert completo
+/// corromperia segredos. `replace=false` faz merge por tool.
+async fn update_server_examples(
+    State(st): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    ApiJson(req): ApiJson<UpdateExamplesRequest>,
+) -> ApiResult {
+    let row = st
+        .db_get_server(&name)?
+        .ok_or_else(|| http_err(404, format!("Servidor MCP '{name}' não registrado")))?;
+    let mut current: IndexMap<String, Vec<String>> =
+        serde_json::from_str(if row.examples_json.is_empty() { "{}" } else { &row.examples_json })
+            .unwrap_or_default();
+    if req.replace {
+        current.clear();
+    }
+    for (tool, list) in &req.examples {
+        let tool_name = tool.trim();
+        if tool_name.is_empty() {
+            continue;
+        }
+        let cleaned: Vec<String> = list
+            .iter()
+            .map(|e| e.trim().to_string())
+            .filter(|e| !e.is_empty())
+            .collect();
+        if cleaned.is_empty() {
+            current.shift_remove(tool_name);
+        } else {
+            current.insert(tool_name.to_string(), cleaned);
+        }
+    }
+    if !st.db_set_examples(&name, &current)? {
+        return Err(http_err(404, format!("Servidor MCP '{name}' não registrado")));
+    }
+    let sync = sync_server_inner(&st, &name).await?;
+    Ok(Json(json!({
+        "updated": true,
+        "name": name,
+        "examples": current,
+        "synced": sync["synced"],
+        "tools": sync["tools"],
+    })))
+}
+
 async fn delete_server(State(st): State<Arc<AppState>>, Path(name): Path<String>) -> ApiResult {
     if st.db_get_server(&name)?.is_none() {
         return Err(http_err(404, format!("Servidor MCP '{name}' não registrado")));
@@ -2404,7 +2633,7 @@ async fn sync_server_inner(st: &Arc<AppState>, name: &str) -> Result<Value, ApiE
     autostart_ensure(st, &row)
         .await
         .map_err(|e| ApiError::Internal(format!("AutostartError: {e}")))?;
-    let session = get_session(st, name, &default_cwd, true).await?;
+    let session = get_session(st, name, &default_cwd, None, true).await?;
     let result = match list_tools_with_timeout(&session).await {
         Ok(r) => r,
         Err((label, msg)) => {
@@ -2540,7 +2769,7 @@ async fn test_server(State(st): State<Arc<AppState>>, Path(name): Path<String>) 
         return Err(http_err(404, format!("Servidor MCP '{name}' não registrado")));
     }
     let default_cwd = st.cfg.default_cwd.clone();
-    let session = get_session(&st, &name, &default_cwd, true).await?;
+    let session = get_session(&st, &name, &default_cwd, None, true).await?;
     let result = match list_tools_with_timeout(&session).await {
         Ok(r) => r,
         Err((label, msg)) => {
@@ -2746,9 +2975,12 @@ async fn install_server(
 /// Tools do servidor com schema real e a descrição REAL do MCP (a mesma
 /// registrada no grafo). Lê do cache local — NÃO conecta MCP.
 async fn server_tools(State(st): State<Arc<AppState>>, Path(name): Path<String>) -> ApiResult {
-    if st.db_get_server(&name)?.is_none() {
-        return Err(http_err(404, format!("Servidor MCP '{name}' não registrado")));
-    }
+    let row = st
+        .db_get_server(&name)?
+        .ok_or_else(|| http_err(404, format!("Servidor MCP '{name}' não registrado")))?;
+    let examples_by_tool: IndexMap<String, Vec<String>> =
+        serde_json::from_str(if row.examples_json.is_empty() { "{}" } else { &row.examples_json })
+            .unwrap_or_default();
     let tools: Vec<Value> = st
         .db_tools_for_server(&name)?
         .into_iter()
@@ -2759,6 +2991,7 @@ async fn server_tools(State(st): State<Arc<AppState>>, Path(name): Path<String>)
                 "description": t.description_raw,
                 "core": t.core,
                 "input_schema": parse_json_or(&t.input_schema_json, "{}"),
+                "examples": examples_by_tool.get(&t.name).cloned().unwrap_or_default(),
             })
         })
         .collect();
@@ -2919,13 +3152,37 @@ async fn skills_select(
 /// AVISO: o registro de servidores stdio permite executar comandos arbitrários —
 /// o serviço segue a postura de rede aberta do resto do stack (0.0.0.0, sem
 /// auth); exponha a porta apenas no ambiente confiável.
+struct ActiveCallGuard {
+    st: Arc<AppState>,
+    key: String,
+    call_id: Option<u64>,
+}
+
+impl Drop for ActiveCallGuard {
+    fn drop(&mut self) {
+        let mut rt = self.st.rt();
+        let zero = if let Some(n) = rt.active_calls.get_mut(&self.key) {
+            *n = n.saturating_sub(1);
+            *n == 0
+        } else {
+            false
+        };
+        if zero {
+            rt.active_calls.remove(&self.key);
+        }
+        if let Some(id) = self.call_id {
+            rt.call_cancel.remove(&id);
+        }
+    }
+}
+
 async fn server_call(
     State(st): State<Arc<AppState>>,
     Path(name): Path<String>,
     ApiJson(req): ApiJson<ServerCallRequest>,
 ) -> ApiResult {
-    if !(req.timeout > 0.0 && req.timeout <= 3600.0) {
-        return Err(http_err(422, "timeout: deve estar entre 0 (exclusivo) e 3600"));
+    if !(req.timeout > 0.0 && req.timeout.is_finite() && req.timeout <= 1.0e12) {
+        return Err(http_err(422, "timeout: deve ser um numero positivo em segundos"));
     }
     // CWD só se aplica a processos stdio. Servidores http já estão rodando em
     // outro processo: não faz sentido (nem deve) respawná-los quando o usuário
@@ -2938,9 +3195,13 @@ async fn server_call(
     } else {
         st.cfg.default_cwd.clone()
     };
+    let chat_id = clean_chat_id(req.chat_id.as_deref());
+    let exclusive = st.cfg.exclusive_servers.iter().any(|s| s == &name);
+    let chat_key = if exclusive { None } else { chat_id.as_deref() };
+    let key = skey_chat(&name, &cwd, chat_key);
     // Servidores não paralelo-safe: duas chamadas simultâneas (dois chats)
     // disputariam o mesmo browser. Serializa por nome de servidor.
-    let exclusive_lock = if st.cfg.exclusive_servers.iter().any(|s| s == &name) {
+    let exclusive_lock = if exclusive {
         Some(
             st.rt()
                 .call_locks
@@ -2955,13 +3216,63 @@ async fn server_call(
         Some(lock) => Some(lock.lock_owned().await),
         None => None,
     };
-    let session = get_session(&st, &name, &cwd, false).await?;
-    let key = skey(&name, &cwd);
-    let call = session.call_tool(CallToolRequestParam {
-        name: req.tool.clone().into(),
-        arguments: Some(req.arguments.clone()),
-    });
-    let outcome = tokio::time::timeout(Duration::from_secs_f64(req.timeout), call).await;
+    let session = get_session(&st, &name, &cwd, chat_id.as_deref(), false).await?;
+    // Registra a chamada ativa no chat e um canal de cancelamento: o turno
+    // encerrado/cancelado sinaliza aqui e a chamada retorna na hora (sem
+    // esperar o timeout da tool).
+    let (call_guard, cancel_rx) = {
+        let mut rt = st.rt();
+        *rt.active_calls.entry(key.clone()).or_insert(0) += 1;
+        rt.last_used.insert(key.clone(), Instant::now());
+        if let Some(cid) = chat_id.clone() {
+            let (tx, rx) = oneshot::channel();
+            rt.next_call_id = rt.next_call_id.wrapping_add(1);
+            let id = rt.next_call_id;
+            rt.call_cancel.insert(id, (cid, tx));
+            (
+                ActiveCallGuard { st: st.clone(), key: key.clone(), call_id: Some(id) },
+                Some(rx),
+            )
+        } else {
+            (
+                ActiveCallGuard { st: st.clone(), key: key.clone(), call_id: None },
+                None,
+            )
+        }
+    };
+    let _call_guard = call_guard;
+    let outcome = match cancel_rx {
+        Some(rx) => {
+            tokio::select! {
+                _ = rx => {
+                    if skey_chat_id(&key).is_some() {
+                        drop_session_key(&st, &key);
+                    }
+                    return Err(http_err(
+                        502,
+                        format!("call_tool '{}' cancelada (turno encerrado)", req.tool),
+                    ));
+                }
+                out = tokio::time::timeout(
+                    Duration::from_secs_f64(req.timeout),
+                    session.call_tool(CallToolRequestParam {
+                        name: req.tool.clone().into(),
+                        arguments: Some(req.arguments.clone()),
+                    }),
+                ) => out,
+            }
+        }
+        None => {
+            tokio::time::timeout(
+                Duration::from_secs_f64(req.timeout),
+                session.call_tool(CallToolRequestParam {
+                    name: req.tool.clone().into(),
+                    arguments: Some(req.arguments.clone()),
+                }),
+            )
+            .await
+        }
+    };
     let result = match outcome {
         Ok(Ok(r)) => r,
         Err(_) => {
@@ -3013,6 +3324,68 @@ async fn server_call(
     Ok(Json(json!({ "result": text, "is_error": result.is_error.unwrap_or(false) })))
 }
 
+/// Cancela o turno de UM chat: encerra shells síncronos ativos (processo +
+/// filhos/netos), sinaliza as chamadas MCP em andamento daquele chat e
+/// derruba as sessões/filas MCP exclusivas do chat. Jobs de shell em
+/// background NÃO são tocados — continuam até terminar ou `shell/kill`.
+async fn cancel_chat(
+    State(st): State<Arc<AppState>>,
+    Path(chat_id): Path<String>,
+) -> ApiResult {
+    let cid = clean_chat_id(Some(&chat_id))
+        .ok_or_else(|| http_err(400, "chat_id vazio"))?;
+    let killed_shells = crate::host_tools::cancel_chat_shells(&cid).await;
+    // Sinaliza as chamadas ativas (inclusive em servidor exclusivo, cuja
+    // sessão é compartilhada e não deve ser derrubada para os outros chats).
+    let cancelled_calls = {
+        let mut rt = st.rt();
+        let ids: Vec<u64> = rt
+            .call_cancel
+            .iter()
+            .filter(|(_, (c, _))| c == &cid)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut n = 0usize;
+        for id in ids {
+            if let Some((_, tx)) = rt.call_cancel.remove(&id) {
+                if tx.send(()).is_ok() {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    // Derruba as sessões/filas MCP criadas para este chat (chaves com chat_id).
+    let keys: Vec<String> = {
+        let rt = st.rt();
+        let mut keys: Vec<String> = rt
+            .sessions
+            .keys()
+            .chain(rt.keeper_tasks.keys())
+            .chain(rt.stop_events.keys())
+            .filter(|k| skey_chat_id(k) == Some(cid.as_str()))
+            .cloned()
+            .collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    };
+    let dropped_sessions = keys.len();
+    for key in keys {
+        drop_session_key(&st, &key);
+    }
+    info!(
+        "MCP: chat '{cid}' cancelado — {killed_shells} shell(s) síncrono(s), {cancelled_calls} chamada(s), {dropped_sessions} sessão(ões)"
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "chat_id": cid,
+        "killed_shells": killed_shells,
+        "cancelled_calls": cancelled_calls,
+        "dropped_sessions": dropped_sessions,
+    })))
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // Application / Lifespan
 // ══════════════════════════════════════════════════════════════════════════════
@@ -3024,9 +3397,11 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/servers/install", post(install_server))
         .route("/servers/{name}", get(get_server).delete(delete_server))
         .route("/servers/{name}/sync", post(sync_server))
+        .route("/servers/{name}/examples", post(update_server_examples))
         .route("/servers/{name}/test", post(test_server))
         .route("/servers/{name}/tools", get(server_tools))
         .route("/servers/{name}/call", post(server_call))
+        .route("/chats/{chat_id}/cancel", post(cancel_chat))
         .route("/tools", get(all_tools))
         .route("/skills", get(skills))
         .route("/skills/select", post(skills_select))
@@ -3144,6 +3519,11 @@ pub async fn init(project_root: &std::path::Path) -> anyhow::Result<Arc<AppState
         rt: Mutex::new(Runtime::default()),
         install_lock: AsyncMutex::new(()),
     });
+    let cleanup_handle = tokio::spawn(chat_queue_cleanup(
+        st.clone(),
+        st.cfg.chat_queue_idle_s,
+    ));
+    st.rt().chat_cleanup_task = Some(cleanup_handle);
 
     let memory_ok = match st.mem_get_status(5.0).await {
         Ok(code) => {
@@ -3224,6 +3604,18 @@ pub async fn shutdown_all(st: &Arc<AppState>) {
         h.abort();
         let _ = h.await;
     }
+    let cleanup = st.rt().chat_cleanup_task.take();
+    if let Some(h) = cleanup {
+        h.abort();
+        let _ = h.await;
+    }
+    // Cancela chamadas pendentes de todos os chats antes de derrubar sessões.
+    {
+        let mut rt = st.rt();
+        for (_, (_, tx)) in rt.call_cancel.drain() {
+            let _ = tx.send(());
+        }
+    }
     // Derruba sessões vivas E connects em voo (keepers ainda não "ready") —
     // depois espera cada keeper fechar o próprio subprocesso (com teto).
     let names: Vec<String> = {
@@ -3247,4 +3639,24 @@ pub async fn shutdown_all(st: &Arc<AppState>) {
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
     info!("MCP Manager encerrado");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_keys_isolate_queues_and_extract_chat_id() {
+        let cwd = FsPath::new("/tmp/proj");
+        let a = skey_chat("alpha-mcp", cwd, Some("chat-a"));
+        let b = skey_chat("alpha-mcp", cwd, Some("chat-b"));
+        let legacy = skey_chat("alpha-mcp", cwd, None);
+        assert_ne!(a, b);
+        assert_ne!(a, legacy);
+        assert_eq!(skey_name(&a), "alpha-mcp");
+        assert_eq!(skey_chat_id(&a), Some("chat-a"));
+        assert_eq!(skey_chat_id(&b), Some("chat-b"));
+        assert_eq!(skey_chat_id(&legacy), None);
+        assert_eq!(skey_chat("alpha-mcp", cwd, Some("  ")), legacy);
+    }
 }

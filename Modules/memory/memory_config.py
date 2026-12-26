@@ -401,6 +401,15 @@ DECAY_JOB_INTERVAL_S = 3600
 EDGE_DECAY_HALF_LIFE_DAYS    = 90     # pode diferir de DECAY_HALF_LIFE_DAYS; começar igual
 EDGE_PRUNE_THRESHOLD         = 0.05   # arestas abaixo desse peso são deletadas
 EDGE_LEARNING_RATE           = 0.15   # lr do crescimento saturante hebbiano
+# Peso inicial de uma aresta NOVA de co-ativação (Step 4 da leitura). Antes
+# usava o próprio learning rate (0.15), abaixo do filtro visual de 0.2 — a
+# aresta nascia invisível. Mantém-se separado do lr para o crescimento
+# continuar saturante sem esconder vínculos novos.
+EDGE_INITIAL_WEIGHT          = float(os.getenv("EDGE_INITIAL_WEIGHT", "0.35"))
+# Teto de grau para preferência/ligação de vizinhos no auto-link/backfill:
+# candidatos já com >= MAX_NEIGHBOR_DEGREE arestas de co-ativação são
+# evitados para não concentrar o grafo em hubs (rich-get-richer).
+MAX_NEIGHBOR_DEGREE          = int(os.getenv("MAX_NEIGHBOR_DEGREE", "48"))
 EDGE_MIN_SCORE_TO_LINK       = 0.80   # ambas as memórias precisam disso p/ criar aresta NOVA
 LTP_ACCESS_BOOST             = 0.05   # boost de confiança por leitura (saturante)
 PPR_DAMPING                  = 0.85
@@ -415,6 +424,7 @@ MMR_LAMBDA                   = 0.7    # 1.0 = pura relevância, 0.0 = pura diver
 ACTIVATION_LOG_PATH          = str(_DB_DIR / "activation_log.jsonl")
 ACTIVATION_LOG_MAX_IDS       = 60     # não loga o rank inteiro se o subgrafo for gigante
 HEBBIAN_LINK_MAX_IDS         = 12     # safeguard: teto de ids linkados por /read (anti-O(n²))
+HEBBIAN_LINK_PER_NODE        = 2      # vizinhos ligados por id na leitura (anti-hub; kNN leve)
 
 # ── NEW: expansão ADAPTATIVA do grafo (substitui os 2 hops fixos) ─────────────
 # BFS priorizado por peso acumulado: sempre expande o nó de maior peso de
@@ -624,7 +634,7 @@ MEMORY_TRIAGE_GOLD_TARGET     = max(1, int(os.getenv("AVA_MEMORY_TRIAGE_GOLD_TAR
 #     DECIDE é o cross-encoder (AUTO_LINK_MIN_CROSS).
 # Todos os valores são env-tunable p/ recalibração sem tocar código.
 AUTO_LINK_ENABLED        = os.getenv("AUTO_LINK_ENABLED", "1") == "1"
-AUTO_LINK_TOP_K          = int(os.getenv("AUTO_LINK_TOP_K", "5"))
+AUTO_LINK_TOP_K          = int(os.getenv("AUTO_LINK_TOP_K", "8"))
 AUTO_LINK_MIN_COSINE     = float(os.getenv("AUTO_LINK_MIN_COSINE", "0.80"))
                                   # só p/ podar candidatos do rerank: pouco acima
                                   # do piso de ruído medido (0.71-0.78)
@@ -632,7 +642,7 @@ AUTO_LINK_MIN_CROSS      = float(os.getenv("AUTO_LINK_MIN_CROSS", "0.25"))
                                   # GATE REAL: >> ruído do cross (~0.000 medido),
                                   # << faixa update (0.55) — banda "tópico
                                   # relacionado, não-paráfrase"
-AUTO_LINK_INITIAL_WEIGHT = float(os.getenv("AUTO_LINK_INITIAL_WEIGHT", "0.5"))
+AUTO_LINK_INITIAL_WEIGHT = float(os.getenv("AUTO_LINK_INITIAL_WEIGHT", "0.35"))
 AUTO_LINK_MAX_EDGES      = int(os.getenv("AUTO_LINK_MAX_EDGES", "3"))
                                   # teto de arestas criadas por escrita (anti-hub)
 
@@ -822,7 +832,10 @@ __all__ = [
     'EDGE_EXPLICIT_LINK_WEIGHT',
     'EDGE_EXPLICIT_TYPES',
     'EDGE_LEARNING_RATE',
+    'EDGE_INITIAL_WEIGHT',
     'EDGE_MIN_SCORE_TO_LINK',
+    'MAX_NEIGHBOR_DEGREE',
+    'HEBBIAN_LINK_PER_NODE',
     'EDGE_MMR_FACTORS',
     'EDGE_PPR_FACTORS',
     'EDGE_PRUNE_THRESHOLD',

@@ -305,34 +305,9 @@ def split_chunks(texto: str) -> list[str]:
     if not partes:
         return [texto.strip()] if texto.strip() else []
 
-    # Corte secundário: vírgula oracional (só se chunk longo o suficiente)
-    # Padrão: vírgula seguida de conjunção/pronome subordinativo
-    _RE_VIRGULA_ORACIONAL = re.compile(
-        r',\s+(?=(?:mas|porém|contudo|entretanto|todavia|pois|porque|'
-        r'quando|enquanto|embora|se |caso |para que|de modo|além|'
-        r'que |o que|o qual|a qual|os quais|as quais)\b)',
-        re.IGNORECASE
-    )
-
-    resultado = []
-    for parte in partes:
-        palavras = parte.split()
-        if len(palavras) >= MIN_PALAVRAS * 2:
-            # Chunk muito longo — tenta cortar em vírgula oracional
-            subs = _RE_VIRGULA_ORACIONAL.split(parte)
-            # Recoloca a vírgula que o split consumiu
-            subs_com_virgula = []
-            for j, s in enumerate(subs):
-                s = s.strip()
-                if not s:
-                    continue
-                if j < len(subs) - 1:
-                    subs_com_virgula.append(s + ",")
-                else:
-                    subs_com_virgula.append(s)
-            resultado.extend(subs_com_virgula)
-        else:
-            resultado.append(parte)
+    # Sem corte por vírgula: partir uma frase no meio reinicia a prosódia e
+    # soa como outro locutor. O corte é só em fim de sentença.
+    resultado = list(partes)
 
     # Fusão: chunks com menos de MIN_PALAVRAS são fundidos com o próximo
     fundidos = []
@@ -477,8 +452,15 @@ class HeapPlayer:
                             ultimo_av = time.monotonic()
                             break
 
-                        # Conversão float32 → int16
-                        pcm       = (np.clip(chunk.wav, -1.0, 1.0) * 32767).astype(np.int16)
+                        # Conversão float32 → int16, com trim de borda e
+                        # pausa fixa entre chunks (evita silêncio empilhado).
+                        pcm = (np.clip(chunk.wav, -1.0, 1.0) * 32767).astype(np.int16)
+                        pcm = _trim_silence(pcm)
+                        if pcm.size:
+                            pcm = np.concatenate([
+                                pcm,
+                                np.zeros(int(SAMPLE_RATE * max(0.0, CHUNK_PAUSE_S)), dtype=np.int16),
+                            ])
                         audio_buf = pcm
                         pos       = 0
                         ultimo_av = time.monotonic()
@@ -1218,6 +1200,50 @@ async def stream(req: StreamRequest):
 # POST /synthesize — áudio RETORNADO (sem player local)
 # ════════════════════════════════════════════════════════════════════════════
 
+# Pausa entre chunks concatenados (s). O silêncio de borda de cada chunk é
+# cortado e substituído por esta pausa fixa — evita o silêncio empilhado
+# (0,2 s de prefill + cauda do chunk anterior) e o encosto sem pausa.
+CHUNK_PAUSE_S = float(os.getenv("AVA_TTS_CHUNK_PAUSE_S", "0.35"))
+_SILENCE_THRESH = 0.008          # amplitude (float32) abaixo disso é silêncio
+_SILENCE_MARGIN_S = 0.012        # margem preservada nas bordas do corte
+
+
+def _trim_silence(pcm: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Corta o silêncio das bordas de um chunk PCM int16 (mantém uma margem)."""
+    a = np.asarray(pcm, dtype=np.int16)
+    if a.size == 0:
+        return a
+    win = max(1, int(sr * 0.01))
+    n = (a.size // win) * win
+    if n == 0:
+        return a
+    env = np.abs(a[:n].astype(np.float32) / 32768.0).reshape(-1, win).max(axis=1)
+    nz = np.where(env > _SILENCE_THRESH)[0]
+    if nz.size == 0:
+        return a[:0]
+    margin = int(sr * _SILENCE_MARGIN_S)
+    start = max(0, nz[0] * win - margin)
+    end = min(a.size, (nz[-1] + 1) * win + margin)
+    return a[start:end]
+
+
+def _join_pcm(pcms: list[np.ndarray], sr: int = SAMPLE_RATE,
+              pause_s: float = CHUNK_PAUSE_S) -> list[np.ndarray]:
+    """Trim de borda em cada chunk e insere uma pausa fixa entre eles."""
+    if len(pcms) <= 1:
+        return pcms
+    pause = np.zeros(int(sr * max(0.0, pause_s)), dtype=np.int16)
+    out: list[np.ndarray] = []
+    for i, p in enumerate(pcms):
+        t = _trim_silence(p, sr)
+        if t.size == 0:
+            continue
+        if out:
+            out.append(pause)
+        out.append(t)
+    return out or pcms
+
+
 def _wav_bytes(pcms: list[np.ndarray]) -> bytes:
     """Empacota chunks PCM int16 mono num único WAV (RIFF/fmt PCM 16-bit
     @ SAMPLE_RATE — mesmo formato do tts_to_bytes)."""
@@ -1266,7 +1292,9 @@ async def synthesize(req: SpeakRequest):
             wav = np.asarray(wav, dtype=np.float32).squeeze()
             pcms.append((np.clip(wav, -1.0, 1.0) * 32767).astype(np.int16))
             total += float(dur)
-        return pcms, total
+        joined = _join_pcm(pcms)
+        total = sum(len(p) for p in joined) / float(SAMPLE_RATE)
+        return joined, total
 
     try:
         pcms, total_dur = await loop.run_in_executor(None, _synth_all)

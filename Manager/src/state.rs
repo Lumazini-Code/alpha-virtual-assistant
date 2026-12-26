@@ -105,7 +105,7 @@ impl McpStatus {
             McpStatus::NotInstalled => "não instalado",
             McpStatus::Stopped => "Inativo",
             McpStatus::Running => "Ativo",
-            McpStatus::Crashed => "Crash — não subiu no boot",
+            McpStatus::Crashed => "Falhou ao iniciar",
         }
     }
 }
@@ -151,7 +151,7 @@ impl TranscriptStatus {
             TranscriptStatus::Starting => "Iniciando...",
             TranscriptStatus::Running => "Ativo",
             TranscriptStatus::Stopping => "Encerrando...",
-            TranscriptStatus::Crashed => "Crash — reiniciando...",
+            TranscriptStatus::Crashed => "Reiniciando...",
         }
     }
 }

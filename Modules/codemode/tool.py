@@ -19,7 +19,11 @@ MCP tools are listed in the Code Mode catalog in the system prompt; call them th
 `tools` object and await the result, e.g. `return await tools["server__tool"]({...})`.
 The dotted alias `tools.server.tool(...)` also works. If a tool is not listed, use
 `search("what you need")` to find its exact path. Return a value; the returned value is the
-tool result. No imports, filesystem, network, timers, or `process` are available."""
+tool result. No imports, filesystem, network, timers, or `process` are available.
+
+`timeout_ms` is REQUIRED and must be chosen by you to cover the whole script runtime,
+including any long tool calls it makes (there is no default timeout). For example, if the
+script calls a tool with a 10-minute timeout, set `timeout_ms` above that (e.g. 660000)."""
 
 
 def _resolve(name: str, snapshot: ToolSnapshot) -> Optional[str]:
@@ -37,7 +41,7 @@ def make_execute_spec(
     runtime: CodeModeRuntime,
     catalog: Catalog,
     *,
-    timeout_ms: int = 30_000,
+    timeout_ms: Optional[int] = None,
     max_tool_calls: int = 0,
     max_output_chars: int = 200_000,
     on_tool_result: Optional[ToolResultHook] = None,
@@ -50,6 +54,18 @@ def make_execute_spec(
         code = str(args.get("code") or "")
         if not code.strip():
             return ToolResult(content="ERROR: `code` is empty", is_error=True)
+        raw_timeout = args.get("timeout_ms")
+        if raw_timeout is None and timeout_ms is not None:
+            raw_timeout = timeout_ms
+        try:
+            run_timeout_ms = int(raw_timeout)
+        except (TypeError, ValueError):
+            run_timeout_ms = 0
+        if run_timeout_ms <= 0:
+            return ToolResult(
+                content="ERROR: `timeout_ms` é obrigatório e deve ser um inteiro > 0 (escolha o tempo total da execução).",
+                is_error=True,
+            )
 
         async def call_tool(name: str, payload: dict[str, Any]) -> ToolResult:
             resolved = _resolve(name, snapshot)
@@ -79,7 +95,7 @@ def make_execute_spec(
             code,
             call_tool,
             catalog.as_list(),
-            timeout_ms=timeout_ms,
+            timeout_ms=run_timeout_ms,
             max_tool_calls=max_tool_calls,
             max_output_chars=max_output_chars,
             on_call=on_nested_call,
@@ -102,9 +118,13 @@ def make_execute_spec(
                 "code": {
                     "type": "string",
                     "description": "JavaScript to run. Use `return` for the final value.",
-                }
+                },
+                "timeout_ms": {
+                    "type": "integer",
+                    "description": "Required timeout in milliseconds for the whole execution, including nested tool calls. Choose based on the tools you call.",
+                },
             },
-            "required": ["code"],
+            "required": ["code", "timeout_ms"],
         },
         execute=execute,
         parallel_safe=False,

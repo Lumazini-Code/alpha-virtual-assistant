@@ -258,7 +258,10 @@ fn main() -> anyhow::Result<()> {
         let state = shared_state.clone();
         rt.spawn(async move {
             loop {
-                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                // 10s (era 30s): a WebUI consulta /status a cada 5s; com o
+                // health check mais frequente um container iniciado fora do
+                // Manager é reconhecido em segundos, sem reabrir o app.
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
                 process_manager::health_check_docker(&state).await;
                 // MCP manager: embutido no processo (mcp_server.rs) — sem
                 // health check externo (não há processo para "perder").
