@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.AlphaMobile" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:statusBarColor">#1c1c1b</item>
+        <item name="android:navigationBarColor">#1c1c1b</item>
+    </style>
+
+    <!-- Overlay de voz: popup flutuante (fundo transparente, sem barra de
+         título). O cartão deitado fica ancorado embaixo; o resto da tela
+         continua mostrando o que estava atrás. -->
+    <style name="Theme.AlphaVoiceOverlay" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

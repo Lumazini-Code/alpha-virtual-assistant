@@ -14,6 +14,7 @@ tem janela de referência e só a recuperação de overflow atua.
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -64,7 +65,26 @@ def _lookup(model: str, provider: str) -> Optional[dict[str, Any]]:
     if matches:
         matches.sort(key=lambda key: (not key.startswith("openrouter/"), len(key)))
         return catalog[matches[0]]
+    # Variante datada: o provedor publica `...-flash-1214` enquanto o catálogo
+    # só conhece `...-flash` (ou `...-flash-1017`). Sem isso o modelo ativo
+    # ficava sem janela e a compactação proativa nunca disparava.
+    stripped = _strip_date_suffix(base)
+    if stripped and stripped != base:
+        return _lookup(stripped, provider)
     return None
+
+
+def _strip_date_suffix(name: str) -> str:
+    """Remove um sufixo de data/versão numérico do id do modelo.
+
+    `deepseek/deepseek-v4.1-flash-1214` -> `deepseek/deepseek-v4.1-flash`.
+    Só remove quando o que sobra ainda tem um nome (não vira vazio).
+    """
+    match = re.match(r"^(.*)-\d{4,8}$", name)
+    if not match:
+        return name
+    head = match.group(1)
+    return head if head and not head.endswith("-") else name
 
 
 def resolve(model: str, provider: str = "") -> Optional[ModelLimit]:

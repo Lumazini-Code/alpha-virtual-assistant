@@ -107,8 +107,8 @@ class Projector:
         with self.db.transaction() as tx:
             tx.execute(
                 "INSERT INTO session "
-                "(id, parent_id, project_id, person_id, agent, model, title, time_created, time_updated) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "(id, parent_id, project_id, person_id, agent, model, title, origin, time_created, time_updated) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(id) DO UPDATE SET "
                 "  parent_id = COALESCE(excluded.parent_id, session.parent_id), "
                 "  project_id = COALESCE(excluded.project_id, session.project_id), "
@@ -116,6 +116,7 @@ class Projector:
                 "  agent = COALESCE(excluded.agent, session.agent), "
                 "  model = COALESCE(excluded.model, session.model), "
                 "  title = COALESCE(session.title, excluded.title), "
+                "  origin = COALESCE(excluded.origin, session.origin), "
                 "  time_updated = excluded.time_updated",
                 (
                     session_id,
@@ -125,6 +126,7 @@ class Projector:
                     data.get("agent"),
                     data.get("model"),
                     data.get("title"),
+                    data.get("origin") or "desktop",
                     created,
                     created,
                 ),

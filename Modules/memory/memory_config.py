@@ -310,19 +310,31 @@ MT_MEMORY_BLOCK = "memory_block"
 # chamada — por isso os thresholds são BEM mais permissivos que os do /read
 # (READ_MIN_SCORE_STRICT = 0.85).
 TOOLS_DB_PATH               = str(_DB_DIR / "ava_tools.db")
+# Thresholds CALIBRADOS em 170 queries reais (learned do ToolsDB, leave-one-out).
+# O cosine do e5 nesses textos curtos vive numa faixa comprimida: top-1 medido
+# min 0.873 / p10 0.890 / p50 0.905 / max 0.970. Os valores antigos (0.45 e
+# 0.55) ficavam abaixo do mínimo observado — nunca filtravam nada e o fallback
+# de "confiança baixa" era código morto (0/170 queries disparavam).
+# Varredura de min_score (top_k=8, cota 4/servidor):
+#   0.45-0.87 → srv_hit 0.941 (nada muda: threshold inerte)
+#   0.88      → 0.918    0.89 → 0.829    0.90 → 0.588 (despenca)
+# 0.87 é o último ponto sem perda de acerto; 0.89 é onde a precisão começa a
+# cair de verdade e serve de fronteira de "confiança baixa".
 TOOLS_TOP_K                 = 8      # tools "primary" por seleção
-TOOLS_MIN_SCORE             = 0.45   # cosine mínimo p/ uma tool entrar como primary
-TOOLS_LOW_CONFIDENCE_SCORE  = 0.55   # top-1 abaixo disso → confiança baixa → rede mais larga
+TOOLS_MIN_SCORE             = 0.87   # cosine mínimo p/ uma tool entrar como primary
+TOOLS_LOW_CONFIDENCE_SCORE  = 0.89   # top-1 abaixo disso → confiança baixa → rede mais larga
 TOOLS_FALLBACK_TOP_K        = 12     # quantas tools devolver (sem threshold) se confiança baixa
 TOOLS_MAX_RELATED           = 4      # tools extras trazidas só pelo grafo (co-uso/sequência)
 TOOLS_MAX_EXAMPLES          = 10     # exemplos de query fornecidos no cadastro, por tool
 TOOLS_MAX_LEARNED_EXAMPLES  = 20     # queries reais aprendidas via tools_record_usage, por tool
 TOOLS_LEARN_DEDUP_SCORE     = 0.95   # query aprendida ≥ isso de outra já existente → não duplica
 TOOLS_USAGE_MAX_SEQUENCE    = 12     # teto de tools por registro de uso (anti-O(n²))
-TOOLS_MAX_PER_SERVER        = 4      # cota de slots por servidor MCP no top_k — servidor com
-                                     # 24 tools não pode monopolizar o kNN contra um de 1
-                                     # (a seleção final é por SERVIDOR, então 1 hit já
-                                     # libera as 24; sem cota, o de 1 tool nunca entra)
+# Cota de slots por servidor MCP no top_k. A cota de 4 protegia contra um
+# servidor de 24 tools monopolizar o kNN, mas custava cobertura: medido nas
+# mesmas 170 queries, cota 4 → tool_hit 0.571 / 3.04 servidores por turno;
+# cota 8 → tool_hit 0.641 / 2.45 servidores (srv_hit 0.941 → 0.935, dentro do
+# ruído). Menos servidores carregados e mais tools certas na lista.
+TOOLS_MAX_PER_SERVER        = 8      # cota de slots por servidor MCP no top_k
 
 # ── NEW: Tool Tips — dicas de execução gravadas PELO MODELO sobre as tools ─────
 # Não são snippets (descrição curada — sistema removido): são notas de USO REAL
@@ -716,6 +728,18 @@ READ_RERANK_ENABLED       = True
 READ_RERANK_TOP_N         = 8     # nº de candidatos primary a reranquear (Plano 3 / T6: 12→8, ~33% menos custo de cross-encoder)
 READ_RERANK_CROSS_WEIGHT  = 0.65  # peso do cross-encoder no score final
 READ_RERANK_COSINE_WEIGHT = 0.35  # peso do cosine original no score final
+# Piso do cross-encoder para uma entrada "primary" SOBREVIVER ao /read.
+# O cosine do e5 vive numa faixa comprimida (medido em 3542 leituras reais:
+# p10 0.874, p50 0.907, p90 0.915 — 99.3% acima de 0.85), então READ_MIN_SCORE
+# e READ_MIN_SCORE_STRICT não filtram nada. O cross-encoder (ms-marco) separa
+# de verdade: medido em 360 candidatos de 120 queries reais, a distribuição é
+# bimodal com um VALE VAZIO entre 0.05 e 0.20 — 343 (95.3%) ficam abaixo de
+# 0.01 e só 13 (3.6%) passam de 0.30. 0.10 é o meio do vale: corta 96% do
+# ruído sem perder nenhum relevante (o menor relevante observado foi 0.23).
+# Sem este piso, 7 de 10 leituras devolviam memória irrelevante com score
+# 0.87-0.96 (o rerank só rodava com >= 2 candidatos primary, e o caso comum
+# é 1).
+READ_RERANK_MIN_CROSS     = float(os.getenv("READ_RERANK_MIN_CROSS", "0.10"))
 
 # ── Overrides por request (chamadores podem pedir recall mais rico) ───────────
 # ReadRequest.top_k_final / ReadRequest.total_max_chars permitem que o caller
@@ -910,6 +934,7 @@ __all__ = [
     'READ_RERANK_TOP_N',
     'READ_RERANK_CROSS_WEIGHT',
     'READ_RERANK_COSINE_WEIGHT',
+    'READ_RERANK_MIN_CROSS',
     'READ_TOP_K_FINAL_MAX',
     'READ_TOTAL_MAX_CHARS_MAX',
     'READ_ST_MAX_CHARS',

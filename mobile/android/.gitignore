@@ -1,0 +1,11 @@
+build/
+.gradle/
+local.properties
+*.iml
+.idea/
+
+# Binários baixados (não versionar — ver README, seção "Voz no aparelho"):
+# AAR do sherpa-onnx (~38 MB) e os modelos ONNX embutidos no APK.
+app/libs/*.aar
+app/src/main/assets/sherpa-onnx/*.onnx
+app/src/main/assets/silero_vad.onnx

@@ -198,6 +198,10 @@ pub struct AppState {
     pub project_root: PathBuf,
     /// Grafo embutido (worker Python no container) — consumido pelo WebUI.
     pub graph: Arc<crate::graph::GraphService>,
+    /// Autenticação de dispositivo móvel (pareamento, tokens, grants de shell).
+    pub device_auth: Arc<crate::device_auth::DeviceAuth>,
+    /// Rate limit do /pair do listener móvel (5 tentativas/min por IP).
+    pub mobile_pair_limiter: Arc<crate::mobile_api::PairLimiter>,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -393,6 +397,11 @@ pub fn new_shared_state() -> SharedState {
         })),
         docker_start_script: find_docker_start_script(),
         graph: Arc::new(crate::graph::GraphService::new(project_root.clone())),
+        device_auth: Arc::new(
+            crate::device_auth::DeviceAuth::new(&project_root)
+                .expect("abrir Modules/mobile/devices.db"),
+        ),
+        mobile_pair_limiter: Arc::new(crate::mobile_api::PairLimiter::default()),
         project_root,
     })
 }

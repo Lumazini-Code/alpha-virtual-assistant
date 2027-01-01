@@ -97,6 +97,38 @@ class Catalog:
         )
         return [entry for value, entry in ranked if value > 0][:limit]
 
+    def _pick_for_render(self, max_entries: int) -> list[CatalogEntry]:
+        """Escolhe as entradas do prompt em RODÍZIO entre namespaces.
+
+        `self.entries` está em ordem alfabética de namespace, então cortar as
+        primeiras N dava todas as vagas a alpha-mcp + kaggle e deixava o
+        playwright com ZERO (medido: 31 + 49 de 80, 25 do playwright fora).
+        O rodízio dá a cada servidor uma fatia parecida; o resto continua
+        alcançável por `search()` (o catálogo inteiro vai ao worker).
+        """
+        if max_entries <= 0 or len(self.entries) <= max_entries:
+            return list(self.entries)
+        by_namespace: dict[str, list[CatalogEntry]] = {}
+        for entry in self.entries:
+            by_namespace.setdefault(entry.namespace, []).append(entry)
+        order = list(by_namespace)
+        cursor = {namespace: 0 for namespace in order}
+        picked: list[CatalogEntry] = []
+        while len(picked) < max_entries:
+            progressed = False
+            for namespace in order:
+                if len(picked) >= max_entries:
+                    break
+                entries = by_namespace[namespace]
+                if cursor[namespace] >= len(entries):
+                    continue
+                picked.append(entries[cursor[namespace]])
+                cursor[namespace] += 1
+                progressed = True
+            if not progressed:
+                break
+        return sorted(picked, key=lambda entry: (entry.namespace, entry.name))
+
     def render(self, max_entries: int = 80) -> str:
         if not self.entries:
             return (
@@ -104,7 +136,7 @@ class Catalog:
                 "No MCP tools are available to `execute` this turn. "
                 "Use the native tools directly."
             )
-        shown = self.entries[:max_entries]
+        shown = self._pick_for_render(max_entries)
         lines = [
             "## Code Mode",
             "",

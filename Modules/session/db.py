@@ -193,6 +193,14 @@ class SessionDatabase:
                     ON persona_history(time_created);
                 """
             )
+            # Migração: origin ('desktop' | 'mobile') — sessão criada por um
+            # turno vindo do celular. Guardado por PRAGMA table_info (ALTER em
+            # coluna existente daria erro).
+            cols = [r[1] for r in self._conn.execute("PRAGMA table_info(session)")]
+            if "origin" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE session ADD COLUMN origin TEXT NOT NULL DEFAULT 'desktop'"
+                )
 
     # ── transações ────────────────────────────────────────────────────────
     @contextmanager

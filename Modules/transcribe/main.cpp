@@ -825,19 +825,50 @@ private:
 static SpeakerEmbedder g_speaker;
 
 // ---------------------------------------------------------------------
+// Motor de utterance (rota POST /utterance): ASR + embedding de locutor
+// sobre um PCM já capturado no cliente (celular). O modelo de ASR é o mesmo
+// do microfone do host — carregado uma vez e compartilhado por sessões
+// (transcribe_model_load_file + transcribe_session_init); esta sessão é
+// dedicada ao HTTP e serializada por mu_.
+// ---------------------------------------------------------------------
+class UtteranceRunner {
+public:
+    struct FeedResult {
+        std::string text, committed, tentative, err;
+        std::vector<float> emb;
+        long duration_ms = 0, asr_ms = 0, embed_ms = 0;
+    };
+    virtual ~UtteranceRunner() = default;
+    virtual bool ready() const = 0;
+    // pcm: s16le mono 16k. text vazio + ok=true quando o ASR não ouviu nada.
+    virtual bool run(const std::vector<int16_t>& pcm, std::string& text,
+                     std::vector<float>& emb, std::string& err,
+                     long& asr_ms, long& embed_ms) = 0;
+    // Streaming: alimenta a sessão `id` com um pedaço de PCM. `final` fecha a
+    // frase, devolve o texto final + embedding e libera a sessão.
+    virtual bool feed(const std::string& id, const std::vector<int16_t>& pcm,
+                      bool final, FeedResult& out) = 0;
+};
+
+// ---------------------------------------------------------------------
 // Mini servidor HTTP local (rota A do plano — embedding on-demand):
-//   GET  /health          → {"ok":true,"speaker":true|false}
+//   GET  /health          → {"ok":true,"speaker":true|false,"asr":true|false}
 //   POST /speaker/embed   → body: PCM s16le mono (X-Sample-Rate, default 16000)
 //                           resp: {"ok":true,"dim":N,"embedding":[...]}
-// Uma thread dedicada, uma conexão por vez (cadastro é infreqüente).
+//   POST /utterance       → body: PCM s16le mono 16k (X-Sample-Rate)
+//                           resp: {"ok":true,"text":...,"embedding":[...],
+//                                  "duration_ms":...,"asr_ms":...,"embed_ms":...}
+// Uma thread dedicada para o accept; /utterance roda numa thread própria
+// (o ASR leva segundos e não pode bloquear o /health).
 // Escuta SÓ no loopback — é consumido pelo orchestrator (que roda no
 // container ava com network_mode: host no Linux) pra gerar o embedding
 // de uma gravação feita pela TUI (/settings → cadastrar voz).
 // ---------------------------------------------------------------------
 class EmbedServer {
 public:
-    void init(SpeakerEmbedder* speaker) {
+    void init(SpeakerEmbedder* speaker, UtteranceRunner* utterance = nullptr) {
         speaker_ = speaker;
+        utterance_ = utterance;
         const char* port_env = std::getenv("TRANSCRIBE_HTTP_PORT");
         port_ = port_env && *port_env ? std::atoi(port_env) : 9100;
         if (port_ <= 0 || port_ > 65535) port_ = 9100;
@@ -900,6 +931,12 @@ public:
             listen_fd_ = SOCK_INVALID;
         }
         if (worker_.joinable()) worker_.join();
+        // Espera as conexões em voo (threads destacadas) antes de liberar o
+        // socket/ASR — sem isso o shutdown poderia destruir o runner em uso.
+        {
+            std::unique_lock<std::mutex> lk(conn_mu_);
+            conn_cv_.wait_for(lk, std::chrono::seconds(5), [this] { return conn_active_ == 0; });
+        }
         sock_cleanup();
     }
 
@@ -913,8 +950,18 @@ private:
                 if (stop_.load()) return;
                 continue;   // erro transitório (EINTR etc.)
             }
-            handle(fd);
-            close_socket(fd);
+            // Uma thread por conexão: o ASR de /utterance leva segundos e não
+            // pode segurar o /health nem o /speaker/embed.
+            {
+                std::lock_guard<std::mutex> lk(conn_mu_);
+                conn_active_++;
+            }
+            std::thread([this, fd]() {
+                handle(fd);
+                close_socket(fd);
+                std::lock_guard<std::mutex> lk(conn_mu_);
+                if (--conn_active_ == 0) conn_cv_.notify_all();
+            }).detach();
         }
     }
 
@@ -955,9 +1002,10 @@ private:
         }
 
         if (path == "/health" && method == "GET") {
-            char body[64];
-            std::snprintf(body, sizeof(body), "{\"ok\":true,\"speaker\":%s}",
-                          speaker_ ? "true" : "false");
+            char body[96];
+            std::snprintf(body, sizeof(body), "{\"ok\":true,\"speaker\":%s,\"asr\":%s}",
+                          speaker_ ? "true" : "false",
+                          (utterance_ && utterance_->ready()) ? "true" : "false");
             respond(fd, 200, body);
             return;
         }
@@ -1036,6 +1084,184 @@ private:
             return;
         }
 
+        if (path == "/utterance" && method == "POST") {
+            // O body é lido ANTES de qualquer validação: responder 400 com o
+            // body ainda na fila do socket faz o kernel mandar RST e o cliente
+            // perde a resposta (ConnectionResetError).
+            const size_t kBodyCap = (size_t)SAMPLE_RATE * 2 * 60;   // teto: 60s de PCM s16le mono 16k
+            const size_t content_length_orig = content_length;
+            std::string body_bytes = req.substr(header_end + 4);
+            if (body_bytes.size() > content_length_orig) body_bytes.resize(content_length_orig);
+            size_t remaining = content_length_orig - body_bytes.size();
+            while (remaining > 0) {
+                const int n = recv(fd, buf, (int)std::min(sizeof(buf), remaining), 0);
+                if (n <= 0) break;
+                body_bytes.append(buf, (size_t)n);
+                remaining -= (size_t)n;
+            }
+
+            if (!utterance_ || !utterance_->ready()) {
+                respond(fd, 503, "{\"ok\":false,\"error\":\"ASR nao carregado\"}");
+                return;
+            }
+            if (content_length_orig == 0 || content_length_orig > kBodyCap) {
+                respond(fd, 400, "{\"ok\":false,\"error\":\"body vazio ou maior que o teto (60s de PCM s16le mono)\"}");
+                return;
+            }
+            int sample_rate = 16000;
+            {
+                size_t pos = req.find("\r\nX-Sample-Rate:");
+                if (pos != std::string::npos) {
+                    const size_t vstart = req.find(':', pos) + 1;
+                    const size_t vend   = req.find("\r\n", vstart);
+                    sample_rate = std::atoi(req.substr(vstart, vend - vstart).c_str());
+                }
+            }
+            if (sample_rate != SAMPLE_RATE) {
+                char body[128];
+                std::snprintf(body, sizeof(body),
+                              "{\"ok\":false,\"error\":\"sample_rate %d nao suportado (use %d)\"}",
+                              sample_rate, SAMPLE_RATE);
+                respond(fd, 400, body);
+                return;
+            }
+            if (remaining > 0) {
+                respond(fd, 400, "{\"ok\":false,\"error\":\"body truncado\"}");
+                return;
+            }
+            const size_t n_samples = body_bytes.size() / 2;
+            std::vector<int16_t> pcm(n_samples);
+            std::memcpy(pcm.data(), body_bytes.data(), n_samples * 2);
+
+            std::string text, err;
+            std::vector<float> emb;
+            long asr_ms = 0, embed_ms = 0;
+            const bool ok = utterance_->run(pcm, text, emb, err, asr_ms, embed_ms);
+            if (!ok) {
+                std::string body = "{\"ok\":false,\"error\":\"";
+                body += json_escape(err);
+                body += "\"}";
+                respond(fd, 500, body);
+                return;
+            }
+            std::string body;
+            body.reserve(text.size() * 2 + emb.size() * 10 + 160);
+            body += "{\"ok\":true,\"text\":\"";
+            body += json_escape(text);
+            body += "\",\"embedding\":[";
+            char num[32];
+            for (size_t i = 0; i < emb.size(); i++) {
+                std::snprintf(num, sizeof(num), "%.7g", emb[i]);
+                if (i) body += ',';
+                body += num;
+            }
+            body += "],\"duration_ms\":";
+            body += std::to_string((long)(pcm.size() * 1000 / SAMPLE_RATE));
+            body += ",\"asr_ms\":";
+            body += std::to_string(asr_ms);
+            body += ",\"embed_ms\":";
+            body += std::to_string(embed_ms);
+            body += "}";
+            respond(fd, 200, body);
+            return;
+        }
+
+        if (path == "/utterance/stream" && method == "POST") {
+            // Streaming: body = PCM s16le mono 16k de um pedaço da frase.
+            // Headers: X-Stream-Id (obrigatório), X-Final: 1 fecha a frase.
+            // Resposta: {"ok":true,"text":...,"committed":...,"tentative":...}
+            // (no final também "embedding", "duration_ms", "asr_ms", "embed_ms").
+            const size_t kBodyCap = (size_t)SAMPLE_RATE * 2 * 60;
+            const size_t content_length_orig = content_length;
+            std::string body_bytes = req.substr(header_end + 4);
+            if (body_bytes.size() > content_length_orig) body_bytes.resize(content_length_orig);
+            size_t remaining = content_length_orig - body_bytes.size();
+            while (remaining > 0) {
+                const int n = recv(fd, buf, (int)std::min(sizeof(buf), remaining), 0);
+                if (n <= 0) break;
+                body_bytes.append(buf, (size_t)n);
+                remaining -= (size_t)n;
+            }
+            if (!utterance_ || !utterance_->ready()) {
+                respond(fd, 503, "{\"ok\":false,\"error\":\"ASR nao carregado\"}");
+                return;
+            }
+            if (content_length_orig > kBodyCap) {
+                respond(fd, 400, "{\"ok\":false,\"error\":\"body maior que o teto (60s de PCM)\"}");
+                return;
+            }
+            auto header = [&](const char* name) -> std::string {
+                std::string key = std::string("\r\n") + name + ":";
+                size_t pos = req.find(key);
+                if (pos == std::string::npos) return {};
+                const size_t vstart = req.find(':', pos) + 1;
+                const size_t vend = req.find("\r\n", vstart);
+                std::string v = req.substr(vstart, vend - vstart);
+                while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.erase(v.begin());
+                while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.pop_back();
+                return v;
+            };
+            const std::string stream_id = header("X-Stream-Id");
+            const bool final = header("X-Final") == "1";
+            if (stream_id.empty()) {
+                respond(fd, 400, "{\"ok\":false,\"error\":\"X-Stream-Id obrigatorio\"}");
+                return;
+            }
+            int sample_rate = 16000;
+            {
+                const std::string sr = header("X-Sample-Rate");
+                if (!sr.empty()) sample_rate = std::atoi(sr.c_str());
+            }
+            if (sample_rate != SAMPLE_RATE) {
+                char body[128];
+                std::snprintf(body, sizeof(body),
+                              "{\"ok\":false,\"error\":\"sample_rate %d nao suportado (use %d)\"}",
+                              sample_rate, SAMPLE_RATE);
+                respond(fd, 400, body);
+                return;
+            }
+            const size_t n_samples = body_bytes.size() / 2;
+            std::vector<int16_t> pcm(n_samples);
+            std::memcpy(pcm.data(), body_bytes.data(), n_samples * 2);
+
+            UtteranceRunner::FeedResult res;
+            const bool ok = utterance_->feed(stream_id, pcm, final, res);
+            if (!ok) {
+                std::string body = "{\"ok\":false,\"error\":\"";
+                body += json_escape(res.err);
+                body += "\"}";
+                respond(fd, 500, body);
+                return;
+            }
+            std::string body;
+            body.reserve(res.text.size() * 2 + res.emb.size() * 10 + 200);
+            body += "{\"ok\":true,\"text\":\"";
+            body += json_escape(res.text);
+            body += "\",\"committed\":\"";
+            body += json_escape(res.committed);
+            body += "\",\"tentative\":\"";
+            body += json_escape(res.tentative);
+            body += "\"";
+            if (final) {
+                body += ",\"embedding\":[";
+                char num[32];
+                for (size_t i = 0; i < res.emb.size(); i++) {
+                    std::snprintf(num, sizeof(num), "%.7g", res.emb[i]);
+                    if (i) body += ',';
+                    body += num;
+                }
+                body += "],\"duration_ms\":";
+                body += std::to_string(res.duration_ms);
+                body += ",\"embed_ms\":";
+                body += std::to_string(res.embed_ms);
+            }
+            body += ",\"asr_ms\":";
+            body += std::to_string(res.asr_ms);
+            body += "}";
+            respond(fd, 200, body);
+            return;
+        }
+
         respond(fd, 404, "{\"ok\":false,\"error\":\"nao encontrado\"}");
     }
 
@@ -1067,11 +1293,15 @@ private:
     }
 
     SpeakerEmbedder* speaker_ = nullptr;
+    UtteranceRunner* utterance_ = nullptr;
     std::string bind_host_ = "127.9.12.22";
     int port_ = 9100;
     socket_t listen_fd_ = SOCK_INVALID;
     std::atomic<bool> stop_{false};
     std::thread worker_;
+    std::mutex conn_mu_;
+    std::condition_variable conn_cv_;
+    int conn_active_ = 0;
 };
 
 static EmbedServer g_embed_server;
@@ -1235,7 +1465,7 @@ static bool print_snapshot(struct transcribe_session* session, bool final_line,
 // ---------------------------------------------------------------------
 // Utterance
 // ---------------------------------------------------------------------
-static void begin_utterance(struct transcribe_session* session) {
+static transcribe_status begin_utterance(struct transcribe_session* session) {
     struct transcribe_run_params run_params;
     transcribe_run_params_init(&run_params);
     run_params.language = LANGUAGE;
@@ -1244,8 +1474,9 @@ static void begin_utterance(struct transcribe_session* session) {
     transcribe_stream_params_init(&stream_params);
     stream_params.commit_policy = TRANSCRIBE_STREAM_COMMIT_STABLE_PREFIX;
 
-    // static: stream_params.family aponta pra cá até o begin consumir.
-    static struct transcribe_parakeet_stream_ext parakeet_ext;
+    // Local: o begin copia tudo antes de retornar (contrato do header), então
+    // não há estado compartilhado entre a sessão do microfone e a do HTTP.
+    struct transcribe_parakeet_stream_ext parakeet_ext;
     transcribe_parakeet_stream_ext_init(&parakeet_ext);
     parakeet_ext.att_context_right = ATT_CONTEXT_RIGHT;
 
@@ -1255,8 +1486,20 @@ static void begin_utterance(struct transcribe_session* session) {
         stream_params.family = &parakeet_ext.ext;
     }
 
-    check(transcribe_stream_begin(session, &run_params, &stream_params),
-          "transcribe_stream_begin");
+    return transcribe_stream_begin(session, &run_params, &stream_params);
+}
+
+// Texto final da sessão (committed + tentative), sem tocar no terminal.
+static std::string stream_text(struct transcribe_session* session) {
+    struct transcribe_stream_text text;
+    transcribe_stream_text_init(&text);
+    if (transcribe_stream_get_text(session, &text) != TRANSCRIBE_OK) return {};
+    std::string out;
+    if (text.committed_text && text.committed_text_bytes)
+        out.append(text.committed_text, text.committed_text_bytes);
+    if (text.tentative_text && text.tentative_text_bytes)
+        out.append(text.tentative_text, text.tentative_text_bytes);
+    return out;
 }
 
 static void to_f32(const int16_t* pcm16, std::vector<float>& f32) {
@@ -1292,6 +1535,187 @@ static bool finalize_utterance(struct transcribe_session* session,
 }
 
 // ---------------------------------------------------------------------
+// Runner do POST /utterance: sessão de ASR própria (compartilha o modelo
+// com a sessão do microfone) + CAM++ síncrono. Serializado por mu_ — uma
+// utterance por vez, como no pipeline do microfone.
+// ---------------------------------------------------------------------
+class HttpUtteranceRunner : public UtteranceRunner {
+public:
+    void init(struct transcribe_model* model, SpeakerEmbedder* speaker) {
+        model_ = model;
+        speaker_ = speaker;
+        struct transcribe_session_params sp;
+        transcribe_session_params_init(&sp);
+        sp.n_threads = 6;
+        if (transcribe_session_init(model_, &sp, &session_) != TRANSCRIBE_OK) {
+            session_ = nullptr;
+            std::fprintf(stderr, "utterance: transcribe_session_init falhou\n");
+        }
+    }
+
+    bool ready() const override { return session_ != nullptr; }
+
+    // Libera a sessão HTTP (o modelo é do main e é liberado depois).
+    void shutdown() {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (session_) { transcribe_session_free(session_); session_ = nullptr; }
+    }
+
+    bool run(const std::vector<int16_t>& pcm, std::string& text,
+             std::vector<float>& emb, std::string& err,
+             long& asr_ms, long& embed_ms) override {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!session_) { err = "ASR nao carregado"; return false; }
+        if (pcm.empty()) { err = "audio vazio"; return false; }
+
+        const auto t0 = std::chrono::steady_clock::now();
+        transcribe_status st = begin_utterance(session_);
+        if (st != TRANSCRIBE_OK) {
+            err = std::string("transcribe_stream_begin: ") + transcribe_status_string(st);
+            return false;
+        }
+
+        std::vector<float> f32(FRAME_SAMPLES);
+        for (size_t off = 0; off < pcm.size(); off += FRAME_SAMPLES) {
+            const size_t n = std::min((size_t)FRAME_SAMPLES, pcm.size() - off);
+            for (size_t i = 0; i < FRAME_SAMPLES; i++)
+                f32[i] = (i < n) ? pcm[off + i] / 32768.0f : 0.0f;
+            struct transcribe_stream_update update;
+            transcribe_stream_update_init(&update);
+            st = transcribe_stream_feed(session_, f32.data(), FRAME_SAMPLES, &update);
+            if (st != TRANSCRIBE_OK) {
+                err = std::string("transcribe_stream_feed: ") + transcribe_status_string(st);
+                transcribe_stream_reset(session_);
+                return false;
+            }
+        }
+        struct transcribe_stream_update update;
+        transcribe_stream_update_init(&update);
+        st = transcribe_stream_finalize(session_, &update);
+        if (st != TRANSCRIBE_OK) {
+            err = std::string("transcribe_stream_finalize: ") + transcribe_status_string(st);
+            transcribe_stream_reset(session_);
+            return false;
+        }
+        text = stream_text(session_);
+        asr_ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now() - t0).count();
+
+        const auto t1 = std::chrono::steady_clock::now();
+        if (speaker_) {
+            const auto res = speaker_->embed(pcm);
+            if (!res.emb.empty()) emb = res.emb;
+        }
+        embed_ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now() - t1).count();
+        return true;
+    }
+
+    // ── Streaming por sessão (POST /utterance/stream) ────────────────────
+    // Cada id tem a sua sessão de ASR (o modelo é compartilhado). O cliente
+    // manda pedaços de PCM e recebe o texto parcial a cada pedaço; `final`
+    // fecha a frase e devolve o texto final + embedding.
+    bool feed(const std::string& id, const std::vector<int16_t>& pcm,
+              bool final, FeedResult& out) override {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!model_) { out.err = "ASR nao carregado"; return false; }
+        if (id.empty()) { out.err = "id vazio"; return false; }
+
+        auto it = streams_.find(id);
+        if (it == streams_.end()) {
+            if (final) { out.err = "sessao desconhecida"; return false; }
+            struct transcribe_session_params sp;
+            transcribe_session_params_init(&sp);
+            sp.n_threads = 6;
+            struct transcribe_session* s = nullptr;
+            if (transcribe_session_init(model_, &sp, &s) != TRANSCRIBE_OK || !s) {
+                out.err = "transcribe_session_init falhou";
+                return false;
+            }
+            transcribe_status st = begin_utterance(s);
+            if (st != TRANSCRIBE_OK) {
+                transcribe_session_free(s);
+                out.err = std::string("transcribe_stream_begin: ") + transcribe_status_string(st);
+                return false;
+            }
+            it = streams_.emplace(id, Stream{s, {}, 0}).first;
+        }
+
+        Stream& st_ = it->second;
+        const auto t0 = std::chrono::steady_clock::now();
+        std::vector<float> f32(FRAME_SAMPLES);
+        for (size_t off = 0; off < pcm.size(); off += FRAME_SAMPLES) {
+            const size_t n = std::min((size_t)FRAME_SAMPLES, pcm.size() - off);
+            for (size_t i = 0; i < FRAME_SAMPLES; i++)
+                f32[i] = (i < n) ? pcm[off + i] / 32768.0f : 0.0f;
+            struct transcribe_stream_update update;
+            transcribe_stream_update_init(&update);
+            transcribe_status st = transcribe_stream_feed(st_.session, f32.data(), FRAME_SAMPLES, &update);
+            if (st != TRANSCRIBE_OK) {
+                out.err = std::string("transcribe_stream_feed: ") + transcribe_status_string(st);
+                transcribe_stream_reset(st_.session);
+                return false;
+            }
+        }
+        st_.pcm.insert(st_.pcm.end(), pcm.begin(), pcm.end());
+
+        if (!final) {
+            struct transcribe_stream_text text;
+            transcribe_stream_text_init(&text);
+            if (transcribe_stream_get_text(st_.session, &text) == TRANSCRIBE_OK) {
+                if (text.committed_text && text.committed_text_bytes)
+                    out.committed.assign(text.committed_text, text.committed_text_bytes);
+                if (text.tentative_text && text.tentative_text_bytes)
+                    out.tentative.assign(text.tentative_text, text.tentative_text_bytes);
+            }
+            out.text = out.committed + out.tentative;
+            out.asr_ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - t0).count();
+            return true;
+        }
+
+        struct transcribe_stream_update update;
+        transcribe_stream_update_init(&update);
+        transcribe_status st = transcribe_stream_finalize(st_.session, &update);
+        if (st != TRANSCRIBE_OK) {
+            out.err = std::string("transcribe_stream_finalize: ") + transcribe_status_string(st);
+            transcribe_stream_reset(st_.session);
+            return false;
+        }
+        out.text = stream_text(st_.session);
+        out.asr_ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::steady_clock::now() - t0).count();
+        out.duration_ms = (long)(st_.pcm.size() * 1000 / SAMPLE_RATE);
+
+        const auto t1 = std::chrono::steady_clock::now();
+        if (speaker_ && !st_.pcm.empty()) {
+            const auto res = speaker_->embed(st_.pcm);
+            if (!res.emb.empty()) out.emb = res.emb;
+        }
+        out.embed_ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - t1).count();
+
+        transcribe_session_free(st_.session);
+        streams_.erase(it);
+        return true;
+    }
+
+private:
+    struct Stream {
+        struct transcribe_session* session = nullptr;
+        std::vector<int16_t> pcm;
+        long started_ms = 0;
+    };
+    struct transcribe_model* model_ = nullptr;
+    struct transcribe_session* session_ = nullptr;
+    SpeakerEmbedder* speaker_ = nullptr;
+    std::mutex mu_;
+    std::map<std::string, Stream> streams_;
+};
+
+static HttpUtteranceRunner g_utterance;
+
+// ---------------------------------------------------------------------
 int main() {
     init_console();
     std::signal(SIGINT, on_sigint);
@@ -1310,9 +1734,15 @@ int main() {
     session_params.n_threads = 6;
 
     std::printf("Carregando modelo...\n");
+    // Dois passos: o modelo é carregado uma vez e as sessões (microfone e
+    // HTTP /utterance) o compartilham — transcribe_open amarraria o modelo a
+    // uma única sessão.
+    struct transcribe_model* model = nullptr;
+    check(transcribe_model_load_file(MODEL_PATH, &load_params, &model),
+          "transcribe_model_load_file");
     struct transcribe_session* session = nullptr;
-    check(transcribe_open(MODEL_PATH, &load_params, &session_params, &session),
-          "transcribe_open");
+    check(transcribe_session_init(model, &session_params, &session),
+          "transcribe_session_init");
 
     std::printf("Carregando CAM++ (speaker embedding)...\n");
     const bool speaker_ok = g_speaker.init(SPEAKER_MODEL_PATH);
@@ -1323,9 +1753,12 @@ int main() {
     std::printf("Conectando ao orchestrator (/voice/ingest + /execute)...\n");
     g_orchestrator.init();
 
+    // Rota /utterance (celular): sessão de ASR própria sobre o mesmo modelo.
+    g_utterance.init(model, speaker_ok ? &g_speaker : nullptr);
+
     // Rota /speaker/embed (cadastro on-demand p/ /settings da TUI) — sem
     // CAM++ o servidor sobe mesmo assim e responde 503 nas tentativas.
-    g_embed_server.init(&g_speaker);
+    g_embed_server.init(&g_speaker, &g_utterance);
 
     std::printf("Carregando wake word (sherpa-onnx KWS)...\n");
     const bool wake_ok = g_wake.init();
@@ -1341,49 +1774,59 @@ int main() {
     }
 
     // ---- Áudio (miniaudio: captura do microfone padrão, s16le mono 16k) ----
+    // TRANSCRIBE_NO_MIC=1: sobe só o servidor HTTP (teste headless / máquina
+    // sem microfone). O loop principal não roda; o processo fica no accept.
+    const char* no_mic_env = std::getenv("TRANSCRIBE_NO_MIC");
+    const bool no_mic = no_mic_env && *no_mic_env && std::strcmp(no_mic_env, "0") != 0;
+
     static ma_context g_ma_ctx;
     static ma_device  g_ma_dev;
-    ma_result mr = ma_context_init(nullptr, 0, nullptr, &g_ma_ctx);
-    if (mr != MA_SUCCESS) {
-        std::fprintf(stderr, "ma_context_init: %s\n", ma_result_description(mr));
-        return 1;
-    }
+    ma_result mr = MA_SUCCESS;
+    if (!no_mic) {
+        mr = ma_context_init(nullptr, 0, nullptr, &g_ma_ctx);
+        if (mr != MA_SUCCESS) {
+            std::fprintf(stderr, "ma_context_init: %s\n", ma_result_description(mr));
+            return 1;
+        }
 
-    // Enumera p/ mostrar o nome do dispositivo padrão de captura (índice 0).
-    ma_device_info* pCaptures = nullptr;
-    ma_uint32 captureCount = 0;
-    const char* dev_name = "padrão do sistema";
-    if (ma_context_get_devices(&g_ma_ctx, nullptr, nullptr,
-                               &pCaptures, &captureCount) == MA_SUCCESS &&
-        captureCount > 0) {
-        dev_name = pCaptures[0].name;
-    }
+        // Enumera p/ mostrar o nome do dispositivo padrão de captura (índice 0).
+        ma_device_info* pCaptures = nullptr;
+        ma_uint32 captureCount = 0;
+        const char* dev_name = "padrão do sistema";
+        if (ma_context_get_devices(&g_ma_ctx, nullptr, nullptr,
+                                   &pCaptures, &captureCount) == MA_SUCCESS &&
+            captureCount > 0) {
+            dev_name = pCaptures[0].name;
+        }
 
-    ma_device_config cfg = ma_device_config_init(ma_device_type_capture);
-    cfg.capture.format       = ma_format_s16;
-    cfg.capture.channels     = 1;
-    cfg.sampleRate           = SAMPLE_RATE;
-    cfg.periodSizeInFrames   = FRAME_SAMPLES;   // 256 frames = 16ms por callback
-    cfg.periods              = 2;               // poucos períodos = baixa latência
-    cfg.dataCallback         = audio_data_callback;
-    // device.id zerado = microfone padrão do sistema.
+        ma_device_config cfg = ma_device_config_init(ma_device_type_capture);
+        cfg.capture.format       = ma_format_s16;
+        cfg.capture.channels     = 1;
+        cfg.sampleRate           = SAMPLE_RATE;
+        cfg.periodSizeInFrames   = FRAME_SAMPLES;   // 256 frames = 16ms por callback
+        cfg.periods              = 2;               // poucos períodos = baixa latência
+        cfg.dataCallback         = audio_data_callback;
+        // device.id zerado = microfone padrão do sistema.
 
-    mr = ma_device_init(&g_ma_ctx, &cfg, &g_ma_dev);
-    if (mr != MA_SUCCESS) {
-        std::fprintf(stderr, "ma_device_init: %s\n", ma_result_description(mr));
-        ma_context_uninit(&g_ma_ctx);
-        return 1;
-    }
-    mr = ma_device_start(&g_ma_dev);
-    if (mr != MA_SUCCESS) {
-        std::fprintf(stderr, "ma_device_start: %s\n", ma_result_description(mr));
-        ma_device_uninit(&g_ma_dev);
-        ma_context_uninit(&g_ma_ctx);
-        return 1;
-    }
+        mr = ma_device_init(&g_ma_ctx, &cfg, &g_ma_dev);
+        if (mr != MA_SUCCESS) {
+            std::fprintf(stderr, "ma_device_init: %s\n", ma_result_description(mr));
+            ma_context_uninit(&g_ma_ctx);
+            return 1;
+        }
+        mr = ma_device_start(&g_ma_dev);
+        if (mr != MA_SUCCESS) {
+            std::fprintf(stderr, "ma_device_start: %s\n", ma_result_description(mr));
+            ma_device_uninit(&g_ma_dev);
+            ma_context_uninit(&g_ma_ctx);
+            return 1;
+        }
 
-    std::printf("Microfone: %s\n", dev_name);
-    std::printf("Escutando... fale algo (Ctrl+C pra sair)\n\n");
+        std::printf("Microfone: %s\n", dev_name);
+        std::printf("Escutando... fale algo (Ctrl+C pra sair)\n\n");
+    } else {
+        std::printf("TRANSCRIBE_NO_MIC=1: captura do microfone desligada (só HTTP)\n");
+    }
 
     // ---- Loop principal: VAD + transcrição ----
     std::vector<float> f32;
@@ -1407,7 +1850,7 @@ int main() {
 
     // Abre o ASR e reenvia tudo que já foi capturado da frase (inclui a wake word).
     auto open_asr_replay = [&]() {
-        begin_utterance(session);
+        check(begin_utterance(session), "transcribe_stream_begin");
         asr_open = true;
         for (size_t off = 0; off + FRAME_SAMPLES <= utt_pcm.size(); off += FRAME_SAMPLES) {
             to_f32(utt_pcm.data() + off, f32);
@@ -1439,6 +1882,11 @@ int main() {
     };
 
     while (g_running.load()) {
+        if (no_mic) {
+            // Sem captura: só mantém o processo vivo para o servidor HTTP.
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            continue;
+        }
         if (!g_ring.pop(frame.data(), FRAME_SAMPLES)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
@@ -1461,7 +1909,7 @@ int main() {
                 asr_open = false;
                 woke = false;
                 if (wake_ok) g_wake.begin();
-                if (!gate) { begin_utterance(session); asr_open = true; }   // modo antigo: ASR abre já no onset
+                if (!gate) { check(begin_utterance(session), "transcribe_stream_begin"); asr_open = true; }   // modo antigo: ASR abre já no onset
 
                 utterance_ms = (int)preroll.size() * FRAME_MS;
                 for (auto& f : preroll) process_frame(f.data());
@@ -1513,8 +1961,10 @@ int main() {
     }
 
     // ---- Encerramento ----
-    ma_device_uninit(&g_ma_dev);
-    ma_context_uninit(&g_ma_ctx);
+    if (!no_mic) {
+        ma_device_uninit(&g_ma_dev);
+        ma_context_uninit(&g_ma_ctx);
+    }
 
     if (active) {
         if (wake_ok && !woke && g_wake.flush(wake_name)) on_wake();
@@ -1526,6 +1976,7 @@ int main() {
     }
     if (wake_ok) g_wake.shutdown();
     g_embed_server.shutdown();              // para de aceitar antes de drenar o speaker
+    g_utterance.shutdown();                 // libera a sessão HTTP antes do modelo
     if (speaker_ok) g_speaker.shutdown();   // drena a fila antes de sair
     g_orchestrator.shutdown();              // drena ingestões/turnos pendentes
 
@@ -1535,6 +1986,7 @@ int main() {
     }
 
     ten_vad_destroy(&vad);
-    transcribe_session_free(session);   // libera sessão E modelo (veio de transcribe_open)
+    transcribe_session_free(session);   // sessão do microfone (o modelo é compartilhado)
+    transcribe_model_free(model);
     return 0;
 }

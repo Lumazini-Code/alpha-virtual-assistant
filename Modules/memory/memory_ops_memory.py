@@ -55,6 +55,7 @@ from memory_config import (
     READ_RERANK_COSINE_WEIGHT,
     READ_RERANK_CROSS_WEIGHT,
     READ_RERANK_ENABLED,
+    READ_RERANK_MIN_CROSS,
     READ_RERANK_TOP_N,
     READ_TOP_K_FINAL,
     READ_TOP_K_FINAL_MAX,
@@ -1118,22 +1119,45 @@ async def read_memory(req: ReadRequest):
         primary = [r for r in results if r.match_type != "related"]
         related = [r for r in results if r.match_type == "related"]
         candidates = primary[:READ_RERANK_TOP_N]
-        if len(candidates) >= 2:
+        # >= 1, não >= 2: o caso comum do /read é UM primary (o corte por
+        # strict_min_score deixa passar um só), e com >= 2 o cross-encoder
+        # nunca rodava — 0 ocorrências de "/read rerank" no log em produção.
+        # Sem ele, o piso de relevância abaixo nunca era aplicado.
+        if candidates:
             try:
                 cross_scores = await state.rerank_engine.score_many(
                     query, [r.text or "" for r in candidates]
                 )
+                kept: list[MemoryEntry] = []
                 for entry, cross in zip(candidates, cross_scores):
+                    # Piso de relevância: o cosine do e5 não separa (vive em
+                    # 0.87-0.96 para qualquer coisa), o cross-encoder separa
+                    # (relevante 0.70-0.99 vs irrelevante ~0.0000). Abaixo do
+                    # piso a entrada é descartada em vez de reordenada.
+                    if cross < READ_RERANK_MIN_CROSS:
+                        log.debug(
+                            f"/read rerank: descartado #{entry.id} "
+                            f"(cross={cross:.4f} < {READ_RERANK_MIN_CROSS}, "
+                            f"cosine={entry.score:.3f})"
+                        )
+                        continue
                     entry.score = round(
                         READ_RERANK_CROSS_WEIGHT * cross
                         + READ_RERANK_COSINE_WEIGHT * entry.score, 4
                     )
-                primary = candidates + primary[READ_RERANK_TOP_N:]
+                    kept.append(entry)
+                # A cauda além de READ_RERANK_TOP_N tem cosine MENOR que os
+                # candidatos já descartados pelo piso — se algum caiu, a cauda
+                # cai junto (senão o /read devolvia a 9ª/10ª entrada, que é
+                # ainda menos relevante que as 8 rejeitadas).
+                tail = primary[READ_RERANK_TOP_N:] if len(kept) == len(candidates) else []
+                primary = kept + tail
                 primary.sort(key=lambda r: r.score * r.confidence, reverse=True)
                 results = primary + related
                 log.debug(
                     f"/read rerank: {len(candidates)} candidatos reordenados "
-                    f"pelo cross-encoder (related preservados: {len(related)})"
+                    f"pelo cross-encoder ({len(kept)} acima do piso "
+                    f"{READ_RERANK_MIN_CROSS}; related preservados: {len(related)})"
                 )
             except Exception as e:
                 # Rerank é melhoria de precisão, não requisito — qualquer falha

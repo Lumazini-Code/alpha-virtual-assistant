@@ -36,6 +36,7 @@ class SessionStore:
         agent: Optional[str] = None,
         model: Optional[str] = None,
         title: Optional[str] = None,
+        origin: Optional[str] = None,
     ) -> str:
         sid = session_id or new_session_id()
         self.projector.apply(
@@ -47,6 +48,7 @@ class SessionStore:
                 agent=agent,
                 model=model,
                 title=title,
+                origin=origin,
             )
         )
         return sid

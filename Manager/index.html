@@ -2,9 +2,16 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1c1c1b">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Alpha">
 <title>Alpha AI</title>
 <link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/assets/icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
@@ -49,6 +56,8 @@ header{display:flex;align-items:center;gap:8px;padding:10px 16px;min-height:52px
 #chat{flex:1;overflow:auto}
 .col{max-width:min(var(--chat-max),100%);margin:0 auto;padding:8px 20px 24px;transition:max-width .22s cubic-bezier(.2,.8,.2,1)}
 .m{display:flex;gap:12px;margin:22px 0}.m.u{justify-content:flex-end;margin:18px 0}
+#ms-more{display:block;margin:8px auto 4px;padding:8px 14px;border:1px solid var(--ln);border-radius:999px;background:var(--sf);color:var(--mu);font-size:12.5px}
+#ms-more:hover{color:var(--ink);border-color:var(--ac)}
 /* Compactação de contexto: cartão centralizado, nem usuário nem agente. */
 .m.sys{justify-content:center;margin:26px 0}
 .syscard{width:100%;max-width:min(780px,100%);border:1px dashed var(--ln);border-radius:14px;padding:12px 16px;background:var(--sf)}
@@ -99,6 +108,14 @@ kbd{font:12px 'JetBrains Mono',monospace;border:1px solid var(--ln);border-botto
 .box:focus-within{border-color:var(--ac)}
 textarea{width:100%;border:0;outline:0;background:none;resize:none;max-height:220px;padding:4px 4px 6px;line-height:1.5}
 .bar{display:flex;align-items:center;gap:6px}
+.attwrap{position:relative;display:inline-flex}
+#attmenu{position:absolute;bottom:calc(100% + 6px);left:0;z-index:30;display:flex;flex-direction:column;gap:2px;min-width:170px;padding:6px;border:1px solid var(--ln);border-radius:12px;background:var(--sf);box-shadow:var(--sh)}
+#attmenu[hidden]{display:none}
+#attmenu button{display:flex;align-items:center;gap:8px;padding:9px 10px;border-radius:8px;font-size:13.5px;text-align:left;white-space:nowrap}
+#attmenu button:hover{background:var(--ln)}
+#cwd-list{max-height:52vh;overflow:auto;display:flex;flex-direction:column;gap:4px;margin:8px 0}
+.cwdrow{display:flex;align-items:center;gap:8px;padding:10px 12px;border:1px solid var(--ln);border-radius:10px;background:var(--bg);text-align:left;font-size:13.5px;width:100%}
+.cwdrow:hover{border-color:var(--ac)}
 .cwdlbl{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mu);font-size:12px;cursor:pointer;padding:3px 7px;border-radius:8px}
 .cwdlbl:hover{background:var(--ln);color:var(--ink)}
 .go{width:34px;height:34px;border-radius:50%;background:var(--ink);color:var(--bg);display:grid;place-items:center}.go:disabled{opacity:.3;cursor:default}.go.stop{background:var(--rd);color:#fff}
@@ -593,6 +610,68 @@ body.graph #graph-view,body.preview #preview-view,body.books #book-view{animatio
 #drawer{transition:right .24s cubic-bezier(.2,.8,.2,1)}
 #panel{transition:right .26s cubic-bezier(.2,.8,.2,1),opacity .2s ease}
 
+/* ══ PWA / celular ══
+   O layout mobile vale por body.mobile (detectado por pointer:coarse) E por
+   largura <=820px. Depender só da largura falha no WebView do APK quando o
+   <meta viewport> não é aplicado (largura de layout ~980px): a página saía no
+   layout de desktop numa tela de celular. */
+.monly{display:none}
+body.mobile .monly{display:block}
+body.mobile .donly{display:none}
+body.mobile,body.mobile.nosb{--chat-max:100%}
+body.mobile{height:100dvh}
+html.mobile,html.mobile body{overflow:hidden;height:100dvh;overscroll-behavior:none}
+body.mobile aside{position:fixed;inset:0 auto 0 0;z-index:40;width:min(84vw,300px);height:100dvh;max-height:100dvh;overflow:hidden;margin-left:0;transform:translateX(-100%);transition:transform .22s cubic-bezier(.2,.8,.2,1);box-shadow:var(--sh);padding-top:calc(14px + env(safe-area-inset-top));padding-bottom:calc(14px + env(safe-area-inset-bottom))}
+body.mobile #chats{min-height:0}
+body.mobile:not(.nosb) aside{transform:none}
+body.mobile.nosb aside{transform:translateX(-100%)}
+body.mobile header{padding:8px 10px;padding-top:calc(8px + env(safe-area-inset-top));min-height:48px;gap:6px}
+body.mobile .col{padding:8px 12px 16px}
+body.mobile #cm{padding:0 10px calc(10px + env(safe-area-inset-bottom))}
+body.mobile .box{border-radius:18px;padding:8px 10px 6px}
+body.mobile #in{font-size:16px}
+body.mobile .ib,body.mobile .go,body.mobile .nb,body.mobile .btn{min-height:40px;min-width:40px}
+body.mobile .nb{padding:10px 12px}
+body.mobile .go{width:40px;height:40px}
+body.mobile #sbar{padding:0 10px 6px;flex-wrap:wrap;gap:6px}
+/* O drawer fechado sai por transform (não por right:-100%): um elemento
+   posicionado fora da tela ainda conta no scrollWidth do documento e cria
+   scroll horizontal no celular. */
+body.mobile #drawer{width:100%;right:0;transform:translateX(100%);z-index:45}
+body.mobile #drawer.open{right:0;transform:none}
+body.mobile dialog{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0;margin:0}
+/* O desbloqueio é um popup (não tela cheia): só o cartão no centro. */
+body.mobile dialog#unlock{width:min(92vw,420px);max-width:92vw;height:auto;max-height:80dvh;border-radius:18px;margin:auto;padding:0}
+body.mobile dialog#unlock .db{padding:6px 18px 18px}
+body.mobile .db{padding-bottom:calc(16px + env(safe-area-inset-bottom))}
+body.mobile #hero h1{font-size:28px}
+body.mobile .modelbar{font-size:12px}
+body.mobile .md table{display:block;overflow-x:auto}
+body.mobile .md pre{overflow-x:auto}
+@media (max-width:820px){
+  html,body{height:100dvh}
+  aside{position:fixed;inset:0 auto 0 0;z-index:40;width:min(84vw,300px);margin-left:0;transform:translateX(-100%);transition:transform .22s cubic-bezier(.2,.8,.2,1);box-shadow:var(--sh);padding-top:calc(14px + env(safe-area-inset-top));padding-bottom:calc(14px + env(safe-area-inset-bottom))}
+  body:not(.nosb) aside{transform:none}
+  body.nosb aside{transform:translateX(-100%)}
+  body,body.nosb{--chat-max:100%}
+  header{padding:8px 10px;padding-top:calc(8px + env(safe-area-inset-top));min-height:48px;gap:6px}
+  .col{padding:8px 12px 16px}
+  #cm{padding:0 10px calc(10px + env(safe-area-inset-bottom))}
+  .box{border-radius:18px;padding:8px 10px 6px}
+  #in{font-size:16px}
+  .ib,.go,.nb,.btn{min-height:40px;min-width:40px}
+  .nb{padding:10px 12px}
+  .go{width:40px;height:40px}
+  #sbar{padding:0 10px 6px;flex-wrap:wrap;gap:6px}
+  #drawer{width:100%;right:0;transform:translateX(100%);z-index:45}
+  #drawer.open{right:0;transform:none}
+  dialog{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0;margin:0}
+  .db{padding-bottom:calc(16px + env(safe-area-inset-bottom))}
+  #hero h1{font-size:28px}
+  .modelbar{font-size:12px}
+  .md table{display:block;overflow-x:auto}
+  .md pre{overflow-x:auto}
+}
 </style>
 </head>
 <body>
@@ -774,8 +853,13 @@ body.graph #graph-view,body.preview #preview-view,body.books #book-view{animatio
     <div id="att"></div>
     <textarea id="in" rows="1" placeholder="Digite sua mensagem, ou arraste um arquivo aqui" aria-label="Mensagem"></textarea>
     <div class="bar">
-      <button class="ib" id="clip" title="Anexar arquivos (vários)" aria-label="Anexar arquivos">📎</button>
-      <button class="ib" id="folderclip" title="Anexar todas as fotos/arquivos de uma pasta" aria-label="Anexar fotos de uma pasta">📂</button>
+      <span class="attwrap">
+        <button class="ib" id="clip" title="Anexar arquivos" aria-label="Anexar arquivos" aria-haspopup="true" aria-expanded="false">📎</button>
+        <div id="attmenu" hidden>
+          <button data-att="files">📄 Arquivos</button>
+          <button data-att="folder">📂 Pasta inteira</button>
+        </div>
+      </span>
       <button class="ib" id="cwd" title="Escolher pasta de trabalho" aria-label="Escolher pasta de trabalho">📁</button>
       <span class="cwdlbl" id="cwdlabel" role="button" tabindex="0" title="Pasta de trabalho">pasta base (~)</span>
       <span class="sp"></span>
@@ -791,6 +875,23 @@ body.graph #graph-view,body.preview #preview-view,body.books #book-view{animatio
 <dialog id="ds">
   <div class="dh">Configurações <button class="ib" id="cs" aria-label="Fechar">✕</button></div>
   <div class="db">
+    <div class="monly">
+      <h3>Conexão</h3>
+      <div class="note">Endereço do Alpha (ex.: <code>https://ava.suatailnet.ts.net</code> ou <code>http://192.168.0.10:9001</code>). Vazio = mesma origem desta página.</div>
+      <label for="c-addr">Endereço da Alpha</label>
+      <input type="url" id="c-addr" spellcheck="false" placeholder="https://…" autocomplete="off">
+      <button class="btn" id="c-addr-test">Testar conexão</button>
+      <button class="btn" id="c-addr-save">Salvar endereço</button>
+      <div class="note" id="c-addr-note"></div>
+      <h3>Voz no aparelho</h3>
+      <div class="note">Escuta a wake word no celular (AudioRecord + VAD + sherpa-onnx). O áudio só sai do telefone depois da ativação. Wake words: <b>Alpha</b>, <b>hey Alpha</b>, <b>ô Alpha</b>.</div>
+      <div class="row"><div>Escutar wake word</div><input type="checkbox" id="c-voice-listen"></div>
+      <div class="note" id="c-voice-note"></div>
+      <div class="row"><div>Assistente padrão<small>Gesto do sistema (segurar home/botão power)</small></div><span id="c-assist-state" class="note"></span></div>
+      <button class="btn" id="c-assist-btn">Tornar assistente padrão</button>
+      <div class="note" id="c-assist-note"></div>
+    </div>
+    <div class="donly">
     <h3>Provedor de IA</h3>
     <div id="provider-info" class="item"><div class="empty">Carregando…</div></div>
     <button class="btn" id="sp-open">Listar / trocar provedor</button>
@@ -804,6 +905,15 @@ body.graph #graph-view,body.preview #preview-view,body.books #book-view{animatio
     <div class="row"><div>Voz (microfone)</div><input type="checkbox" id="c-voice"></div>
     <div class="row"><div>Fala (TTS)</div><input type="checkbox" id="c-tts"></div>
     <div class="note" id="sn"></div>
+    <h3>Dispositivos móveis</h3>
+    <div class="note">Pareie o celular com um código de 6 dígitos (vale 2 minutos, uso único). O token do aparelho só conversa; shell e tools MCP exigem desbloqueio por biometria ou senha.</div>
+    <button class="btn" id="dev-pair">Gerar código de pareamento</button>
+    <div class="note" id="dev-code"></div>
+    <div id="devices" class="list"><div class="empty">Abra as configurações para carregar.</div></div>
+    <label for="dev-pw">Senha de desbloqueio de shell (definida aqui, nunca vai para o celular)</label>
+    <input type="password" id="dev-pw" placeholder="Mínimo 6 caracteres" autocomplete="new-password">
+    <button class="btn" id="dev-pw-save">Salvar senha de shell</button>
+    <div class="note" id="dev-note"></div>
     <h3>Planos</h3>
     <div id="plans" class="list"><div class="empty">Abra as configurações para carregar.</div></div>
     <h3>Servidores MCP</h3>
@@ -840,6 +950,7 @@ body.graph #graph-view,body.preview #preview-view,body.books #book-view{animatio
       </div>
     </details>
     <div class="note" id="vdl-note"></div>
+    </div>
     <h3>Aparência</h3>
     <select id="c-th" aria-label="Tema"><option value="auto">Seguir o sistema</option><option value="light">Claro</option><option value="dark">Escuro</option></select>
   </div>
@@ -884,8 +995,33 @@ body.graph #graph-view,body.preview #preview-view,body.books #book-view{animatio
       <input id="mdl-custom" type="text" placeholder="Outro modelo (ID)" spellcheck="false" aria-label="Outro modelo">
       <button class="btn" id="mdl-use">Usar</button>
     </div>
-    <button class="sp-custom" id="mdl-provider">＋ Cadastrar / trocar provedor</button>
+    <button class="sp-custom donly" id="mdl-provider">＋ Cadastrar / trocar provedor</button>
     <div class="note" id="mdl-note"></div>
+  </div>
+</dialog>
+
+<dialog id="cwddlg">
+  <div class="dh">Pasta do computador <button class="ib" id="cwd-close" aria-label="Fechar">✕</button></div>
+  <div class="db">
+    <div class="note" id="cwd-note"></div>
+    <div class="note" id="cwd-path"></div>
+    <div id="cwd-list" class="list"></div>
+    <button class="btn" id="cwd-use">Usar esta pasta</button>
+  </div>
+</dialog>
+
+<dialog id="unlock">
+  <div class="dh">Desbloquear execução <button class="ib" id="unlock-x" aria-label="Fechar">✕</button></div>
+  <div class="db">
+    <div class="note" id="unlock-msg">A Alpha quer executar uma tool no computador. Confirme sua identidade para liberar.</div>
+    <div class="note" id="unlock-tool"></div>
+    <button class="btn" id="unlock-bio" hidden>Usar biometria</button>
+    <div id="unlock-pwbox" hidden>
+      <label for="unlock-pw">Senha de desbloqueio (definida no computador)</label>
+      <input type="password" id="unlock-pw" autocomplete="off" placeholder="Senha do host">
+      <button class="btn" id="unlock-go">Desbloquear com senha</button>
+    </div>
+    <div class="note" id="unlock-note"></div>
   </div>
 </dialog>
 
@@ -915,7 +1051,11 @@ const MAX_STREAMING=4;
 // Histórico na tela: o endpoint devolve as últimas N mensagens; pedir um N
 // alto o suficiente mostra o chat inteiro (o corte a 6 turnos do modo
 // conversacional afeta só o contexto enviado ao modelo, nunca a exibição).
-const HISTORY_LIMIT=100000;
+/* Histórico baixado no hydrate. 100000 baixava o ledger inteiro (4,9 MB,
+   1522 mensagens, ~5,5 s no celular) — e o send faz await hydrate() antes de
+   enviar, então cada mensagem esperava esse download. A janela de render é
+   de 60 bolhas; 400 mensagens cobre com folga o que o usuário rola. */
+const HISTORY_LIMIT=400;
 const chat=()=>S.chats.find(c=>c.id===S.active)||null;
 const newSid=()=>'ses_'+Date.now().toString(36)+Math.random().toString(36).slice(2,10);
 function newChat(project){
@@ -927,6 +1067,7 @@ function newChat(project){
   const c={id:'c'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),
     sid:newSid(),title:'',project:'general',cwd:null,model:null,
     mode:'conversational',previews:[],preview:null,
+    updated:Date.now()/1000,
     ms:[],busy:false,ctl:null,usage:null,jobs:[],unread:false,hydrated:true,streaming:false,err:false,
     draft:true,
     _prevSid:(prev&&prev.sid&&!prev.draft)?prev.sid:null,
@@ -986,7 +1127,7 @@ function saveChats(){
   try{
     localStorage.setItem(CHAT_KEY,JSON.stringify({
       active:S.active,
-      chats:S.chats.filter(c=>c.sid && !(c.draft&&!(c.ms||[]).length)).map(c=>({id:c.id,sid:c.sid,title:c.title,project:c.project,model:c.model||null,mode:c.mode||'conversational',
+      chats:S.chats.filter(c=>c.sid && !(c.draft&&!(c.ms||[]).length)).map(c=>({id:c.id,sid:c.sid,title:c.title,project:c.project,model:c.model||null,mode:c.mode||'conversational',updated:c.updated||0,
         previews:Array.isArray(c.previews)?c.previews.map(p=>({id:p.id,title:p.title||'',description:p.description||'',artifact_kind:p.artifact_kind||'',path:p.path,cwd:p.cwd||null,url:p.url||'',created_ms:p.created_ms||0,mtime_ms:p.mtime_ms||null,size:p.size||null,missing:!!p.missing})):[],preview:c.preview||null})),
     }));
   }catch{}
@@ -996,6 +1137,7 @@ function restoreChats(){
   if(!saved||!Array.isArray(saved.chats)||!saved.chats.length)return false;
   S.chats=saved.chats.map(c=>({id:c.id,sid:c.sid,title:c.title||'',project:'general',model:c.model||null,
     mode:c.mode||'conversational',previews:Array.isArray(c.previews)?c.previews:[],preview:c.preview||null,
+    updated:Number(c.updated)||0,
     cwd:null,ms:[],busy:false,ctl:null,usage:null,jobs:[],unread:false,hydrated:false,streaming:false,err:false,draft:false}));
   S.active=saved.active&&S.chats.some(c=>c.id===saved.active)?saved.active:S.chats[0].id;
   return true;
@@ -1013,7 +1155,10 @@ async function hydrate(c){
   const beforeLen=(c.ms||[]).length;
   c._hydrating=(async()=>{
     try{
-      const d=await jf('orch','/session/'+encodeURIComponent(c.sid)+'/messages?limit='+HISTORY_LIMIT);
+      // max_tool_chars: o corpo das mensagens de tool domina o payload (695 KB
+      // de 1 MB num chat de 400 mensagens; uma única tool tinha 226 KB). A UI
+      // só mostra o resumo, então o servidor corta o corpo antes de enviar.
+      const d=await jf('orch','/session/'+encodeURIComponent(c.sid)+'/messages?limit='+HISTORY_LIMIT+'&max_tool_chars=4000');
       // Resultados de tool por tool_call_id: a bolha do assistant só tem a
       // chamada; o conteúdo (e a timeline do Code Mode) vem da mensagem
       // role=tool seguinte.
@@ -1037,9 +1182,17 @@ async function hydrate(c){
       c.ms=serverMs;
       const s=d.session||{};
       if(s.title&&!c.title)c.title=s.title;
+      if(Number(s.time_updated))c.updated=Number(s.time_updated);
     }catch(e){c.err=true;c.hydrated=false}
     finally{c._hydrating=null}
-    if(c.id===S.active){draw(true);ui()}
+    // Hidratação: se o chat já estava na tela e só cresceu no fim, o draw
+    // incremental evita repintar a janela inteira (~220 ms no celular).
+    if(c.id===S.active){
+      const box=$('#ms');
+      const grew=box&&box.children.length&&c.ms.length>beforeLen;
+      if(grew)draw();else draw(true);
+      ui();
+    }
     renderChats();
   })();
   return c._hydrating;
@@ -1101,6 +1254,9 @@ function openChat(id){
     S.chats=S.chats.filter(x=>x!==cur);
   }
   S.active=id;c.unread=false;saveChats();
+  winCount=WIN_STEP;   // janela de renderização recomeça no chat aberto
+  // No celular a sidebar é gaveta: abrir um chat fecha a gaveta.
+  if(document.body.classList.contains('mobile'))document.body.classList.add('nosb');
   draw(true);ui();renderChats();
   if(S.view==='preview'){renderPreview(true);startPreviewPolling();}
   void hydrate(c);void loadCwd(c);void loadJobs(c);void loadUsage(c);
@@ -1121,14 +1277,25 @@ if(sameOrigin&&cfg.api==='http://127.9.12.22:9001')cfg.api=location.origin;
 if(sameOrigin&&cfg.orch==='http://127.9.12.22:9000')cfg.orch=location.origin+'/orch';
 const keep=()=>{try{localStorage.setItem('ava-web',JSON.stringify(cfg))}catch{}};
 const H=(h={})=>cfg.token?{...h,Authorization:'Bearer '+cfg.token}:h;
+/* ══ Celular / PWA ══
+   Detecta aparelho de toque (ou tela estreita) e marca body.mobile: o CSS
+   esconde as seções de desktop das Configurações e mostra a seção Conexão.
+   O desktop não muda (body sem a classe). */
+const isMobile=(()=>{try{return matchMedia('(pointer:coarse)').matches||innerWidth<=820}catch{return innerWidth<=820}})();
+if(isMobile){document.body.classList.add('mobile');document.documentElement.classList.add('mobile')}
+/* Endereço configurável do Alpha: quando cfg.api aponta para outro host
+   (ex.: Tailscale), /memory e /mcpapi derivam da mesma origem. */
+const apiOrigin=()=>{try{return new URL(cfg.api).origin}catch{return location.origin}};
+const normAddr=v=>{let s=(v||'').trim();if(!s)return '';if(!/^https?:\/\//i.test(s))s='http://'+s;return s.replace(/\/+$/,'')};
+if('serviceWorker' in navigator&&sameOrigin){addEventListener('load',()=>{navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(()=>{})})}
 /* Bases same-origin servidas pelo Manager. Em file:// não há proxy, então
    mem/mcp caem nas portas antigas (podem falhar por CORS — o app nativo
    sempre é servido por HTTP em :9001). */
 const BASE={
   orch:()=>cfg.orch,
   api:()=>cfg.api,
-  mem:()=>sameOrigin?location.origin+'/memory':'http://127.9.12.22:3000',
-  mcp:()=>sameOrigin?location.origin+'/mcpapi':'http://127.9.12.22:9001'
+  mem:()=>sameOrigin?apiOrigin()+'/memory':'http://127.9.12.22:3000',
+  mcp:()=>sameOrigin?apiOrigin()+'/mcpapi':'http://127.9.12.22:9001'
 };
 async function jf(base,path,method='GET',body){
   const root=BASE[base]?BASE[base]():base;
@@ -1233,6 +1400,7 @@ function frame(m,{event:e,raw},ch){
     else{b.streaming=false;b.err=(o&&o.error)||raw||'falha na compactação'}
     patchCompaction(ch,b);
   }
+  else if(e==='shell_unlock_required'&&o){void openShellUnlock(o)}
   else if(e==='done'){if(m.timeline)m.timeline=m.timeline.filter(x=>!x.prep);m.streaming=false;if(o?.final_response)m.text=o.final_response;if(o?.usage)m.usage=o.usage;if(o?.total_latency_ms!=null)m.latency=o.total_latency_ms}
   /* audio_start / audio / audio_end / result: ignorados nesta versão */
 }
@@ -1590,7 +1758,13 @@ let raf=0;
 let chatStick=true;
 const CHAT_STICK_PX=80;
 function chatAtBottom(el){return el.scrollHeight-el.scrollTop-el.clientHeight<=CHAT_STICK_PX}
-function draw(all){
+/* Renderização em JANELA: um chat longo (centenas de mensagens, dezenas de
+   milhares de nós DOM) levava ~4 s por draw(true) no celular — e draw(true)
+   roda a cada envio e a cada hidratação. Só as últimas WIN_STEP mensagens
+   viram DOM; o resto fica no array e entra com o botão "carregar anteriores". */
+const WIN_STEP=60;
+let winCount=WIN_STEP;
+function draw(all,keep){
   const c=chat();const ms=c?c.ms:[];
   $('#hero').style.display=ms.length?'none':'';
   const box=$('#ms');
@@ -1598,14 +1772,61 @@ function draw(all){
   // último item muda a altura e o scroll anchoring dispara um evento de
   // scroll ANTES do rAF, que desligaria chatStick e deixaria as tools
   // seguintes (ex.: um shell longo) fora da viewport. Rola já, em sincronia.
-  const stick=all||chatStick;
-  if(all||box.children.length!==ms.length){box.innerHTML=ms.map(html).join('')}
-  else if(ms.length){const l=box.lastElementChild;l.outerHTML=html(ms.at(-1))}
-  if(all)chatStick=true;
+  const stick=keep?false:(all||chatStick);
+  const start=Math.max(0,ms.length-winCount);
+  const shown=ms.slice(start);
+  const want=shown.length+(start>0?1:0);
+  if(all||box.children.length!==want){
+    box.innerHTML=(start>0?'<button class="more" id="ms-more">Carregar '+Math.min(WIN_STEP,start)+' mensagens anteriores</button>':'')+shown.map(html).join('');
+  }else if(shown.length){const l=box.lastElementChild;l.outerHTML=html(shown.at(-1))}
+  if(all&&!keep)chatStick=true;
   const el=$('#chat');
   if(el&&stick){el.scrollTop=el.scrollHeight;chatStick=true}
   if(!raf)raf=requestAnimationFrame(()=>{raf=0;const e=$('#chat');if(!e)return;if(stick||chatStick)e.scrollTop=e.scrollHeight});
 }
+/* Append incremental: acrescenta UMA bolha no fim sem repintar a janela
+   inteira. O envio de uma mensagem chamava draw(true) (~220 ms no celular,
+   com o teclado fechando no meio) só para mostrar a bolha nova. */
+function appendMsg(m){
+  const box=$('#ms');if(!box)return;
+  const el=document.createElement('div');
+  el.innerHTML=html(m);
+  const node=el.firstElementChild;
+  if(node)box.appendChild(node);
+  // A janela NÃO cresce: mantém no máximo winCount bolhas no DOM. Se passou,
+  // remove as mais antigas (o array c.ms continua completo). O botão
+  // #ms-more é o primeiro filho e NÃO conta como bolha — por isso o alvo é o
+  // primeiro filho que não é o botão (parar no botão deixava a janela crescer
+  // e o draw() reconstruía tudo a cada delta).
+  const bubbles=()=>box.children.length-(box.querySelector('#ms-more')?1:0);
+  while(bubbles()>winCount){
+    const first=[...box.children].find(el=>el.id!=='ms-more');
+    if(!first)break;
+    first.remove();
+  }
+  // O botão "carregar anteriores" precisa existir quando há mensagens fora da
+  // janela — sem ele box.children.length fica 1 a menos que o esperado e o
+  // draw() reconstrói a janela inteira a cada delta (~220 ms no celular).
+  const c=chat();
+  const hidden=(c?c.ms.length:0)-winCount;
+  if(hidden>0&&!box.querySelector('#ms-more')){
+    const b=document.createElement('button');
+    b.className='more';b.id='ms-more';
+    b.textContent='Carregar '+Math.min(WIN_STEP,hidden)+' mensagens anteriores';
+    box.insertBefore(b,box.firstElementChild);
+  }
+  const ch=$('#chat');
+  if(ch&&chatStick)ch.scrollTop=ch.scrollHeight;
+}
+/* Carregar mensagens anteriores: cresce a janela e preserva a posição do
+   scroll (o conteúdo novo entra ACIMA, então o topo atual não pode pular). */
+$('#ms').addEventListener('click',e=>{
+  if(!e.target.closest('#ms-more'))return;
+  const el=$('#chat');const prevH=el.scrollHeight;const prevTop=el.scrollTop;
+  winCount+=WIN_STEP;
+  draw(true,true);
+  el.scrollTop=prevTop+(el.scrollHeight-prevH);
+});
 /* Animações de entrada usam Web Animations API em nós recém-renderizados:
    draw() troca o outerHTML da última bolha a cada delta, então uma classe CSS
    no HTML reiniciaria a animação a cada token. Aqui ela só dispara no evento
@@ -1681,8 +1902,87 @@ function pickCwd(){
     window.ipc.postMessage(JSON.stringify({type:'pickFolder'}));
     return;
   }
+  // Celular: navega as pastas DO COMPUTADOR (host) pelo listener móvel.
+  if(document.body.classList.contains('mobile')){void openHostCwd();return}
   toast('A escolha de pasta está disponível na janela nativa do Alpha AI.');
 }
+
+/* ---------- Pasta do host pelo celular ----------
+   Ler o filesystem do host e gravar o cwd exigem um grant de cwd (mesma prova
+   do shell: biometria ou senha do host). O grant vai no header X-Ava-Cwd-Grant
+   das chamadas /host/dirs e /host/cwd. */
+let CWD_GRANT='';
+async function ensureCwdGrant(){
+  if(CWD_GRANT)return CWD_GRANT;
+  const note=$('#cwd-note');
+  const setNote=t=>{if(note)note.textContent=t};
+  setNote('Desbloqueie para escolher a pasta do computador.');
+  // Biometria primeiro (se houver), senha como alternativa.
+  if(avaNative.available){
+    try{
+      const b=await nativeCall('biometric');
+      if(b&&b.available){
+        const challenge='cwd-'+Date.now();
+        const r=await nativeCall('unlockShell',{challenge_id:challenge,session_id:'cwd'});
+        if(r&&r.signature){
+          const g=await jf('api','/device/cwd-grant','POST',{signature:r.signature,challenge_id:challenge,session_id:'cwd'});
+          if(g&&g.grant){CWD_GRANT=g.grant;setNote('');return CWD_GRANT}
+        }
+      }
+    }catch{}
+  }
+  const pw=prompt('Senha de desbloqueio (definida no computador)');
+  if(!pw){setNote('Cancelado.');return ''}
+  try{
+    const g=await jf('api','/device/cwd-grant','POST',{password:pw});
+    if(g&&g.grant){CWD_GRANT=g.grant;setNote('');return CWD_GRANT}
+  }catch(e){setNote('Falha: '+e.message)}
+  return '';
+}
+async function hostDirs(path){
+  const grant=await ensureCwdGrant();
+  if(!grant)throw new Error('sem grant');
+  const q=path?('?path='+encodeURIComponent(path)):'';
+  const r=await fetch(cfg.api+'/host/dirs'+q,{headers:H({'X-Ava-Cwd-Grant':grant})});
+  if(!r.ok){let m='HTTP '+r.status;try{const j=await r.json();m=j.error||m}catch{}throw new Error(m)}
+  return r.json();
+}
+async function openHostCwd(){
+  const dlg=$('#cwddlg');if(!dlg)return;
+  $('#cwd-list').innerHTML='<div class="empty">Carregando…</div>';
+  $('#cwd-path').textContent='';
+  if(!dlg.open)dlg.showModal();
+  try{await renderHostCwd('')}catch(e){$('#cwd-list').innerHTML='<div class="empty">Falha: '+esc(e.message)+'</div>'}
+}
+async function renderHostCwd(path){
+  const d=await hostDirs(path);
+  $('#cwd-path').textContent=d.path||'';
+  const box=$('#cwd-list');
+  const rows=[];
+  if(d.parent)rows.push('<button class="cwdrow" data-cwd="'+esc(d.parent)+'">⬆ ..</button>');
+  for(const dir of (d.dirs||[])){
+    rows.push('<button class="cwdrow" data-cwd="'+esc(dir.path)+'">📁 '+esc(dir.name)+'</button>');
+  }
+  box.innerHTML=rows.length?rows.join(''):'<div class="empty">Nenhuma subpasta.</div>';
+  box.dataset.current=d.path||'';
+}
+$('#cwd-list').onclick=e=>{
+  const b=e.target.closest('[data-cwd]');if(!b)return;
+  void renderHostCwd(b.dataset.cwd).catch(err=>toast('Falha: '+err.message));
+};
+$('#cwd-use').onclick=async()=>{
+  const path=$('#cwd-list').dataset.current||'';
+  if(!path){toast('Navegue até a pasta desejada.');return}
+  try{
+    const r=await fetch(cfg.api+'/host/cwd',{method:'PUT',headers:H({'Content-Type':'application/json','X-Ava-Cwd-Grant':CWD_GRANT}),body:JSON.stringify({cwd:path})});
+    if(!r.ok){let m='HTTP '+r.status;try{const j=await r.json();m=j.error||m}catch{}throw new Error(m)}
+    const d=await r.json();
+    const c=chat();if(c)c.cwd=d.cwd||path;
+    ui();$('#cwddlg').close();
+    toast('Pasta de trabalho: '+(d.cwd||path));
+  }catch(e){toast('Falha: '+e.message)}
+};
+$('#cwd-close').onclick=()=>$('#cwddlg').close();
 window.__cwdPicked=async function(path){
   if(!path)return;
   const c=chat();
@@ -2023,7 +2323,9 @@ async function send(text,opts={}){
   // Se o chat acabou de ser aberto (principalmente após restart do app), o
   // hydrate ainda pode estar buscando o histórico. Esperar aqui evita que a
   // resposta da hidratação sobrescreva a primeira pergunta recém-enviada.
-  await hydrate(c);
+  // Só espera quando há hidratação em voo: um chat já hidratado não paga
+  // nada (antes o await sempre existia e o hydrate baixava o ledger inteiro).
+  if(c._hydrating)await c._hydrating;
   // Modelo por chat: sem modelo escolhido (provider personalizado/novo) abre
   // o seletor em vez de mandar um ID vazio ao runtime.
   const mkey=cfg.demo?null:ensureChatModel(c);
@@ -2054,8 +2356,9 @@ async function send(text,opts={}){
     delete c._prevSid;delete c._prevProject;
   }
   c.ms.push(u,a);c.busy=true;c.streaming=true;c.err=false;
+  c.updated=Date.now()/1000;
   if(!c.title)c.title=text.replace(/\s+/g,' ').slice(0,80);
-  $('#in').value='';fit();ui();draw(true);saveChats();
+  $('#in').value='';fit();ui();appendMsg(u);appendMsg(a);saveChats();
   animateFresh(c,'user-send');
   c.ctl=new AbortController();
   ensureDocker();
@@ -2066,7 +2369,10 @@ async function send(text,opts={}){
     // Campos legados: compatibilidade com orchestrators antigos (1º anexo).
     // O runtime atual prioriza `images`/`documents` quando presentes.
     image_base64:imgs[0]?.data||null,document_content:docs[0]?.data||null,
-    search_pdfs:false,stream:true,cwd:c.cwd||null};
+    search_pdfs:false,stream:true,cwd:c.cwd||null,
+    // APK Android: id do processo do app (injetado pelo WebView). O grant de
+    // shell é preso a ele — reiniciar o app invalida o desbloqueio.
+    ...(window.__AVA_APP_INSTANCE__?{app_instance_id:window.__AVA_APP_INSTANCE__}:{})};
   try{
     let it;
     if(cfg.demo)it=demo(text);
@@ -2136,7 +2442,7 @@ function attachFiles(files){
     S.atts.push(att);added++;
     const rd=new FileReader();
     rd.onload=()=>{att.data=isImg?String(rd.result).split(',')[1]:String(rd.result);ui()};
-    rd.onerror=()=>{const i=S.atts.indexOf(att);if(i>=0)S.atts.splice(i,1);ui()};
+    rd.onerror=()=>{const i=S.atts.indexOf(att);if(i>=0)S.atts.splice(i,1);ui();toast('Não foi possível ler "'+f.name+'"')};
     if(isImg)rd.readAsDataURL(f);else rd.readAsText(f);
   }
   if(skipped)toast(`${skipped} arquivo(s) ignorado(s) — tipo/tamanho não suportado ou limite de ${MAX_ATT} anexos`);
@@ -2396,21 +2702,54 @@ function toggleDrawer(force){
   if(open)renderDrawer();
 }
 /** Reconcilia a lista local com as sessões raiz do servidor. */
+/* Ordena a lista de chats por recência do session store (time_updated).
+   Sem isso, sessões criadas em outro aparelho (celular) entravam no FIM da
+   lista via push e ficavam enterradas no rodapé do PC, que já tem dezenas de
+   chats. Chats sem timestamp (nunca sincronizados) mantêm a posição relativa
+   no topo, para não sumirem antes da primeira sincronização. */
+function sortChats(){
+  const ts=c=>Number(c.updated)||0;
+  S.chats.sort((a,b)=>{
+    const ta=ts(a),tb=ts(b);
+    if(ta&&tb)return tb-ta;
+    // Sem timestamp = sessão antiga que não apareceu no topo do /sessions
+    // (ou chat local nunca enviado): vai para o fim, nunca para o topo.
+    if(ta&&!tb)return -1;
+    if(!ta&&tb)return 1;
+    return 0;
+  });
+}
 async function syncChats(){
   if(cfg.demo)return;
   try{
     const d=await jf('orch','/sessions?root=1&limit=40');
     const rows=d.sessions||[];
-    let added=0;
+    let changed=false;
     for(const s of rows){
       if(!s||!s.id)continue;
-      if(S.chats.some(c=>c.sid===s.id))continue;
+      const upd=Number(s.time_updated)||0;
+      const c=S.chats.find(x=>x.sid===s.id);
+      if(c){
+        // Sessão já conhecida: atualiza recência (e o título, se ainda vazio).
+        const grew=upd&&upd>Number(c.updated||0);
+        if(upd&&upd!==c.updated){c.updated=upd;changed=true}
+        if(s.title&&!c.title){c.title=s.title;changed=true}
+        // A sessão cresceu em OUTRO aparelho (celular): o histórico local
+        // ficou velho. Marca para reidratar — o hydrate busca o ledger novo
+        // do session store. Nunca reidrata um chat que está streamando aqui.
+        if(grew&&c.hydrated&&!c.streaming&&!c.busy){
+          c.hydrated=false;
+          if(c.id===S.active)void hydrate(c);
+        }
+        continue;
+      }
       S.chats.push({id:'c'+String(s.id).slice(-8)+Math.random().toString(36).slice(2,5),
         sid:s.id,title:s.title||'',project:'general',cwd:null,ms:[],busy:false,
-        ctl:null,usage:null,jobs:[],unread:false,hydrated:false,streaming:false,err:false});
-      added++;
+        ctl:null,usage:null,jobs:[],unread:false,hydrated:false,streaming:false,err:false,
+        updated:upd});
+      changed=true;
     }
-    if(added)renderChats();
+    if(changed){sortChats();saveChats();renderChats()}
   }catch(e){/* orchestrator offline — mantém a lista local */}
 }
 
@@ -2556,6 +2895,9 @@ const note=t=>$('#sn').textContent=t;
 async function openSet(){
   $('#c-demo').checked=cfg.demo;$('#c-th').value=cfg.theme;
   $('#ds').showModal();note('');
+  fillAddr();
+  void refreshVoiceToggle();
+  void refreshAssistant();
   void loadProviderInfo();
   if(cfg.demo){
     $('#plans').innerHTML='<div class="empty">Indisponível no modo demonstração.</div>';
@@ -2570,8 +2912,259 @@ async function openSet(){
   if(r[2].value)$('#c-w').checked=!!r[2].value.enabled;
   if(r[3].value){$('#c-voice').checked=!!r[3].value.voice_enabled;$('#c-tts').checked=!!r[3].value.tts_enabled}
   if(r.every(x=>x.status==='rejected'))note('Não foi possível ler as preferências: ambiente offline.');
-  void loadPlans();void loadMcps();void loadVoices();void loadVoicesSection();
+  void loadPlans();void loadMcps();void loadVoices();void loadVoicesSection();void loadDevices();
 }
+/* ---------- Dispositivos móveis ---------- */
+async function loadDevices(){
+  const box=$('#devices');if(!box)return;
+  try{
+    const rows=await jf('api','/devices');
+    if(!rows.length){box.innerHTML='<div class="empty">Nenhum dispositivo pareado.</div>';return}
+    box.innerHTML='';
+    for(const d of rows){
+      const el=document.createElement('div');el.className='item';
+      const when=d.last_seen?new Date(d.last_seen*1000).toLocaleString():'nunca';
+      el.innerHTML='<div class="v-name">'+esc(d.name||d.id)+'</div>'
+        +'<div class="v-desc">'+esc(d.id)+' · escopos: '+esc(d.scopes||'')+' · último acesso: '+esc(when)+(d.revoked?' · REVOGADO':'')+'</div>';
+      if(!d.revoked){
+        const b=document.createElement('button');b.className='btn';b.textContent='Revogar';
+        b.onclick=async()=>{try{await jf('api','/devices/'+encodeURIComponent(d.id),'DELETE');toast('Dispositivo revogado.');loadDevices()}catch(e){toast('Falha: '+e.message)}};
+        el.appendChild(b);
+      }
+      box.appendChild(el);
+    }
+  }catch(e){box.innerHTML='<div class="empty">Falha ao listar dispositivos: '+esc(e.message)+'</div>'}
+}
+$('#dev-pair').onclick=async()=>{
+  try{
+    const d=await jf('api','/devices/pair-code','POST',{});
+    $('#dev-code').textContent='Código: '+d.code+' — digite no app do celular (expira em 2 min).';
+  }catch(e){$('#dev-code').textContent='Falha: '+e.message}
+};
+/* ══ Bridge nativo (APK Android) ══
+   window.AvaNative é injetado pelo WebView (WebMessageListener restrito à
+   origem do Alpha). O shim promete um id por chamada e resolve quando o
+   nativo responde. No desktop/browser não existe: avaNative.available=false. */
+const avaNative=(()=>{
+  const pending=new Map();let seq=0;let wired=false;
+  const present=()=>typeof window.AvaNative!=='undefined'&&!!window.AvaNative;
+  // Contrato do WebViewCompat.addWebMessageListener: o nativo responde por
+  // replyProxy.postMessage(...) e o JS recebe em window.AvaNative.onmessage
+  // com event.data (string). NÃO existe função global de callback.
+  // O objeto injetado pode aparecer depois do parse deste script, então o
+  // onmessage é ligado na primeira chamada (não no carregamento).
+  function wire(){
+    if(wired||!present())return;
+    wired=true;
+    window.AvaNative.onmessage=(ev)=>{
+      const raw=ev&&ev.data;
+      if(typeof raw!=='string')return;
+      let msg;try{msg=JSON.parse(raw)}catch{return}
+      const p=pending.get(msg&&msg.id);if(!p)return;pending.delete(msg.id);
+      p.resolve(msg.result||{});
+    };
+  }
+  function call(method,args){
+    wire();
+    if(!present())return Promise.reject(new Error('bridge nativo indisponível'));
+    return new Promise((resolve,reject)=>{
+      const id='n'+(++seq);
+      pending.set(id,{resolve,reject});
+      try{
+        window.AvaNative.postMessage(JSON.stringify({id,method,args:args||{}}));
+      }catch(e){pending.delete(id);reject(e)}
+      setTimeout(()=>{if(pending.has(id)){pending.delete(id);reject(new Error('timeout'))}},20000);
+    });
+  }
+  return {get available(){return present()},call};
+})();
+/* Auditoria: toda chamada do bridge vira POST /device/audit (best-effort). */
+function auditBridge(method,ok,detail){
+  try{
+    jf('api','/device/audit','POST',{kind:'bridge:'+method,detail:(ok?'ok':'falha')+(detail?(' — '+detail):'')}).catch(()=>{});
+  }catch{}
+}
+async function nativeCall(method,args){
+  try{
+    const r=await avaNative.call(method,args);
+    auditBridge(method,true,'');
+    return r;
+  }catch(e){
+    auditBridge(method,false,e.message);
+    throw e;
+  }
+}
+
+/* ---------- Desbloqueio de shell (biometria ou senha do host) ---------- */
+let UNLOCK=null;
+/* Registra a pubkey biométrica do Keystore no Manager (o pareamento pode ter
+   acontecido antes de a chave existir). Best-effort, uma vez por carga. */
+async function registerPubkey(){
+  if(!avaNative.available)return;
+  try{
+    const r=await avaNative.call('pubkey');
+    if(r&&r.pubkey)await jf('api','/device/pubkey','POST',{pubkey:r.pubkey});
+  }catch{}
+}
+/* Abre o popup de desbloqueio. No celular com biometria o leitor abre
+   AUTOMATICAMENTE; a senha só aparece se a biometria falhar ou não existir. */
+function openShellUnlock(o){
+  UNLOCK=o||{};
+  const dlg=$('#unlock');if(!dlg)return;
+  $('#unlock-tool').textContent=o&&o.tool?('Tool: '+o.tool):'';
+  $('#unlock-note').textContent='';
+  $('#unlock-pw').value='';
+  const bio=$('#unlock-bio');
+  const pwBox=$('#unlock-pwbox');
+  bio.hidden=true;
+  if(pwBox)pwBox.hidden=true;
+  dlg.showModal();
+  if(!avaNative.available){if(pwBox)pwBox.hidden=false;$('#unlock-pw').focus();return}
+  nativeCall('biometric').then(r=>{
+    if(r&&r.available){
+      bio.hidden=false;
+      void tryBiometric();          // abre o leitor na hora
+    }else if(pwBox){pwBox.hidden=false;$('#unlock-pw').focus()}
+  }).catch(()=>{if(pwBox)pwBox.hidden=false;$('#unlock-pw').focus()});
+}
+/* Tenta a biometria; se falhar/cancelar, mostra o campo de senha. */
+async function tryBiometric(){
+  if(!UNLOCK)return;
+  const note=$('#unlock-note');
+  const pwBox=$('#unlock-pwbox');
+  note.textContent='Aguardando biometria…';
+  try{
+    const r=await nativeCall('unlockShell',{
+      challenge_id:UNLOCK.challenge_id,
+      session_id:UNLOCK.session_id,
+    });
+    if(!r||!r.signature)throw new Error((r&&r.error)||'biometria não concluída');
+    await submitShellGrant({
+      challenge_id:UNLOCK.challenge_id,
+      session_id:UNLOCK.session_id,
+      app_instance_id:window.__AVA_APP_INSTANCE__||'',
+      signature:r.signature,
+    });
+  }catch(e){
+    note.textContent='Biometria não concluída — use a senha.';
+    if(pwBox){pwBox.hidden=false;$('#unlock-pw').focus()}
+  }
+}
+async function submitShellGrant(body){
+  const note=$('#unlock-note');
+  note.textContent='Enviando…';
+  try{
+    const r=await jf('api','/device/shell-grant','POST',body);
+    if(!r||!r.grant)throw new Error('sem grant');
+    note.textContent='Desbloqueado.';
+    $('#unlock').close();
+    UNLOCK=null;
+  }catch(e){
+    note.textContent='Falha: '+e.message;
+  }
+}
+$('#unlock-x').onclick=()=>{$('#unlock').close();UNLOCK=null};
+$('#unlock-go').onclick=()=>{
+  const pw=$('#unlock-pw').value;
+  if(!pw){$('#unlock-note').textContent='Informe a senha.';return}
+  if(!UNLOCK){$('#unlock-note').textContent='Nada para desbloquear.';return}
+  void submitShellGrant({
+    challenge_id:UNLOCK.challenge_id,
+    session_id:UNLOCK.session_id,
+    app_instance_id:window.__AVA_APP_INSTANCE__||'',
+    password:pw,
+  });
+};
+$('#unlock-bio').onclick=()=>{void tryBiometric()};
+
+/* ---------- Conexão (só no celular) ---------- */
+function fillAddr(){
+  const el=$('#c-addr');if(!el)return;
+  el.value=(cfg.api&&cfg.api!==location.origin)?cfg.api:'';
+}
+$('#c-addr-test').onclick=async()=>{
+  const note=$('#c-addr-note');
+  const addr=normAddr($('#c-addr').value);
+  if(!addr){note.textContent='Informe um endereço.';return}
+  note.textContent='Testando…';
+  try{
+    const r=await fetch(addr+'/status',{headers:H()});
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    const d=await r.json();
+    note.textContent='Conexão OK — '+(d.orchestrator||'Alpha respondeu')+'.';
+  }catch(e){note.textContent='Falha: '+e.message}
+};
+$('#c-addr-save').onclick=()=>{
+  const note=$('#c-addr-note');
+  const addr=normAddr($('#c-addr').value);
+  if(!addr){
+    cfg.api=location.origin;cfg.orch=location.origin+'/orch';
+    keep();note.textContent='Endereço limpo — usando a mesma origem desta página.';
+    return;
+  }
+  cfg.api=addr;cfg.orch=addr+'/orch';keep();
+  note.textContent='Endereço salvo. Recarregue a página para aplicar em tudo.';
+};
+/* Voz no aparelho (Etapa 4): o serviço nativo escuta a wake word. O toggle
+   só aparece no APK (bridge AvaNative); no navegador fica desabilitado. */
+async function refreshVoiceToggle(){
+  const box=$('#c-voice-listen'),note=$('#c-voice-note');
+  if(!box)return;
+  if(!avaNative.available){box.disabled=true;note.textContent='Disponível só no app Android.';return}
+  try{
+    const s=await avaNative.call('voice_status');
+    box.checked=!!s.running;
+    if(!s.mic){note.textContent='Permissão de microfone não concedida.';return}
+    note.textContent=s.running?'Escutando a wake word.':'Desligado.';
+  }catch(e){note.textContent='Falha: '+e.message}
+}
+$('#c-voice-listen').onchange=async e=>{
+  const note=$('#c-voice-note');
+  const on=e.target.checked;
+  try{
+    const r=await avaNative.call(on?'voice_start':'voice_stop');
+    if(r&&r.error==='permission'){
+      e.target.checked=false;
+      note.textContent='Conceda a permissão de microfone no Android.';
+      return;
+    }
+    if(r&&r.error){e.target.checked=!on;note.textContent='Falha: '+r.error;return}
+    note.textContent=on?'Escutando a wake word.':'Desligado.';
+  }catch(err){e.target.checked=!on;note.textContent='Falha: '+err.message}
+};
+/* Assistente padrão (Etapa 6): ROLE_ASSISTANT dá o gesto do sistema
+   (segurar home/botão power). Não dá escuta contínua — a wake word continua
+   sendo o serviço de voz. */
+async function refreshAssistant(){
+  const st=$('#c-assist-state'),btn=$('#c-assist-btn'),note=$('#c-assist-note');
+  if(!btn)return;
+  if(!avaNative.available){btn.disabled=true;st.textContent='';note.textContent='Disponível só no app Android.';return}
+  try{
+    const r=await avaNative.call('assistant_status');
+    const on=!!r.default;
+    st.textContent=on?'Sim':'Não';
+    btn.disabled=on;
+    btn.textContent=on?'Alpha é o assistente padrão':'Tornar assistente padrão';
+    note.textContent=on?'O gesto do sistema abre o Alpha.':'';
+  }catch(e){note.textContent='Falha: '+e.message}
+}
+$('#c-assist-btn').onclick=async()=>{
+  const note=$('#c-assist-note');
+  try{
+    const r=await avaNative.call('assistant_request');
+    if(r&&r.error){note.textContent='Falha: '+r.error;return}
+    note.textContent=r&&r.requested?'Escolha o Alpha no diálogo do sistema.':'Já é o assistente padrão.';
+    setTimeout(()=>void refreshAssistant(),1500);
+  }catch(err){note.textContent='Falha: '+err.message}
+};
+$('#dev-pw-save').onclick=async()=>{
+  const pw=$('#dev-pw').value;
+  if(pw.length<6){$('#dev-note').textContent='A senha precisa de pelo menos 6 caracteres.';return}
+  try{
+    await jf('api','/devices/shell-password','PUT',{password:pw});
+    $('#dev-pw').value='';$('#dev-note').textContent='Senha de shell salva (argon2id no host).';
+  }catch(e){$('#dev-note').textContent='Falha: '+e.message}
+};
 function theme(){const t=cfg.theme;t==='auto'?document.documentElement.removeAttribute('data-t'):document.documentElement.dataset.t=t}
 
 $('#c-demo').onchange=e=>{cfg.demo=e.target.checked;keep();poll();void loadCwd(chat())};
@@ -2994,6 +3587,12 @@ async function openSetup(){
   $('#sp-list').hidden=false;$('#sp-form').hidden=true;
   $('#sp-search').value='';SP.pid=null;SP.defaultModel='';
   if(!$('#setup').open)$('#setup').showModal();
+  // No celular o provedor é configurado no computador (o PUT /providers/config
+  // não existe no listener móvel). Mostra só o aviso, sem o catálogo.
+  if(document.body.classList.contains('mobile')){
+    $('#sp-grid').innerHTML='<div class="empty">O provedor de IA é configurado no computador (Configurações → Provedor de IA). O celular usa o que já está ativo.</div>';
+    return;
+  }
   try{await loadProviderCatalog();await loadProfiles();spRender('')}
   catch(e){$('#sp-grid').innerHTML=`<div class="empty">Falha ao carregar o catálogo: ${esc(e.message)}</div>`}
   void loadProviderInfo();
@@ -3270,8 +3869,26 @@ inp.oninput=()=>{fit();ui()};
 inp.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send(inp.value)}};
 inp.onpaste=e=>{const fs=[...e.clipboardData.files];if(fs.length){e.preventDefault();attachFiles(fs)}};
 $('#go').onclick=()=>{const c=chat();if(c&&c.busy)stopChat(c);else send(inp.value)};
-$('#clip').onclick=()=>$('#fi').click();
-$('#folderclip').onclick=()=>$('#fdir').click();
+/* Anexos: um botão só, com menu (arquivos ou pasta inteira). */
+function closeAttMenu(){
+  const m=$('#attmenu');if(!m)return;
+  m.hidden=true;$('#clip').setAttribute('aria-expanded','false');
+}
+$('#clip').onclick=e=>{
+  e.stopPropagation();
+  const m=$('#attmenu');if(!m)return;
+  const open=m.hidden;
+  m.hidden=!open;$('#clip').setAttribute('aria-expanded',open?'true':'false');
+};
+$('#attmenu').onclick=e=>{
+  const b=e.target.closest('[data-att]');if(!b)return;
+  closeAttMenu();
+  if(b.dataset.att==='files')$('#fi').click();
+  else $('#fdir').click();
+};
+document.addEventListener('click',e=>{
+  if(!e.target.closest('.attwrap'))closeAttMenu();
+},true);
 $('#fi').onchange=e=>{attachFiles(e.target.files);e.target.value=''};
 $('#fdir').onchange=e=>{attachFiles(e.target.files);e.target.value=''};
 $('#cwd').onclick=pickCwd;
@@ -3290,6 +3907,18 @@ $('#chats').onkeydown=e=>{const row=e.target.closest('.pj');if(row&&e.key==='Ent
 $('#bookbar').onclick=e=>{const r=e.target.closest('[data-bookrow]');if(r)r.classList.toggle('open')};
 $('#sbBtn').onclick=()=>toggleDrawer();
 $('#drClose').onclick=()=>toggleDrawer(false);
+/* Celular: tocar fora fecha a gaveta lateral e o drawer de detalhes. */
+document.addEventListener('click',e=>{
+  if(!document.body.classList.contains('mobile'))return;
+  const t=e.target;
+  if(!t.closest('aside')&&!t.closest('#tsb')&&!document.body.classList.contains('nosb')){
+    document.body.classList.add('nosb');
+  }
+  const d=$('#drawer');
+  if(d&&d.classList.contains('open')&&!t.closest('#drawer')&&!t.closest('#sbBtn')){
+    toggleDrawer(false);
+  }
+},true);
 /* Cancela um subagente pelo job id. Compartilhado entre o drawer e a faixa
    de progresso do chat pai, que têm o mesmo botão ■. */
 async function stopJob(btn){
@@ -3340,6 +3969,7 @@ $('#drawerBody').onclick=async e=>{
     if(!child){
       child={id:'c'+cid.slice(-8),sid:cid,title:'Subagente '+cid.slice(0,8),
         project:'general',cwd:null,ms:[],busy:false,ctl:null,
+        updated:Date.now()/1000,
         usage:null,jobs:[],unread:false,hydrated:false,streaming:false,err:false};
       S.chats.unshift(child);
     }
@@ -3454,6 +4084,7 @@ document.addEventListener('keydown',e=>{
 
 /* ---------- Boot ---------- */
 restoreChats();
+sortChats();
 if(!S.chats.length)newChat();
 else{
   const c=chat();
@@ -3472,9 +4103,10 @@ hubStart();
   void maybeAutoInitialSetup();
 })();
 void syncChats();
+void registerPubkey();
 setInterval(()=>{if(!document.hidden)poll()},5000);
 setInterval(()=>{if(!document.hidden)void syncChats()},30000);
-if(innerWidth<=760)document.body.classList.add('nosb');
+if(isMobile||innerWidth<=760)document.body.classList.add('nosb');
 </script>
 <script>
 /* ══ grafo embutido: renderização local, dados via /graph/* ══ */
@@ -4402,7 +5034,7 @@ document.getElementById('taskBtn').onclick = () => void showTaskState();
 document.getElementById('replayBtn').onclick = async () => {
   const n = parseInt(document.getElementById('replayN').value, 10) || 40;
   try {
-    const r = await fetch(`/graph/replay?n=${n}`);
+    const r = await fetch(`/graph/replay?n=${n}`, { headers: H() });
     const data = await r.json();
     activation.clear(); isSeed.clear();
     pushLog(`⏪ replay: ${data.events.length} evento(s) de ativação`);
@@ -4498,15 +5130,18 @@ function playGraphReveal(){
   };
   revealRaf = requestAnimationFrame(step);
 }
-let es = null;
+let es = null;   // {abort} do stream atual (fetch + sse, não EventSource)
+/* O grafo usa fetch + H() + sse() em vez de EventSource: o EventSource não
+   manda header de autorização e o listener móvel (:9011) exige o token de
+   dispositivo — no celular o grafo ficava vazio (401). */
 function startEvents(){
-  es = new EventSource('/graph/events');
-  es.onopen  = () => { statusEl.textContent = 'conectado';      statusEl.style.color = '#7CFC00'; };
-  es.onerror = () => { statusEl.textContent = 'reconectando…';  statusEl.style.color = '#ffb703'; };
-  es.onmessage = (ev) => {
-    if (!ev.data) return;
+  if (es && es.abort) { try { es.abort.abort(); } catch {} }
+  const ctl = new AbortController();
+  es = { abort: ctl };
+  const handle = (raw) => {
+    if (!raw) return;
     let evt;
-    try { evt = JSON.parse(ev.data); } catch { return; }
+    try { evt = JSON.parse(raw); } catch { return; }
     // Defesa contra linha duplamente serializada (string JSON dentro de JSON):
     // o worker já emitiu assim e o evento caía no vazio sem "type".
     if (typeof evt === 'string') { try { evt = JSON.parse(evt); } catch { return; } }
@@ -4525,11 +5160,26 @@ function startEvents(){
     }
     else applyActivation(evt);
   };
+  (async () => {
+    for (;;) {
+      if (ctl.signal.aborted) return;
+      try {
+        const r = await fetch('/graph/events', { headers: H(), signal: ctl.signal });
+        if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+        statusEl.textContent = 'conectado'; statusEl.style.color = '#7CFC00';
+        for await (const f of sse(r.body)) handle(f.raw);
+      } catch (e) {
+        if (ctl.signal.aborted) return;
+        statusEl.textContent = 'reconectando…'; statusEl.style.color = '#ffb703';
+      }
+      await new Promise(res => setTimeout(res, 2000));
+    }
+  })();
 }
 async function loadSnapshot(){
   setLoading(true, 'carregando grafo…');
   try{
-    const response = await fetch('/graph/snapshot');
+    const response = await fetch('/graph/snapshot', { headers: H() });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const g = await response.json();
     if (g && g.error) throw new Error(g.error);

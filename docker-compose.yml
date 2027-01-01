@@ -27,6 +27,10 @@ services:
       - ava-cache:/root/.cache
       - ava-logs:/app/logs
       - ./graph_activation.py:/app/graph_activation.py
+      # Catálogo de janelas de contexto (models.dev) — lido por
+      # Modules/session/model_limits.py para a compactação proativa. Sem este
+      # mount o arquivo não existe no container e o teto fica None.
+      - ./Manager/assets/model_limits.json:/app/Manager/assets/model_limits.json:ro
       # Agent Skills (SKILL.md — padrão skills.sh): o usuário instala/atualiza
       # com `npx skills add` NO HOST; o mount ro faz o container enxergar na
       # hora (o orchestrator re-sincroniza o índice semântico por assinatura).

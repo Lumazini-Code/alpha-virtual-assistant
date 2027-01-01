@@ -31,11 +31,13 @@ mod api;
 mod app_ipc;
 mod app_launcher;
 mod chat;
+mod device_auth;
 mod docker_logs;
 mod docker_cli;
 mod graph;
 mod host_tools;
 mod mcp_server;
+mod mobile_api;
 mod platform;
 mod preview;
 mod process_manager;
@@ -196,6 +198,17 @@ fn main() -> anyhow::Result<()> {
         rt.spawn(async move {
             if let Err(e) = api::serve(state, tx).await {
                 tracing::error!("API REST encerrou com erro: {e}");
+            }
+        });
+    }
+
+    // Listener móvel (:9011, loopback). O Tailscale Serve é a única entrada;
+    // todas as rotas de API exigem token de dispositivo.
+    {
+        let state = shared_state.clone();
+        rt.spawn(async move {
+            if let Err(e) = mobile_api::serve(state).await {
+                tracing::error!("listener móvel encerrou com erro: {e}");
             }
         });
     }

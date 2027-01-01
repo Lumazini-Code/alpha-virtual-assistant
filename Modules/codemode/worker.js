@@ -25,7 +25,7 @@ const pending = new Map();
 const callMeta = new Map();
 const callLog = [];
 const logs = [];
-let started = false;
+let running = false;
 
 function send(message) {
   process.stdout.write(JSON.stringify(message) + "\n");
@@ -84,16 +84,47 @@ function resolveToolResult(message) {
   else waiter.resolve(message.result);
 }
 
-function search(query) {
-  const terms = String(query || "")
+function searchTerms(query) {
+  return String(query || "")
     .toLowerCase()
     .split(/[^a-z0-9_]+/)
-    .filter(Boolean);
+    .filter((term) => term.length > 1);
+}
+
+// IDF sobre o catálogo da rodada: um termo que aparece em 60 de 80 entradas
+// ("dataset", "get", "list") não pode valer o mesmo que um que aparece em 3
+// ("kaggle", "screenshot"). Sem isso o desempate caía na ordem alfabética e
+// search("baixar um dataset do kaggle") não achava kaggle__download_dataset.
+function searchIdf(terms) {
+  const idf = new Map();
+  for (const term of terms) {
+    let df = 0;
+    for (const entry of catalog) {
+      const haystack = `${entry.name} ${entry.display} ${entry.description}`.toLowerCase();
+      if (haystack.includes(term)) df += 1;
+    }
+    idf.set(term, Math.log((catalog.length + 1) / (df + 1)) + 1);
+  }
+  return idf;
+}
+
+function search(query) {
+  const terms = searchTerms(query);
   if (terms.length === 0) return [];
+  const idf = searchIdf(terms);
   const scored = catalog
     .map((entry) => {
-      const haystack = `${entry.name} ${entry.display} ${entry.description}`.toLowerCase();
-      return { entry, score: terms.filter((term) => haystack.includes(term)).length };
+      const name = `${entry.name} ${entry.display}`.toLowerCase();
+      const description = String(entry.description || "").toLowerCase();
+      let score = 0;
+      for (const term of terms) {
+        const weight = idf.get(term) || 1;
+        // Nome/display valem mais que a descrição: a tool se chama
+        // download_dataset, não "baixa um dataset".
+        if (name.includes(term)) score += weight * 2;
+        else if (description.includes(term)) score += weight;
+      }
+      return { entry, score };
     })
     .filter((item) => item.score > 0)
     .sort((left, right) => right.score - left.score || left.entry.name.localeCompare(right.entry.name))
@@ -115,11 +146,24 @@ function makeConsole() {
 }
 
 async function run(message) {
+  if (running) {
+    send({ type: "error", error: "worker is already running a script" });
+    return;
+  }
+  running = true;
   catalog = Array.isArray(message.catalog) ? message.catalog : [];
   const configuredCalls = Number(message.limits && message.limits.maxToolCalls);
   // 0/ausente = sem limite; valor positivo mantém o teto opcional.
   maxCalls = Number.isFinite(configuredCalls) && configuredCalls > 0 ? configuredCalls : Infinity;
   timeoutMs = Number(message.limits && message.limits.timeoutMs) || 30_000;
+  // Estado zerado a cada execução: o processo é reutilizado entre chamadas de
+  // `execute`, então nada do script anterior pode vazar para o próximo.
+  callSeq = 0;
+  callCount = 0;
+  pending.clear();
+  callMeta.clear();
+  callLog.length = 0;
+  logs.length = 0;
 
   const context = vm.createContext({
     tools: makeTools(""),
@@ -151,7 +195,10 @@ async function run(message) {
       logs,
     });
   }
-  process.exit(0);
+  running = false;
+  // O processo NÃO morre aqui: o runtime o reutiliza na próxima chamada de
+  // `execute` (economiza o spawn do Node, ~100 ms por chamada). O runtime
+  // encerra o processo quando o pool é descartado ou no shutdown.
 }
 
 const reader = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -164,12 +211,14 @@ reader.on("line", (line) => {
     process.exit(1);
     return;
   }
-  if (!started) {
-    started = true;
-    run(message);
+  if (message.type === "tool_result") {
+    resolveToolResult(message);
     return;
   }
-  if (message.type === "tool_result") resolveToolResult(message);
+  // Qualquer outra mensagem é um pedido de execução (o runtime reutiliza o
+  // processo: a 1ª linha e as seguintes têm o mesmo formato {code, catalog,
+  // limits}). `running` impede duas execuções concorrentes no mesmo worker.
+  run(message);
 });
 
 process.on("uncaughtException", (error) => {

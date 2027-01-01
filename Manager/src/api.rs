@@ -63,7 +63,7 @@ use axum::{
         HeaderName, HeaderValue, StatusCode, Uri,
     },
     response::{IntoResponse, Json, Response},
-    routing::{any, delete, get, post},
+    routing::{any, delete, get, post, put},
     Router,
 };
 use serde::{Deserialize, Serialize};
@@ -158,6 +158,11 @@ pub async fn serve(
         .route("/index.html", get(get_webui))
         .route("/favicon.ico", get(get_favicon))
         .route("/assets/alpha-icon.svg", get(get_alpha_icon))
+        // PWA: manifest, service worker e ícones instaláveis.
+        .route("/manifest.webmanifest", get(get_manifest))
+        .route("/sw.js", get(get_service_worker))
+        .route("/assets/icon-192.png", get(get_icon_192))
+        .route("/assets/icon-512.png", get(get_icon_512))
         .route("/stats", get(get_stats))
         .route("/graph/status", get(get_graph_status))
         .route("/graph/snapshot", get(get_graph_snapshot))
@@ -223,6 +228,12 @@ pub async fn serve(
             "/settings/system",
             get(get_system_settings).put(put_system_settings),
         )
+        // ── Dispositivos móveis (loopback-only) ────────────────────────────
+        .route("/devices", get(get_devices))
+        .route("/devices/pair-code", post(post_pair_code))
+        .route("/devices/shell-password", put(put_shell_password))
+        .route("/devices/audit", get(get_devices_audit))
+        .route("/devices/{id}", delete(delete_device))
         .route("/docker/start", post(post_docker_start))
         .route("/docker/stop", post(post_docker_stop))
         .route("/browser/start", post(post_browser_start))
@@ -455,7 +466,7 @@ fn validate_host_cwd(raw: &str) -> Result<String, String> {
 
 /// Catálogo estático (models.dev → providers.json). A WebUI usa na primeira
 /// execução e em Configurações para listar/cadastrar provedores.
-async fn get_providers() -> Response {
+pub(crate) async fn get_providers() -> Response {
     let mut response = Response::new(Body::from(crate::providers::CATALOG));
     response.headers_mut().insert(
         CONTENT_TYPE,
@@ -469,7 +480,7 @@ async fn get_providers() -> Response {
 
 /// Configuração ativa, lida de `Modules/.env` a cada request (o arquivo é a
 /// fonte de verdade — o processo do tray pode ter env antigo no boot).
-async fn get_providers_config(
+pub(crate) async fn get_providers_config(
     State(state): State<SharedState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
 ) -> Response {
@@ -662,7 +673,7 @@ async fn put_system_settings(
     .into_response()
 }
 
-async fn get_providers_profiles(
+pub(crate) async fn get_providers_profiles(
     State(state): State<SharedState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
 ) -> Response {
@@ -697,7 +708,7 @@ async fn delete_providers_profiles(
     Json(serde_json::json!({ "deleted": deleted })).into_response()
 }
 
-async fn get_status(State(state): State<SharedState>) -> impl IntoResponse {
+pub(crate) async fn get_status(State(state): State<SharedState>) -> impl IntoResponse {
     // try_lock: o /status é polado pela TUI e pelo health check — se o
     // Mutex do docker estiver retido (start/stop demorando, ou qualquer
     // bug que retenha o lock), responde "Ocupado" na hora em vez de
@@ -1101,6 +1112,71 @@ async fn get_favicon() -> Response {
 
 /// Versão branca do `resource/Alpha Icon.svg`. O CSS do WebUI inverte para
 /// preto no tema claro (`--icf`), então o mesmo asset serve nos dois temas.
+/// Manifest do PWA (instalável no celular).
+pub(crate) async fn get_manifest() -> Response {
+    const MANIFEST: &[u8] = include_bytes!("../manifest.webmanifest");
+    let mut response = Response::new(Body::from(MANIFEST));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/manifest+json; charset=utf-8"),
+    );
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}
+
+/// Service worker do shell PWA. Lê do disco (como o index.html) para que
+/// editar o sw.js e recarregar já valha, sem recompilar o tray; cai na cópia
+/// embutida se o arquivo não existir. Precisa de escopo raiz e no-cache para
+/// que uma atualização do HTML chegue sem ficar presa no cache antigo.
+pub(crate) async fn get_service_worker(State(state): State<SharedState>) -> Response {
+    let path = state.project_root.join("Manager").join("sw.js");
+    let sw = match tokio::fs::read(&path).await {
+        Ok(bytes) => bytes,
+        Err(_) => include_bytes!("../sw.js").to_vec(),
+    };
+    let mut response = Response::new(Body::from(sw));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/javascript; charset=utf-8"),
+    );
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response.headers_mut().insert(
+        HeaderName::from_static("service-worker-allowed"),
+        HeaderValue::from_static("/"),
+    );
+    response
+}
+
+pub(crate) async fn get_icon_192() -> Response {
+    const ICON: &[u8] = include_bytes!("../assets/icon-192.png");
+    let mut response = Response::new(Body::from(ICON));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    response.headers_mut().insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=86400"),
+    );
+    response
+}
+
+pub(crate) async fn get_icon_512() -> Response {
+    const ICON: &[u8] = include_bytes!("../assets/icon-512.png");
+    let mut response = Response::new(Body::from(ICON));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    response.headers_mut().insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=86400"),
+    );
+    response
+}
+
 async fn get_alpha_icon() -> Response {
     const ICON: &[u8] = include_bytes!("../assets/alpha-icon-white.svg");
     let mut response = Response::new(Body::from(ICON));
@@ -1116,7 +1192,7 @@ async fn get_alpha_icon() -> Response {
 }
 
 /// CPU/RAM/GPU do host para o painel de status do WebUI.
-async fn get_stats() -> Response {
+pub(crate) async fn get_stats() -> Response {
     match tokio::task::spawn_blocking(crate::stats::collect).await {
         Ok(stats) => Json(stats).into_response(),
         Err(e) => (
@@ -1128,12 +1204,12 @@ async fn get_stats() -> Response {
 }
 
 /// Estado do worker do grafo (não sobe o worker).
-async fn get_graph_status(State(state): State<SharedState>) -> Response {
+pub(crate) async fn get_graph_status(State(state): State<SharedState>) -> Response {
     Json(state.graph.status().await).into_response()
 }
 
 /// Snapshot completo do grafo. Sobe o worker via docker exec se preciso.
-async fn get_graph_snapshot(State(state): State<SharedState>) -> Response {
+pub(crate) async fn get_graph_snapshot(State(state): State<SharedState>) -> Response {
     match state.graph.snapshot().await {
         Ok(snapshot) => Json(snapshot).into_response(),
         Err(error) => (
@@ -1146,7 +1222,7 @@ async fn get_graph_snapshot(State(state): State<SharedState>) -> Response {
 
 /// SSE do grafo embutido. O primeiro frame é o snapshot (mesmo em
 /// reconexões); depois vêm graph_delta/activation/scope_switch.
-async fn get_graph_events(State(state): State<SharedState>) -> Response {
+pub(crate) async fn get_graph_events(State(state): State<SharedState>) -> Response {
     // Assina antes de esperar o snapshot para não perder deltas do boot.
     let mut receiver = state.graph.subscribe();
     let snapshot = match state.graph.snapshot().await {
@@ -1200,12 +1276,12 @@ async fn get_graph_events(State(state): State<SharedState>) -> Response {
 }
 
 #[derive(Debug, Deserialize)]
-struct ReplayQuery {
+pub(crate) struct ReplayQuery {
     n: Option<usize>,
 }
 
 /// Replay dos activation_log.jsonl (root + projetos), direto do bind mount.
-async fn get_graph_replay(
+pub(crate) async fn get_graph_replay(
     State(state): State<SharedState>,
     Query(query): Query<ReplayQuery>,
 ) -> Response {
@@ -1263,12 +1339,12 @@ async fn get_three(uri: Uri) -> Response {
 }
 
 #[derive(Debug, Deserialize)]
-struct LogsQuery {
-    tail: Option<usize>,
+pub(crate) struct LogsQuery {
+    pub(crate) tail: Option<usize>,
 }
 
 /// Snapshot das últimas linhas do container (painel Ctrl+D do WebUI).
-async fn get_docker_logs(Query(query): Query<LogsQuery>) -> Response {
+pub(crate) async fn get_docker_logs(Query(query): Query<LogsQuery>) -> Response {
     let logs = crate::docker_logs::tail(query.tail.unwrap_or(200)).await;
     Json(logs).into_response()
 }
@@ -1296,7 +1372,7 @@ async fn proxy_mcp(State(state): State<SharedState>, req: Request) -> Response {
     proxy_upstream(state, req, "/mcpapi", base_url()).await
 }
 
-async fn proxy_upstream(state: SharedState, req: Request, prefix: &str, base: String) -> Response {
+pub(crate) async fn proxy_upstream(state: SharedState, req: Request, prefix: &str, base: String) -> Response {
     let uri = req.uri().clone();
     let suffix = uri.path().strip_prefix(prefix).unwrap_or(uri.path());
     let suffix = if suffix.is_empty() { "/" } else { suffix };
@@ -1380,7 +1456,7 @@ async fn proxy_upstream(state: SharedState, req: Request, prefix: &str, base: St
 
 /// Client do proxy: connect timeout curto (orchestrator é local), sem
 /// timeout total — o SSE fica aberto enquanto a janela existir.
-fn proxy_client() -> &'static reqwest::Client {
+pub(crate) fn proxy_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
@@ -1394,7 +1470,7 @@ fn proxy_error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(serde_json::json!({ "error": message.into() }))).into_response()
 }
 
-fn is_hop_by_hop(name: &str) -> bool {
+pub(crate) fn is_hop_by_hop(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
         "connection"
@@ -1408,3 +1484,99 @@ fn is_hop_by_hop(name: &str) -> bool {
             | "host"
     )
 }
+
+// ════════════════════════════════════════════════════════════════════════
+// Dispositivos móveis (rotas do desktop, loopback-only)
+// ════════════════════════════════════════════════════════════════════════
+
+async fn get_devices(
+    State(state): State<SharedState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+) -> Response {
+    if let Err(resp) = require_loopback(addr) {
+        return resp;
+    }
+    Json(state.device_auth.list_devices()).into_response()
+}
+
+async fn post_pair_code(
+    State(state): State<SharedState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+) -> Response {
+    if let Err(resp) = require_loopback(addr) {
+        return resp;
+    }
+    match state.device_auth.create_pair_code() {
+        Ok(code) => Json(serde_json::json!({ "code": code, "expires_in": 120 })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ShellPasswordRequest {
+    password: String,
+}
+
+async fn put_shell_password(
+    State(state): State<SharedState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(req): Json<ShellPasswordRequest>,
+) -> Response {
+    if let Err(resp) = require_loopback(addr) {
+        return resp;
+    }
+    match state.device_auth.set_shell_password(&req.password) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(message) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({ "error": message })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_devices_audit(
+    State(state): State<SharedState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+) -> Response {
+    if let Err(resp) = require_loopback(addr) {
+        return resp;
+    }
+    let rows = state.device_auth.recent_audit(100);
+    let items: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|(device_id, kind, detail, created_at)| {
+            serde_json::json!({
+                "device_id": device_id,
+                "kind": kind,
+                "detail": detail,
+                "created_at": created_at,
+            })
+        })
+        .collect();
+    Json(serde_json::json!({ "items": items })).into_response()
+}
+
+async fn delete_device(
+    State(state): State<SharedState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    axum::extract::Path(device_id): axum::extract::Path<String>,
+) -> Response {
+    if let Err(resp) = require_loopback(addr) {
+        return resp;
+    }
+    if state.device_auth.revoke(&device_id) {
+        Json(serde_json::json!({ "ok": true })).into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "dispositivo não encontrado" })),
+        )
+            .into_response()
+    }
+}
+

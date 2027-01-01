@@ -277,6 +277,17 @@ except ImportError:  # execução fora da raiz do projeto (CWD diferente)
     from observability import metrics as obs_metrics  # type: ignore
 
 try:
+    from Modules import device_gate as _device_gate
+except ImportError:  # execução fora da raiz do projeto
+    import device_gate as _device_gate  # type: ignore
+
+try:
+    from Modules.device import DEVICE_STORE as _DEVICE_STORE, LOCATION_TTL_S as _LOCATION_TTL_S
+except ImportError:  # execução fora da raiz do projeto
+    _DEVICE_STORE = None  # type: ignore
+    _LOCATION_TTL_S = 900.0
+
+try:
     from Modules.session import (
         CONTINUE_AFTER_OUTPUT_LIMIT,
         CONTEXT_BUDGET_ENABLED,
@@ -553,6 +564,7 @@ def _session_ensure(sid: str, req: "ExecuteRequest", project_id: Optional[str] =
             session_id=sid,
             project_id=project_id,
             title=(req.input or "").strip().replace("\n", " ")[:80] or None,
+            origin="mobile" if (req.device_id or "").strip() else "desktop",
         )
     except Exception as e:
         log.warning(f"[session] falha ao criar sessão {sid[:8]}: {type(e).__name__}: {e}")
@@ -1464,6 +1476,13 @@ ORCH_RECALL_MAX_CHARS   = int(os.getenv("ORCH_RECALL_MAX_CHARS", "3000"))
 # prompt (append-only, nunca persistidos). Opt-out com AVA_STEP_RECALL=0.
 STEP_RECALL_ENABLED     = os.getenv("AVA_STEP_RECALL", "1").strip() != "0"
 STEP_RECALL_MAX_CHARS   = int(os.getenv("AVA_STEP_RECALL_MAX_CHARS", "1500"))
+# O /read do step leva ~1,2 s e ficava no caminho crítico entre o tool result
+# e a próxima chamada ao LLM. Em background o recall é disparado no post-step
+# e coletado no post-step seguinte — a chamada ao LLM do step intermediário
+# (1,5-3 s) esconde a latência inteira. O bloco entra um step depois, o que
+# não muda o que o modelo vê no fim do turno. Opt-out com AVA_STEP_RECALL_BG=0
+# restaura a coleta síncrona (bloco no mesmo step).
+STEP_RECALL_BG          = os.getenv("AVA_STEP_RECALL_BG", "1").strip() != "0"
 # Tools por step: a cada rodada, os resultados recentes re-selecionam
 # servidores no ToolsDB; tools NOVAS entram no snapshot/catálogo vivos e o
 # modelo é avisado por hint no tail do system prompt. O schema enviado ao
@@ -1882,6 +1901,54 @@ class ConversationHub:
 CONVERSATION_HUB = ConversationHub()
 
 
+class DeviceHub:
+    """Canal SSE por dispositivo (celular).
+
+    O APK mantém um foreground service conectado em /device/stream; o
+    orchestrator empurra eventos (notify, request_location, request_battery)
+    para a fila do aparelho. Sem FCM, sem Google — a conexão é nossa.
+
+    Vive só na RAM: se o celular cair, a fila some e ele reconecta.
+    """
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._queues: dict[str, list[asyncio.Queue]] = {}
+
+    async def subscribe(self, device_id: str) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=200)
+        async with self._lock:
+            self._queues.setdefault(device_id, []).append(q)
+        return q
+
+    async def unsubscribe(self, device_id: str, q: asyncio.Queue) -> None:
+        async with self._lock:
+            lst = self._queues.get(device_id) or []
+            if q in lst:
+                lst.remove(q)
+            if not lst:
+                self._queues.pop(device_id, None)
+
+    async def publish(self, device_id: str, event: str, data: Any) -> int:
+        """Enfileira para todas as conexões do aparelho. Devolve quantas receberam."""
+        async with self._lock:
+            queues = list(self._queues.get(device_id) or [])
+        sent = 0
+        for q in queues:
+            try:
+                q.put_nowait({"event": event, "data": data})
+                sent += 1
+            except asyncio.QueueFull:
+                pass
+        return sent
+
+    def connected(self) -> dict[str, int]:
+        return {dev: len(qs) for dev, qs in self._queues.items()}
+
+
+DEVICE_HUB = DeviceHub()
+
+
 async def _mirror_conversation(hub: ConversationHub, name: str, data: Any) -> None:
     """Espelha um evento SSE para o hub (fire-and-forget, nunca quebra o turno)."""
     try:
@@ -1969,6 +2036,12 @@ class ExecuteRequest(BaseModel):
     # Modo de contexto escolhido pelo usuário na WebUI (Shift+Tab/clique).
     # "conversational" = janela ST + episódios; "execution" = histórico completo.
     context_mode:  Optional[Literal["conversational", "execution"]] = None
+    # ── Origem móvel (APK) ──────────────────────────────────────────────────
+    # Preenchidos pelo Manager quando o turno vem do listener :9011. A sessão
+    # é marcada como mobile e as tools de execução/MCP passam a exigir um
+    # grant de shell (biometria ou senha do host).
+    device_id:       Optional[str] = Field(None, max_length=64)
+    app_instance_id: Optional[str] = Field(None, max_length=64)
 
     @model_validator(mode="after")
     def _cap_attachment_totals(self) -> "ExecuteRequest":
@@ -2221,6 +2294,11 @@ async def lifespan(app: FastAPI):
 
     log.info("Orchestrator pronto — todos os clientes HTTP inicializados")
     yield
+    if _CODEMODE_RUNTIME is not None:
+        try:
+            await _CODEMODE_RUNTIME.close()
+        except Exception as e:
+            log.warning(f"Code Mode: falha ao fechar workers ({type(e).__name__}: {e})")
     if _SESSION_STORE is not None:
         try:
             _SESSION_STORE.close()
@@ -3297,13 +3375,83 @@ async def _recall_for_turn(query: str, sid: str,
     return recall_block, stored, recall_hits
 
 
+# Campos de um tool result JSON que carregam TEXTO útil para a busca
+# semântica. O resto (ok, exit_code, duration_ms, cwd, path, offset, limit,
+# total_lines, truncated, bytes, replacements...) é metadado: não significa
+# nada para o embedding e, pior, as vírgulas do JSON fazem o /read quebrar a
+# query em 3-4 segmentos de fragmento (medido: 28 de 40 chamadas de /read
+# viravam "query segmentada em 4 partes").
+_TOOL_TEXT_FIELDS = (
+    "stdout", "stderr", "content", "result", "output", "text",
+    "message", "error", "entries", "matches", "lines", "summary",
+)
+
+
+def _tool_result_text(raw: str) -> str:
+    """Extrai o texto legível de um tool result (JSON ou prosa).
+
+    `host_shell`/`host_read_file`/`execute` devolvem JSON — às vezes
+    duplamente codificado (uma string JSON dentro de outra). Aqui o JSON é
+    desmontado e só os campos de texto sobrevivem; prosa passa intacta.
+    Nunca levanta: na dúvida devolve o texto original.
+    """
+    text = (raw or "").strip()
+    if not text or text[0] not in "{[\"":
+        return text
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return text
+    return _flatten_tool_text(data) or text
+
+
+def _flatten_tool_text(data: Any, depth: int = 0) -> str:
+    """Achata um tool result JSON em texto: campos de texto + recursão em
+    listas/dicts aninhados (o `execute` do Code Mode devolve JSON dentro de
+    JSON). Metadado puro é descartado."""
+    if depth > 4:
+        return ""
+    if isinstance(data, str):
+        inner = data.strip()
+        if inner[:1] in "{[\"":
+            try:
+                return _flatten_tool_text(json.loads(inner), depth + 1)
+            except (ValueError, TypeError):
+                pass
+        return inner
+    if isinstance(data, list):
+        return "\n".join(
+            part for part in (_flatten_tool_text(item, depth + 1) for item in data)
+            if part
+        )
+    if isinstance(data, dict):
+        parts: list[str] = []
+        for key in _TOOL_TEXT_FIELDS:
+            if key in data:
+                value = _flatten_tool_text(data[key], depth + 1)
+                if value:
+                    parts.append(value)
+        if parts:
+            return "\n".join(parts)
+        # Dict sem campo de texto conhecido: pode ser um wrapper arbitrário
+        # (ex.: {"h": "{...}", "h2": "{...}"} de um execute com várias
+        # chamadas). Recursa nos valores string.
+        for value in data.values():
+            if isinstance(value, (str, dict, list)):
+                part = _flatten_tool_text(value, depth + 1)
+                if part:
+                    parts.append(part)
+        return "\n".join(parts)
+    return ""
+
+
 def _step_recall_query(history: list[dict]) -> str:
     """Query de recall do step: últimos resultados de tool + última fala do
     modelo. Sem tool result novo, devolve '' (nada a buscar)."""
     parts: list[str] = []
     for m in reversed(history):
         if m.get("role") == "tool":
-            text = message_text(m.get("content")).strip()
+            text = _tool_result_text(message_text(m.get("content"))).strip()
             if text:
                 parts.append(text)
         elif m.get("role") == "assistant" and parts:
@@ -3392,6 +3540,90 @@ async def _recall_for_step(query: str, sid: str, seen_ids: set, seen_norms: set,
         return "", [], seen_ids, seen_norms
 
 
+class StepRecallRunner:
+    """Agenda e coleta o recall por step, opcionalmente em background.
+
+    O /read do step custa ~1,2 s e ficava no caminho crítico entre o tool
+    result e a próxima chamada ao LLM. Em background a task é disparada no
+    post-step e coletada no post-step seguinte — a chamada ao LLM do step
+    intermediário esconde a latência. O bloco é ancorado no índice durável
+    do step que o originou (`after`), não no step da coleta, para não
+    deslocar o que o modelo já tinha visto.
+
+    `background=False` mantém o comportamento síncrono (bloco no mesmo step).
+    """
+
+    def __init__(self, sid: str, scope: Optional[str], seen_ids: set,
+                 seen_norms: set, background: bool = True):
+        self.sid = sid
+        self.scope = scope
+        self.seen_ids = seen_ids
+        self.seen_norms = seen_norms
+        self.background = background
+        self.seen_queries: set = set()
+        self.empty_streak = 0
+        self.pending: Optional[asyncio.Task] = None
+        self.pending_after = 0
+
+    async def collect(self) -> tuple[str, list[dict], int]:
+        """Coleta a task pendente. Devolve (bloco, hits, after)."""
+        if self.pending is None:
+            return "", [], 0
+        pending, self.pending = self.pending, None
+        after = self.pending_after
+        try:
+            block, hits, self.seen_ids, self.seen_norms = await pending
+        except Exception as e:
+            log.debug(f"[step recall bg] task falhou: {type(e).__name__}: {e}")
+            block, hits = "", []
+        self.empty_streak = 0 if block else self.empty_streak + 1
+        return block, hits, after
+
+    async def schedule(self, history: list[dict], durable_count: int) -> tuple[str, list[dict]]:
+        """Dispara o /read deste step. Em background devolve vazio na hora;
+        com background=False devolve (bloco, hits) já resolvidos."""
+        if _step_silenced(self.empty_streak):
+            return "", []
+        query = _step_recall_query(history)
+        if not query:
+            return "", []
+        qhash = hashlib.sha256(query.encode("utf-8", "ignore")).hexdigest()
+        if qhash in self.seen_queries:
+            return "", []
+        self.seen_queries.add(qhash)
+        t0 = time.monotonic()
+        if self.background:
+            self.pending_after = durable_count
+            ids, norms = self.seen_ids, self.seen_norms
+
+            async def _run() -> tuple[str, list[dict], set, set]:
+                out = await _recall_for_step(query, self.sid, ids, norms,
+                                             scope=self.scope)
+                _step_metric("recall", (time.monotonic() - t0) * 1000,
+                             len(out[1]), len(out[0]))
+                return out
+
+            self.pending = asyncio.ensure_future(_run())
+            return "", []
+        block, hits, self.seen_ids, self.seen_norms = await _recall_for_step(
+            query, self.sid, self.seen_ids, self.seen_norms, scope=self.scope,
+        )
+        _step_metric("recall", (time.monotonic() - t0) * 1000, len(hits), len(block))
+        self.empty_streak = 0 if block else self.empty_streak + 1
+        return block, hits
+
+    async def cancel(self) -> None:
+        """Cancela a task pendente no fim do turno (o bloco não teria onde entrar)."""
+        if self.pending is None:
+            return
+        pending, self.pending = self.pending, None
+        pending.cancel()
+        try:
+            await pending
+        except (asyncio.CancelledError, Exception):
+            pass
+
+
 def _step_tools_query(history: list[dict], user_input: str = "") -> str:
     """Query de (re)seleção de tools do step: pedido original + últimos
     resultados de tool. Sem resultado novo, devolve '' (nada a re-selecionar)."""
@@ -3475,7 +3707,8 @@ async def _expand_tools_for_step(query: str, req: "ExecuteRequest",
 
 
 def _visible_step_skills(skills: list[dict], available_tools: set,
-                         available_native: set) -> list[dict]:
+                         available_native: set,
+                         derived: Optional[dict[str, set[str]]] = None) -> list[dict]:
     """Mesmo gate do hint pré-loop (_tools_system_prompt): skill cujo
     playbook referencia tool MCP/native ausente não é anunciada; sem
     use_skill, nenhuma skill é anunciada."""
@@ -3483,8 +3716,8 @@ def _visible_step_skills(skills: list[dict], available_tools: set,
         return []
     return [
         s for s in skills
-        if not (MCP_GATED_AGENT_SKILLS.get(s.get("name") or "", set()) - available_tools)
-        and not (NATIVE_GATED_AGENT_SKILLS.get(s.get("name") or "", set()) - available_native)
+        if _skill_gate_allows(s.get("name") or "", available_tools,
+                              available_native, derived)
     ]
 
 
@@ -3499,7 +3732,9 @@ async def _expand_skills_for_step(query: str, known_names: set,
     try:
         matched, _status = await _select_agent_skills(query)
         fresh = [s for s in (matched or []) if s.get("name") not in known_names]
-        visible = _visible_step_skills(fresh, available_tools, available_native)
+        visible = _visible_step_skills(
+            fresh, available_tools, available_native, await _skill_gate_map()
+        )
         if visible and on_event:
             await on_event("skill_loaded", {"skills": [
                 {"name": s.get("name"), "description": s.get("description"),
@@ -3853,6 +4088,9 @@ _CURRENT_MCP_CWD: ContextVar[Optional[str]] = ContextVar("_current_mcp_cwd", def
 # executores de tools de memória e pelos endpoints /memory/* para que cada
 # turno grave/leia no projeto certo — sem depender do /project/switch global.
 _CURRENT_SCOPE: ContextVar[Optional[str]] = ContextVar("_current_scope", default=None)
+# Origem móvel do turno: (device_id, app_instance_id) quando o turno veio do
+# listener :9011. None = desktop (sem gate de grant).
+_CURRENT_MOBILE: ContextVar[Optional[tuple[str, str]]] = ContextVar("_current_mobile", default=None)
 
 
 def _sanitize_history_for_submodel(history: list[dict]) -> list[dict]:
@@ -4696,6 +4934,89 @@ async def _tool_use_skill(args: dict, req: ExecuteRequest, sid: str = ""):
         return f"ERROR: could not read SKILL.md of '{name}': {type(e).__name__}: {e}"
 
 
+# ── Tools do celular (Etapa 6) ──────────────────────────────────────────────
+# O aparelho empurra telemetria em POST /device/telemetry; estas tools leem o
+# store (com TTL) e, quando o dado está velho, pedem ao aparelho pelo stream
+# SSE (/device/stream) e esperam a resposta.
+
+def _device_target(args: dict) -> str:
+    """device_id alvo: o do turno móvel, senão o primeiro conectado."""
+    mobile = _CURRENT_MOBILE.get()
+    if mobile and mobile[0]:
+        return mobile[0]
+    explicit = str(args.get("device_id") or "").strip()
+    if explicit:
+        return explicit
+    connected = DEVICE_HUB.connected()
+    if connected:
+        return next(iter(connected))
+    return ""
+
+
+def _telemetry_has_data(data: Any) -> bool:
+    """True se a telemetria tem conteúdo útil (não vazia)."""
+    if not isinstance(data, dict) or not data:
+        return False
+    if "items" in data and not data.get("items"):
+        return False
+    return True
+
+
+async def _phone_telemetry(kind: str, ttl: float, timeout: float = 12.0) -> Any:
+    """Lê a telemetria do aparelho; se velha/ausente, pede pelo stream."""
+    if _DEVICE_STORE is None:
+        return "ERROR: device store indisponível."
+    dev = _device_target({})
+    if not dev:
+        return "ERROR: nenhum celular conectado (abra o app Alpha no aparelho)."
+    cached = await _DEVICE_STORE.get(dev, kind, ttl)
+    # Cache VAZIO não vale: uma lista de notificações vazia (ou um payload sem
+    # campos) não pode ficar 30 min impedindo o pedido ao aparelho.
+    if cached and _telemetry_has_data(cached.get("data")):
+        return {"device_id": dev, "age_s": cached["age_s"], **cached["data"]}
+    # Dado velho: pede ao aparelho e espera a telemetria chegar.
+    await DEVICE_HUB.publish(dev, f"request_{kind}", {})
+    fresh = await _DEVICE_STORE.wait_for(dev, kind, timeout=timeout)
+    if fresh:
+        return {"device_id": dev, "age_s": fresh["age_s"], **fresh["data"]}
+    return (
+        f"ERROR: o celular não respondeu ao pedido de {kind} em {int(timeout)}s "
+        "(app aberto? permissão concedida?)."
+    )
+
+
+async def _tool_phone_location(args: dict, req: ExecuteRequest, sid: str = "") -> Any:
+    """Tool nativa: última localização conhecida do celular (TTL 15 min)."""
+    return await _phone_telemetry("location", _LOCATION_TTL_S)
+
+
+async def _tool_phone_battery(args: dict, req: ExecuteRequest, sid: str = "") -> Any:
+    """Tool nativa: bateria do celular (percentual e se está carregando)."""
+    return await _phone_telemetry("battery", 300.0)
+
+
+async def _tool_phone_notifications(args: dict, req: ExecuteRequest, sid: str = "") -> Any:
+    """Tool nativa: notificações recentes de outros apps no celular."""
+    return await _phone_telemetry("notifications", 1800.0)
+
+
+async def _tool_phone_notify(args: dict, req: ExecuteRequest, sid: str = "") -> Any:
+    """Tool nativa: manda uma notificação local para o celular (sem FCM)."""
+    dev = _device_target(args)
+    if not dev:
+        return "ERROR: nenhum celular conectado (abra o app Alpha no aparelho)."
+    title = str(args.get("title") or "Alpha").strip()[:200]
+    body = str(args.get("body") or "").strip()[:1000]
+    tag = str(args.get("tag") or "").strip()[:64]
+    sent = await DEVICE_HUB.publish(dev, "notify", {"title": title, "body": body, "tag": tag})
+    if not sent:
+        return (
+            f"ERROR: o celular {dev} não está com o stream aberto "
+            "(abra o app Alpha no aparelho)."
+        )
+    return {"ok": True, "device_id": dev, "delivered": sent, "title": title}
+
+
 async def _tool_skill_file(args: dict, req: ExecuteRequest, sid: str = ""):
     """Tool nativa: lê um arquivo DENTRO da pasta de um Agent Skill
     (references/, assets/... — caminho relativo à pasta da skill). Guarda de
@@ -5365,6 +5686,49 @@ TOOLS: dict[str, dict[str, Any]] = {
         ),
         "fields": [("name", "string", True), ("path", "string", True)],
         "executor": _tool_skill_file,
+    },
+    "phone_location": {
+        "description": (
+            "Última localização conhecida do celular do usuário (lat/lon, "
+            "precisão, provedor). Lê a telemetria que o app Android empurrou; "
+            "se estiver velha (>15 min) pede ao aparelho pelo stream e espera. "
+            "Use quando o usuário perguntar onde está ou pedir algo dependente "
+            "de localização."
+        ),
+        "fields": [("device_id", "string", False)],
+        "executor": _tool_phone_location,
+    },
+    "phone_battery": {
+        "description": (
+            "Bateria do celular do usuário: percentual e se está carregando. "
+            "Lê a telemetria do app Android (TTL 5 min) e pede ao aparelho se "
+            "estiver velha."
+        ),
+        "fields": [("device_id", "string", False)],
+        "executor": _tool_phone_battery,
+    },
+    "phone_notifications": {
+        "description": (
+            "Notificações recentes de outros apps no celular do usuário (app, "
+            "título, texto, horário). Exige a permissão de acesso a "
+            "notificações concedida no aparelho."
+        ),
+        "fields": [("device_id", "string", False)],
+        "executor": _tool_phone_notifications,
+    },
+    "phone_notify": {
+        "description": (
+            "Manda uma notificação local para o celular do usuário (título, "
+            "corpo, tag). Sem FCM: vai pelo stream SSE que o app mantém "
+            "aberto. Use para avisar o usuário no celular."
+        ),
+        "fields": [
+            ("title", "string", True),
+            ("body", "string", False),
+            ("tag", "string", False),
+            ("device_id", "string", False),
+        ],
+        "executor": _tool_phone_notify,
     },
     # NÃO há tool "finish": responder em texto puro sem chamar nenhuma tool É
     # o encerramento do turno (ver docstring do módulo e _tools_system_prompt).
@@ -6271,29 +6635,57 @@ def _cap_mcp_tools(
     dispatch: dict[str, tuple[str, str]],
     tip_name_map: dict[str, str],
     max_tools: int,
+    priority_names: Optional[set[str]] = None,
 ) -> tuple[list[dict], dict[str, tuple[str, str]], dict[str, str]]:
     """Aplica o teto de tools MCP por rodada com prioridade:
-    always-on → ordem da seleção do grafo → restante do schema.
+    always-on → tools que o grafo casou → rodízio entre servidores.
 
     O cap é sobre TOOLS MCP; o chamador passa o orçamento já descontando as
     nativas. Truncar aqui evita carregar/servir um schema gigante — o modelo
-    escolhe melhor com menos opções do que com todas."""
+    escolhe melhor com menos opções do que com todas.
+
+    As vagas restantes são preenchidas em RODÍZIO entre servidores, não na
+    ordem do schema: as tools não-casadas chegam em ordem alfabética de
+    graph_name, então um servidor de 76 tools (kaggle) enchia o orçamento
+    inteiro e expulsava os outros (playwright ficava com 3 de 25). O rodízio
+    dá a cada servidor escolhido uma fatia parecida das vagas."""
     if max_tools < 0 or len(schema) <= max_tools:
         return schema, dispatch, tip_name_map
+    priority = priority_names or set()
     # Always-on é BASE: nunca é descartado pelo teto (pode até ultrapassá-lo,
-    # se o operador configurar mais always-on do que o teto). O restante usa
-    # as vagas que sobrarem, mantendo a ordem original do schema.
+    # se o operador configurar mais always-on do que o teto). As tools que o
+    # grafo casou também são preservadas — são a razão de o servidor ter sido
+    # escolhido. O resto disputa as vagas em rodízio.
     always_on_names: list[str] = []
-    other_names: list[str] = []
+    priority_kept: list[str] = []
+    by_server: dict[str, list[str]] = {}
     for spec in schema:
         name = spec["function"]["name"]
         server = dispatch.get(name, ("", ""))[0]
         if server in ALWAYS_ON_MCP_SERVERS:
             always_on_names.append(name)
+        elif name in priority:
+            priority_kept.append(name)
         else:
-            other_names.append(name)
-    remaining = max(0, max_tools - len(always_on_names))
-    kept_names = set(always_on_names) | set(other_names[:remaining])
+            by_server.setdefault(server, []).append(name)
+    remaining = max(0, max_tools - len(always_on_names) - len(priority_kept))
+    kept_names = set(always_on_names) | set(priority_kept)
+    order = list(by_server)
+    cursor = {server: 0 for server in order}
+    while remaining > 0:
+        progressed = False
+        for server in order:
+            if remaining <= 0:
+                break
+            names = by_server[server]
+            if cursor[server] >= len(names):
+                continue
+            kept_names.add(names[cursor[server]])
+            cursor[server] += 1
+            remaining -= 1
+            progressed = True
+        if not progressed:
+            break
     kept = [spec for spec in schema if spec["function"]["name"] in kept_names]
     dropped = [
         spec["function"]["name"] for spec in schema
@@ -6329,7 +6721,10 @@ _MCP_UNSAFE_TOKENS = {
     "install", "start", "stop", "kill", "set", "open", "close", "apply",
     "submit", "save", "edit", "move", "rename", "copy", "evaluate", "drag",
 }
-_NATIVE_PARALLEL_SAFE = {"list_plans", "memory_search", "use_skill", "skill", "skill_file", "view_image"}
+_NATIVE_PARALLEL_SAFE = {
+    "list_plans", "memory_search", "use_skill", "skill", "skill_file", "view_image",
+    "phone_location", "phone_battery", "phone_notifications",
+}
 
 
 def _is_parallel_safe(tool_name: str, kind: str = "mcp") -> bool:
@@ -6433,6 +6828,98 @@ def _agent_skills_signature(skills: list[AgentSkill]) -> str:
         f"{s.name}\x00{s.doc_hash}\x00{int(s.name in ALWAYS_ON_AGENT_SKILLS)}"
         for s in skills
     )
+
+
+# ── Gate de visibilidade das skills derivado do SKILL.md ────────────────────
+# MCP_GATED_AGENT_SKILLS/NATIVE_GATED_AGENT_SKILLS são dicts manuais e cobriam
+# 2 das 23 skills — boardview-repair, cadquery-mcp e self-modification eram
+# anunciadas em todo turno mesmo sem o servidor selecionado, e o modelo lia o
+# playbook sem ter as tools. Aqui o gate é DERIVADO do próprio SKILL.md: as
+# tools que o playbook cita em backticks (ou como servidor__tool) viram
+# requisitos. A seleção é por SERVIDOR, então o requisito é o servidor dono da
+# tool — se ele não foi carregado nesta rodada, a skill não é anunciada.
+_skill_gate_cache: dict[str, tuple[str, set[str]]] = {}
+_skill_tool_owner_cache: dict[str, Any] = {"at": 0.0, "owner": {}}
+SKILL_TOOL_OWNER_TTL_S = 300.0
+_SKILL_TOOL_REF_RE = re.compile(r"\b([a-z0-9][a-z0-9-]*)__([a-z0-9_]+)\b")
+_SKILL_BACKTICK_RE = re.compile(r"`([a-z][a-z0-9_]{2,})`")
+
+
+async def _skill_tool_owner_map() -> dict[str, str]:
+    """nome puro da tool MCP → servidor dono, lido do ToolsDB (cache com TTL).
+    Best-effort: memory offline devolve o cache anterior (ou vazio), e o gate
+    cai só nos requisitos explícitos `servidor__tool`."""
+    now = time.time()
+    if now - _skill_tool_owner_cache["at"] < SKILL_TOOL_OWNER_TTL_S:
+        return _skill_tool_owner_cache["owner"]
+    owner: dict[str, str] = {}
+    try:
+        data = await _memory_request("GET", "/tools/list")
+        for row in data.get("tools", []):
+            name = str(row.get("name") or "")
+            if "__" not in name or name.startswith(AGENT_SKILL_PREFIX):
+                continue
+            server, tool = name.split("__", 1)
+            owner.setdefault(tool, server)
+    except Exception as e:
+        log.debug(f"[skill gate] /tools/list indisponível ({type(e).__name__}: {e})")
+        return _skill_tool_owner_cache["owner"]
+    _skill_tool_owner_cache.update(at=now, owner=owner)
+    return owner
+
+
+def _skill_required_servers(skill: AgentSkill, owner: dict[str, str]) -> set[str]:
+    """Servidores MCP que o playbook da skill precisa. Cacheado por doc_hash —
+    o SKILL.md só é relido quando o arquivo muda."""
+    cached = _skill_gate_cache.get(skill.name)
+    if cached is not None and cached[0] == skill.doc_hash:
+        return cached[1]
+    required: set[str] = set()
+    try:
+        text = skill.path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = ""
+    for server, _tool in _SKILL_TOOL_REF_RE.findall(text):
+        required.add(server)
+    for bare in _SKILL_BACKTICK_RE.findall(text):
+        server = owner.get(bare)
+        if server:
+            required.add(server)
+    _skill_gate_cache[skill.name] = (skill.doc_hash, required)
+    return required
+
+
+async def _skill_gate_map() -> dict[str, set[str]]:
+    """Mapa nome-da-skill → servidores MCP exigidos, derivado dos SKILL.md
+    instalados. Somado aos dicts manuais (que continuam valendo para skills
+    cujo playbook não cita tool por nome)."""
+    skills, _ = _agent_skills_cached()
+    owner = await _skill_tool_owner_map()
+    return {s.name: _skill_required_servers(s, owner) for s in skills}
+
+
+def _skill_gate_allows(name: str, available_tools: set[str],
+                       available_native: set[str],
+                       derived: Optional[dict[str, set[str]]] = None) -> bool:
+    """True se TODAS as tools/servidores que a skill exige estão nesta rodada.
+
+    Os dicts manuais citam o nome PURO da tool (`skill_create`), enquanto
+    `available_tools` traz o graph_name qualificado (`alpha-mcp__skill_create`)
+    — comparar direto dava diferença não-vazia sempre e escondia a skill em
+    todo turno. Aqui os dois lados são normalizados para o nome puro."""
+    bare_available = {
+        tool.split("__", 1)[1] if "__" in tool else tool
+        for tool in available_tools
+    }
+    if MCP_GATED_AGENT_SKILLS.get(name, set()) - bare_available:
+        return False
+    if NATIVE_GATED_AGENT_SKILLS.get(name, set()) - available_native:
+        return False
+    if derived:
+        loaded_servers = {tool.split("__", 1)[0] for tool in available_tools if "__" in tool}
+        if derived.get(name, set()) - loaded_servers:
+            return False
+    return True
 
 
 async def _sync_agent_skills_index() -> dict:
@@ -7014,7 +7501,8 @@ def _tools_system_prompt(think_instruction: Optional[str] = None, lang_hint: Opt
                           tool_tips: Optional[dict[str, list[dict]]] = None,
                           active_project: Optional[str] = None,
                           tool_status: Optional[str] = None,
-                          always_on_mcp_tool_names: Optional[set[str]] = None) -> tuple[str, str]:
+                          always_on_mcp_tool_names: Optional[set[str]] = None,
+                          skill_gate_map: Optional[dict[str, set[str]]] = None) -> tuple[str, str]:
     """Monta o prompt do turno em duas saídas: (static_prompt, dynamic_tail).
 
     O `static_prompt` contém só o que é estável entre turnos e steps (papel,
@@ -7296,10 +7784,9 @@ def _tools_system_prompt(think_instruction: Optional[str] = None, lang_hint: Opt
         if "use_skill" in available_native:
             visible_skills = [
                 s for s in matched_agent_skills
-                if not (MCP_GATED_AGENT_SKILLS.get(s.get("name") or "", set()) - available_tools)
-                and not (
-                    NATIVE_GATED_AGENT_SKILLS.get(s.get("name") or "", set())
-                    - available_native
+                if _skill_gate_allows(
+                    s.get("name") or "", available_tools, available_native,
+                    skill_gate_map,
                 )
             ]
         else:
@@ -7810,15 +8297,19 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
     # Teto TOTAL de tools por rodada (nativas contam): sempre-on → grafo →
     # resto. Truncar aqui é o que impede o schema de crescer sem limite.
     _mcp_budget = max(0, MCP_MAX_TOOLS_PER_TURN - len(native_tools_schema))
-    # Code Mode não envia os schemas MCP ao modelo — só um catálogo compacto,
-    # renderizado com até 80 entradas. O teto de 40 schemas foi dimensionado
-    # para o modo sem Code Mode; aplicá-lo aqui esconderia tools que o modelo
-    # só pode descobrir via search() no catálogo (ex.: create_primitive/export_object
-    # de um servidor com muitas tools quando o turno não casou semanticamente).
+    # Code Mode não envia os schemas MCP ao modelo — só o catálogo (o render
+    # mostra até 80 entradas no prompt) e o JSON que vai ao worker. Truncar
+    # aqui esconderia tools do catálogo E do search(): medido, o teto de 80
+    # cortava 52 de 132 tools (todas as 25 do playwright e 27 do kaggle) e o
+    # modelo não tinha como descobri-las. O teto de 40 schemas foi dimensionado
+    # para o modo sem Code Mode, onde o schema inteiro vai ao provider.
     if CODEMODE_ENABLED:
-        _mcp_budget = max(_mcp_budget, 80)
+        _mcp_budget = len(mcp_schema)
     mcp_schema, mcp_dispatch, mcp_tip_name_map = _cap_mcp_tools(
-        mcp_schema, mcp_dispatch, mcp_tip_name_map, _mcp_budget
+        mcp_schema, mcp_dispatch, mcp_tip_name_map, _mcp_budget,
+        priority_names={
+            name for names in (chosen_tools or {}).values() for name in names
+        },
     )
     mcp_tool_names = [spec["function"]["name"] for spec in mcp_schema]
     always_on_mcp_tool_names = {
@@ -7948,6 +8439,7 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
         active_project=active_project,
         tool_status=tool_status,
         always_on_mcp_tool_names=always_on_mcp_tool_names,
+        skill_gate_map=await _skill_gate_map(),
     )
     if codemode_catalog is not None:
         system_prompt = _append_prompt_block(
@@ -8224,7 +8716,6 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
         _norm_dedup_text(h.get("text") or "") for h in recall_hits
         if (h.get("text") or "").strip()
     }
-    step_recall_seen_queries: set = set()
     # Tools por step: servidores/tools já conhecidos no turno (pré-loop).
     # known_tools parte do snapshot vivo — inclui nativas e o execute.
     step_tools_known_servers: set = set(chosen_skills or [])
@@ -8237,9 +8728,15 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
     }
     step_skills_seen_queries: set = set()
     # Etapa 4: streak de vazios por subsistema p/ auto-silenciamento.
-    step_recall_empty_streak = 0
     step_tools_empty_streak = 0
     step_skills_empty_streak = 0
+    # Recall por step: agenda/coleta (background por padrão — ver
+    # StepRecallRunner). O bloco é ancorado no índice durável do step que o
+    # originou, não no step da coleta.
+    step_recall = StepRecallRunner(
+        sid, active_project, step_recall_seen_ids, step_recall_seen_norms,
+        background=STEP_RECALL_BG,
+    )
 
     # MCP tools bem-sucedidas nesta execução, NA ORDEM — vai pro /tools/usage
     # no fim do loop (arestas de co-uso + exemplos aprendidos na ToolsDB).
@@ -8591,6 +9088,62 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                     "used_mcp": False, "used_skill": None,
                     "used_mcp_names": [],
                 }
+
+            # ── Gate móvel: execução/MCP exige grant de shell ──────────────
+            # O token do aparelho autentica, mas não libera execução no host.
+            # Sem grant válido para (device, sessão, instância), o call é
+            # suspenso e a WebUI mobile abre o modal de desbloqueio.
+            _mobile = _CURRENT_MOBILE.get()
+            if _mobile and _device_gate.tool_requires_grant(tool_name, kind):
+                _device_id, _app_instance = _mobile
+                _grant_ok = False
+                _grant_token = _device_gate.cached_grant(
+                    _device_id, sid, _app_instance
+                ) or ""
+                if _grant_token:
+                    _claims = _device_gate.verify_grant(_grant_token)
+                    if _claims and _device_gate.grant_matches(
+                        _claims,
+                        device_id=_device_id,
+                        session_id=sid,
+                        app_instance_id=_app_instance,
+                    ):
+                        _grant_ok = True
+                if not _grant_ok:
+                    _challenge_id = _device_gate.PENDING_GRANTS.create()
+                    if on_event:
+                        await on_event("shell_unlock_required", {
+                            "challenge_id": _challenge_id,
+                            "session_id": sid,
+                            "tool": tool_name,
+                            "methods": ["biometric", "password"],
+                            "expires_in": int(_device_gate.CHALLENGE_TTL_S),
+                        })
+                    _grant_token = await _device_gate.PENDING_GRANTS.wait(_challenge_id)
+                    _claims = _device_gate.verify_grant(_grant_token or "")
+                    if not (_claims and _device_gate.grant_matches(
+                        _claims,
+                        device_id=_device_id,
+                        session_id=sid,
+                        app_instance_id=_app_instance,
+                    )):
+                        _err = (
+                            "ERROR: execução bloqueada — desbloqueio de shell "
+                            "não concluído (biometria ou senha do host)."
+                        )
+                        _sr = StepResult(
+                            step=turn, executor=tool_name,
+                            action=rec["action"], success=False, error=_err,
+                            tool_call_id=call_id,
+                        )
+                        if on_event:
+                            await on_event("tool_result", _sr.model_dump())
+                        return {
+                            "rec": rec, "sr": _sr, "success": False, "result": None,
+                            "err": _err, "tool_content": _err,
+                            "used_mcp": False, "used_skill": None,
+                            "used_mcp_names": [],
+                        }
 
             used_mcp = False
             used_skill: Optional[str] = None
@@ -9016,30 +9569,35 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
         # novos viram um bloco system cronológico ancorado logo após os tool
         # results deste step (turn_blocks), nunca na mensagem 0. Não é
         # persistido: o histórico durável continua sendo só user/assistant/tool.
-        if STEP_RECALL_ENABLED and not _step_silenced(step_recall_empty_streak):
-            step_query = _step_recall_query(history)
-            qhash = hashlib.sha256(step_query.encode("utf-8", "ignore")).hexdigest() if step_query else ""
-            if step_query and qhash not in step_recall_seen_queries:
-                step_recall_seen_queries.add(qhash)
-                _t0 = time.monotonic()
-                step_block, step_hits, step_recall_seen_ids, step_recall_seen_norms = \
-                    await _recall_for_step(
-                        step_query, sid, step_recall_seen_ids,
-                        step_recall_seen_norms, scope=active_project,
-                    )
-                _step_metric("recall", (time.monotonic() - _t0) * 1000, len(step_hits), len(step_block))
-                step_recall_empty_streak = 0 if step_block else step_recall_empty_streak + 1
-                if step_block:
-                    turn_blocks.append({
-                        "after": durable_count,
-                        "content": (
-                            "## Recovered memory (step recall — new facts surfaced "
-                            "by recent tool results; may be partial or outdated)\n"
-                            + step_block
-                        ),
-                    })
-                    recall_hits.extend(step_hits)
-                    _metric_inc("step_recalls_total")
+        if STEP_RECALL_ENABLED:
+            # 1) Coleta o /read disparado no post-step anterior (a chamada ao
+            #    LLM do step que acabou de rodar já escondeu a latência).
+            step_block, step_hits, _after = await step_recall.collect()
+            if step_block:
+                turn_blocks.append({
+                    "after": _after,
+                    "content": (
+                        "## Recovered memory (step recall — new facts surfaced "
+                        "by recent tool results; may be partial or outdated)\n"
+                        + step_block
+                    ),
+                })
+                recall_hits.extend(step_hits)
+                _metric_inc("step_recalls_total")
+            # 2) Dispara o /read deste step (em background é coletado no
+            #    post-step seguinte; com AVA_STEP_RECALL_BG=0 resolve aqui).
+            step_block, step_hits = await step_recall.schedule(history, durable_count)
+            if step_block:
+                turn_blocks.append({
+                    "after": durable_count,
+                    "content": (
+                        "## Recovered memory (step recall — new facts surfaced "
+                        "by recent tool results; may be partial or outdated)\n"
+                        + step_block
+                    ),
+                })
+                recall_hits.extend(step_hits)
+                _metric_inc("step_recalls_total")
         # ── Tools por step ───────────────────────────────────────────────
         # Os mesmos resultados recentes re-selecionam servidores no ToolsDB.
         # Tool nova entra no snapshot/catálogo vivos (chamável já via
@@ -9109,6 +9667,10 @@ async def _run_tool_loop_unlocked(req: ExecuteRequest, eid: str, sid: str,
                     })
         turn += 1
 
+    # Recall em background ainda pendente no fim do turno: cancela (o bloco
+    # não teria mais onde entrar — o turno já terminou).
+    await step_recall.cancel()
+
     # ── Loop de aprendizado do grafo de tools ──
     # Fogo-e-esquece: as MCP tools bem-sucedidas (em ordem) + o input original
     # viram arestas de co-uso/sequência e exemplos aprendidos na ToolsDB —
@@ -9162,6 +9724,11 @@ async def _execute_stream_generator(req: ExecuteRequest, *,
     # Escopo do turno acessível aos executores de tools (e à extração de
     # memórias pós-turno, que roda num task criado aqui no gerador).
     _CURRENT_SCOPE.set(_resolve_turn_project(req, sid) or _project_active())
+    # Origem móvel: o gate de tools de execução/MCP lê este ContextVar.
+    if req.device_id and req.app_instance_id:
+        _CURRENT_MOBILE.set((req.device_id, req.app_instance_id))
+    else:
+        _CURRENT_MOBILE.set(None)
     log.info(f"[{eid[:8]}] Executando (tool loop, source={req.source or 'tui'}): '{req.input[:80]}'")
 
     # Espelho no Conversation Hub: `meta` inclui a pergunta (o chat do Manager
@@ -9325,6 +9892,11 @@ async def _execute_stream_generator(req: ExecuteRequest, *,
             # Espelha no Conversation Hub para o chat do Manager também ver.
             await _mirror_conversation(CONVERSATION_HUB, "skill_loaded", data)
             yield _sse("skill_loaded", data)
+        elif name == "shell_unlock_required":
+            # Turno móvel: uma tool de execução/MCP foi suspensa esperando o
+            # desbloqueio (biometria ou senha do host). A WebUI mobile abre o
+            # modal e responde em /device/shell-grant.
+            yield _sse("shell_unlock_required", data)
         elif name in ("compaction_start", "compaction_delta", "compaction_done", "compaction_error"):
             # Compactação de contexto em tempo real: a UI desenha um cartão
             # centralizado (nem usuário nem agente) e preenche o resumo com os
@@ -9413,6 +9985,26 @@ async def _execute_stream_generator(req: ExecuteRequest, *,
         errors.append(error_msg)
 
     yield _sse("usage", turn_usage)
+    # Aviso no celular quando a resposta termina: o turno veio de um aparelho
+    # (req.device_id) e o app mantém o stream SSE aberto — manda uma
+    # notificação local com o começo da resposta. Best-effort: nunca quebra
+    # o turno.
+    if (req.device_id or "").strip():
+        try:
+            _preview = (final_response or "").strip().replace("\n", " ")
+            if len(_preview) > 160:
+                _preview = _preview[:157] + "…"
+            await DEVICE_HUB.publish(
+                req.device_id.strip(),
+                "notify",
+                {
+                    "title": "Alpha respondeu",
+                    "body": _preview or "Resposta pronta.",
+                    "tag": "turn-done",
+                },
+            )
+        except Exception:
+            pass
     await _mirror_conversation(CONVERSATION_HUB, "done", {
         "execution_id": eid, "final_response": final_response,
         "steps": [s.model_dump() for s in step_results],
@@ -9592,6 +10184,135 @@ def _sse_data(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, default=str)
 
 
+@app.get("/device/stream")
+async def device_stream(request: Request, device_id: str = ""):
+    """SSE persistente do celular (foreground service do APK).
+
+    O device_id vem do Manager (proxy /orch/device/stream injeta o id
+    autenticado). Eventos: notify, request_location, request_battery.
+    """
+    dev = (device_id or "").strip() or "unknown"
+    q = await DEVICE_HUB.subscribe(dev)
+
+    async def gen():
+        try:
+            yield ": connected\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    item = await asyncio.wait_for(q.get(), timeout=20.0)
+                    yield (
+                        f"event: {item['event']}\n"
+                        f"data: {_sse_data(item['data'])}\n\n"
+                    )
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            await DEVICE_HUB.unsubscribe(dev, q)
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+class DeviceNotifyRequest(BaseModel):
+    device_id: str = Field(..., max_length=64)
+    title: str = Field(..., max_length=200)
+    body: str = Field("", max_length=1000)
+    tag: str = Field("", max_length=64)
+
+
+@app.post("/device/notify")
+async def device_notify(req: DeviceNotifyRequest):
+    """Empurra uma notificação local para o celular (sem FCM)."""
+    sent = await DEVICE_HUB.publish(
+        req.device_id.strip(),
+        "notify",
+        {"title": req.title, "body": req.body, "tag": req.tag},
+    )
+    return {"ok": True, "delivered": sent}
+
+
+@app.get("/device/connected")
+async def device_connected():
+    """Quais aparelhos estão com o stream aberto agora."""
+    return {"devices": DEVICE_HUB.connected()}
+
+
+class DeviceTelemetryRequest(BaseModel):
+    device_id: str = Field(..., max_length=64)
+    kind: str = Field(..., max_length=32)
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/device/telemetry")
+async def device_telemetry(req: DeviceTelemetryRequest):
+    """O aparelho empurra telemetria (location, battery, notifications)."""
+    if _DEVICE_STORE is None:
+        raise HTTPException(503, "device store indisponível")
+    kind = req.kind.strip().lower()
+    if kind not in ("location", "battery", "notifications", "device_info", "network"):
+        raise HTTPException(400, f"kind desconhecido: {kind}")
+    await _DEVICE_STORE.put(req.device_id, kind, req.data)
+    return {"ok": True}
+
+
+class DeviceRequestModel(BaseModel):
+    device_id: str = Field(..., max_length=64)
+    kind: str = Field(..., max_length=32)
+
+
+@app.post("/device/request")
+async def device_request(req: DeviceRequestModel):
+    """Pede ao aparelho que empurre uma telemetria (location/battery/notifications)."""
+    kind = req.kind.strip().lower()
+    if kind not in ("location", "battery", "notifications"):
+        raise HTTPException(400, f"kind desconhecido: {kind}")
+    sent = await DEVICE_HUB.publish(req.device_id.strip(), f"request_{kind}", {})
+    return {"ok": True, "delivered": sent}
+
+
+@app.get("/device/telemetry/{device_id}")
+async def device_telemetry_get(device_id: str):
+    """Última telemetria conhecida do aparelho (com idade em segundos)."""
+    if _DEVICE_STORE is None:
+        raise HTTPException(503, "device store indisponível")
+    return {"device_id": device_id, "data": await _DEVICE_STORE.snapshot(device_id)}
+
+
+class ShellGrantResolveRequest(BaseModel):
+    challenge_id: str = Field(..., max_length=64)
+    grant: str = Field(..., max_length=4096)
+
+
+@app.post("/device/shell-grant")
+async def device_shell_grant_resolve(req: ShellGrantResolveRequest):
+    """Entrega o grant emitido pelo Manager ao tool call suspenso.
+
+    O grant é assinado por HMAC (AVA_DEVICE_GRANT_KEY) e validado no gate;
+    aqui só acordamos o challenge pendente. Sem grant válido o gate nega.
+    """
+    claims = _device_gate.verify_grant(req.grant)
+    if not claims:
+        raise HTTPException(403, "grant inválido ou expirado")
+    if not _device_gate.PENDING_GRANTS.resolve(req.challenge_id, req.grant):
+        raise HTTPException(404, "challenge não encontrado ou expirado")
+    # Guarda o grant para o resto do chat: as próximas tools de execução/MCP
+    # da mesma sessão não pedem desbloqueio de novo (até o grant expirar).
+    _device_gate.remember_grant(
+        str(claims.get("device_id") or ""),
+        str(claims.get("session_id") or ""),
+        str(claims.get("app_instance_id") or ""),
+        req.grant,
+    )
+    return {"ok": True}
+
+
 @app.post("/execute")
 async def execute(req: ExecuteRequest):
     async def stream_with_flush():
@@ -9662,6 +10383,208 @@ async def voice_ingest(req: VoiceContextRequest):
     próximo /execute da sessão. Latência crítica: esta chamada roda FORA do
     caminho do turno — o /execute só consome o cache, custo 0ms."""
     return await _ingest_voice_context(req.session_id, req.embedding)
+
+
+# ── Fala do celular (Etapa 2) ────────────────────────────────────────────────
+# O APK manda o PCM da frase já ativada pela wake word; o orchestrator
+# transcreve no transcribe (ASR + CAM++), pré-busca a memória de voz e dispara
+# um turno normal com tts_output=client (o áudio volta pelo SSE).
+_VOICE_UTTERANCE_MAX_BYTES = 16000 * 2 * 60   # 60 s de PCM s16le mono 16 kHz
+
+
+def _voice_context_peek(sid: str) -> Optional[dict]:
+    """Lê o cache de voz da sessão SEM consumir — o /execute consome depois."""
+    entry = _voice_context_cache.get(sid) or _voice_context_cache.get("__anon__")
+    if not entry:
+        return None
+    res, ts = entry
+    if time.time() - ts > _VOICE_CONTEXT_TTL:
+        return None
+    return res
+
+
+def _voice_speaker_summary(voice_res: Optional[dict]) -> Optional[dict]:
+    """Melhor candidato do /voice-dict/read no formato do evento `transcript`."""
+    if not voice_res:
+        return None
+    results = voice_res.get("results") or []
+    if not results:
+        return None
+    best = results[0]
+    return {
+        "name": best.get("person_name"),
+        "score": best.get("score"),
+        "confidence": best.get("confidence"),
+    }
+
+
+async def _transcribe_utterance(pcm: bytes, sample_rate: int = 16000) -> dict:
+    """POST /utterance no módulo transcribe (HOST). Devolve o JSON ou levanta
+    HTTPException com o status/detalhe do transcribe."""
+    try:
+        r = await state.transcribe_client.post(
+            "/utterance",
+            content=pcm,
+            headers={
+                "Content-Type": "application/octet-stream",
+                "X-Sample-Rate": str(sample_rate),
+            },
+            timeout=60.0,
+        )
+    except Exception as e:
+        raise HTTPException(503, f"transcribe indisponível: {type(e).__name__}: {e}")
+    if r.status_code != 200:
+        detail = ""
+        try:
+            detail = r.json().get("error", "")
+        except Exception:
+            detail = (r.text or "")[:200]
+        raise HTTPException(
+            502 if r.status_code >= 500 else 400,
+            f"transcribe /utterance HTTP {r.status_code}: {detail}",
+        )
+    try:
+        return r.json()
+    except Exception as e:
+        raise HTTPException(502, f"transcribe /utterance resposta inválida: {e}")
+
+
+async def _transcribe_stream_chunk(stream_id: str, pcm: bytes, final: bool,
+                                   sample_rate: int = 16000) -> dict:
+    """POST /utterance/stream no transcribe — um pedaço da frase em streaming."""
+    try:
+        r = await state.transcribe_client.post(
+            "/utterance/stream",
+            content=pcm,
+            headers={
+                "Content-Type": "application/octet-stream",
+                "X-Sample-Rate": str(sample_rate),
+                "X-Stream-Id": stream_id,
+                "X-Final": "1" if final else "0",
+            },
+            timeout=60.0,
+        )
+    except Exception as e:
+        raise HTTPException(503, f"transcribe indisponível: {type(e).__name__}: {e}")
+    if r.status_code != 200:
+        detail = ""
+        try:
+            detail = r.json().get("error", "")
+        except Exception:
+            detail = (r.text or "")[:200]
+        raise HTTPException(
+            502 if r.status_code >= 500 else 400,
+            f"transcribe /utterance/stream HTTP {r.status_code}: {detail}",
+        )
+    try:
+        return r.json()
+    except Exception as e:
+        raise HTTPException(502, f"transcribe /utterance/stream resposta inválida: {e}")
+
+
+@app.post("/voice/utterance/stream")
+async def voice_utterance_stream(request: Request):
+    """Fala do celular em streaming: texto parcial a cada pedaço, turno no final.
+
+    body: PCM s16le mono 16 kHz de um pedaço da frase.
+    headers: X-Stream-Id (obrigatório), X-Final (1 fecha a frase),
+             X-Sample-Rate, X-Wake-Word, X-Session-Id, X-Device-Id,
+             X-App-Instance-Id.
+    resposta: JSON {"ok":true,"text":...,"committed":...,"tentative":...}
+    (no final também "embedding", "duration_ms", "asr_ms", "embed_ms").
+    """
+    pcm = await request.body()
+    if len(pcm) > _VOICE_UTTERANCE_MAX_BYTES:
+        raise HTTPException(400, "áudio maior que o teto (60 s de PCM s16le mono)")
+    if len(pcm) % 2:
+        pcm = pcm[:-1]
+    try:
+        sample_rate = int(request.headers.get("x-sample-rate") or 16000)
+    except ValueError:
+        raise HTTPException(400, "X-Sample-Rate inválido")
+    if sample_rate != 16000:
+        raise HTTPException(400, f"sample_rate {sample_rate} não suportado (use 16000)")
+    stream_id = (request.headers.get("x-stream-id") or "").strip()
+    if not stream_id:
+        raise HTTPException(400, "X-Stream-Id obrigatório")
+    final = (request.headers.get("x-final") or "").strip() == "1"
+
+    res = await _transcribe_stream_chunk(stream_id, pcm, final, sample_rate)
+    if final:
+        sid = (request.headers.get("x-session-id") or "").strip() or None
+        embedding = res.get("embedding") or []
+        if embedding and len(embedding) == 192:
+            await _ingest_voice_context(sid, embedding)
+        res["speaker"] = _voice_speaker_summary(_voice_context_peek(sid or "__anon__"))
+    return res
+
+
+@app.post("/voice/utterance")
+async def voice_utterance(request: Request):
+    """Fala do celular → transcrição + locutor → turno normal em SSE.
+
+    body: PCM s16le mono 16 kHz (até 60 s).
+    headers: X-Sample-Rate (16000), X-Wake-Word, X-Session-Id,
+             X-Device-Id / X-App-Instance-Id (origem móvel, injetados pelo Manager).
+    """
+    pcm = await request.body()
+    if not pcm:
+        raise HTTPException(400, "body vazio (PCM s16le mono 16 kHz)")
+    if len(pcm) > _VOICE_UTTERANCE_MAX_BYTES:
+        raise HTTPException(400, "áudio maior que o teto (60 s de PCM s16le mono)")
+    if len(pcm) % 2:
+        pcm = pcm[:-1]   # amostra s16le truncada no fim — descarta o byte solto
+    try:
+        sample_rate = int(request.headers.get("x-sample-rate") or 16000)
+    except ValueError:
+        raise HTTPException(400, "X-Sample-Rate inválido")
+    if sample_rate != 16000:
+        raise HTTPException(400, f"sample_rate {sample_rate} não suportado (use 16000)")
+
+    sid = (request.headers.get("x-session-id") or "").strip() or None
+    wake_word = (request.headers.get("x-wake-word") or "").strip() or None
+    device_id = (request.headers.get("x-device-id") or "").strip() or None
+    app_instance_id = (request.headers.get("x-app-instance-id") or "").strip() or None
+
+    utt = await _transcribe_utterance(pcm, sample_rate)
+    text = (utt.get("text") or "").strip()
+    embedding = utt.get("embedding") or []
+
+    if embedding and len(embedding) == 192:
+        await _ingest_voice_context(sid, embedding)
+    speaker = _voice_speaker_summary(_voice_context_peek(sid or "__anon__"))
+
+    async def stream():
+        yield _sse("transcript", {
+            "text": text,
+            "speaker": speaker,
+            "wake_word": wake_word,
+            "duration_ms": utt.get("duration_ms"),
+            "asr_ms": utt.get("asr_ms"),
+            "embed_ms": utt.get("embed_ms"),
+        })
+        if not text:
+            yield _sse("done", {"reason": "empty_transcript",
+                                "session_id": sid or "default"})
+            return
+        req = ExecuteRequest(
+            input=text,
+            session_id=sid,
+            lang="pt",
+            tts=True,
+            tts_output="client",
+            source="voice",
+            device_id=device_id,
+            app_instance_id=app_instance_id,
+        )
+        async for chunk in _execute_stream_generator(req):
+            yield chunk
+
+    return StreamingResponse(
+        stream(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive",
+                 "X-Accel-Buffering": "no", "Transfer-Encoding": "chunked"},
+    )
 
 
 async def _transcribe_embed(pcm: bytes, sample_rate: int = 16000) -> Optional[list[float]]:
@@ -10080,7 +11003,7 @@ async def list_sessions(limit: int = 50, root: bool = False,
 
 
 @app.get("/session/{session_id}/messages")
-async def session_messages(session_id: str, limit: int = 200):
+async def session_messages(session_id: str, limit: int = 200, max_tool_chars: int = 0):
     """Histórico completo da sessão para a UI.
 
     Lê o ledger cru (``raw_entries``), não a visão do modelo: o que a
@@ -10095,6 +11018,38 @@ async def session_messages(session_id: str, limit: int = 200):
         return {"enabled": True, "session": store.get(session_id), "messages": []}
     entries = store.raw_entries(session_id, limit=limit)
     messages = last_user_window([entry["message"] for entry in entries], limit)
+    # max_tool_chars > 0: corta o corpo das mensagens de tool no servidor.
+    # O corpo domina o payload (uma única tool chegou a 226 KB) e a UI só
+    # mostra o resumo — sem isso o hydrate baixava ~1 MB por envio no celular.
+    if max_tool_chars > 0:
+        cap = max(200, int(max_tool_chars))
+
+        def _clip(value):
+            """Corta strings longas e imagens base64 dentro de content.
+
+            O content pode ser str OU lista multi-part; um part image_url
+            carrega a imagem inteira em base64 (uma única tinha 221 KB) e a
+            UI de histórico não precisa dela — vira placeholder.
+            """
+            if isinstance(value, str):
+                return value if len(value) <= cap else value[:cap] + "\n… (truncado)"
+            if isinstance(value, list):
+                out = []
+                for part in value:
+                    if isinstance(part, dict) and part.get("type") == "image_url":
+                        out.append({"type": "text", "text": "[imagem]"})
+                        continue
+                    if isinstance(part, dict) and isinstance(part.get("text"), str):
+                        part = {**part, "text": _clip(part["text"])}
+                    elif isinstance(part, str):
+                        part = _clip(part)
+                    out.append(part)
+                return out
+            return value
+
+        for m in messages:
+            if isinstance(m, dict) and m.get("role") == "tool":
+                m["content"] = _clip(m.get("content"))
     return {
         "enabled": True,
         "session": store.get(session_id),

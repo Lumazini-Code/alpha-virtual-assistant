@@ -43,6 +43,11 @@ glib = "0.18"
 # Windows/macOS: backend nativo do rfd, sem xdg-portal/async-std.
 rfd = { version = "0.15", default-features = false }
 
+[dev-dependencies]
+# Testes de integração do middleware de auth do listener móvel.
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+
 [build-dependencies]
 # Ícone do .exe (Explorer/taskbar) no target Windows; ignorado no Linux.
 winresource = "0.1"
@@ -105,6 +110,19 @@ async-stream = "0.3"
 # ── Logging ─────────────────────────────────────────────────────────────────
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "registry"] }
+
+# ── Autenticação de dispositivo móvel (device_auth.rs) ─────────────────────
+# sha2/hmac: hash do token de dispositivo e assinatura HMAC do grant de shell.
+# argon2: hash da senha de desbloqueio de shell definida no host.
+# base64/hex: codificação do token e do grant.
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+base64 = "0.22"
+argon2 = "0.5"
+rand = "0.8"
+# Verificação da assinatura ECDSA P-256 do desbloqueio por biometria.
+p256 = { version = "0.13", features = ["ecdsa"] }
 
 # ── Utilitários ─────────────────────────────────────────────────────────────
 anyhow = "1"

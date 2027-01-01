@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Overlay de ativação por voz (Etapa 5).
+     Popup deitado, de cantos arredondados, ancorado na parte inferior da tela
+     (o resto da tela fica transparente). Ícone branco da Alpha meio "fora" da
+     borda superior do cartão, 5 barras que reagem à voz à esquerda e a
+     transcrição em tempo real à direita. A transição para o chat é feita em
+     código (barras encolhem até sumir e a bolha do usuário aparece). -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/voiceRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/transparent"
+    android:clipChildren="false"
+    android:clipToPadding="false">
+
+    <!-- Cartão do popup: deitado, ancorado embaixo -->
+    <FrameLayout
+        android:id="@+id/voiceCard"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="12dp"
+        android:layout_marginBottom="20dp"
+        android:background="@drawable/voice_card_bg"
+        android:clipChildren="false"
+        android:clipToPadding="false">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="20dp"
+            android:paddingEnd="20dp"
+            android:paddingTop="22dp"
+            android:paddingBottom="18dp">
+
+            <!-- Barras que reagem à voz -->
+            <LinearLayout
+                android:id="@+id/voiceBars"
+                android:layout_width="wrap_content"
+                android:layout_height="96dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical" />
+
+            <!-- Transcrição em tempo real + bolhas -->
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="18dp"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/voiceTranscript"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="start"
+                    android:textColor="#e8e8e6"
+                    android:textSize="17sp"
+                    android:lineSpacingExtra="3dp"
+                    android:maxLines="3"
+                    android:ellipsize="end"
+                    android:text="" />
+
+                <TextView
+                    android:id="@+id/voiceHint"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:textColor="#8a8a86"
+                    android:textSize="13sp"
+                    android:text="@string/voice_listening" />
+
+                <!-- Bolha do usuário (aparece na transição) -->
+                <TextView
+                    android:id="@+id/voiceBubble"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="end"
+                    android:layout_marginTop="4dp"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:paddingTop="9dp"
+                    android:paddingBottom="9dp"
+                    android:background="@drawable/voice_bubble_bg"
+                    android:textColor="#1c1c1b"
+                    android:textSize="16sp"
+                    android:maxLines="3"
+                    android:ellipsize="end"
+                    android:visibility="gone"
+                    android:text="" />
+
+                <!-- Resposta da Alpha (aparece depois da bolha) -->
+                <TextView
+                    android:id="@+id/voiceAnswer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp"
+                    android:background="@drawable/voice_answer_bg"
+                    android:textColor="#e8e8e6"
+                    android:textSize="16sp"
+                    android:lineSpacingExtra="3dp"
+                    android:maxLines="4"
+                    android:ellipsize="end"
+                    android:visibility="gone"
+                    android:text="" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Ícone branco da Alpha, meio "fora" da borda superior do cartão -->
+        <ImageView
+            android:id="@+id/voiceIcon"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_gravity="top|center_horizontal"
+            android:layout_marginTop="-28dp"
+            android:src="@drawable/ic_alpha_white"
+            android:contentDescription="@string/app_name" />
+    </FrameLayout>
+</FrameLayout>
